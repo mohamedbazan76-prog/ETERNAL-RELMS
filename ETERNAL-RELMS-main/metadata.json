@@ -1,0 +1,6 @@
+{
+  "name": "Eternal Realms",
+  "description": "Android-first isometric 3D fantasy MMORPG with real-time multiplayer combat, four vocations, spells, sigils, quests, guilds, and persistent cloud saves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

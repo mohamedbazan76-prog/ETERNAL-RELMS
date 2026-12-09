@@ -1,0 +1,319 @@
+{
+  "entities": {
+    "Character": {
+      "title": "Character",
+      "description": "Persistent MMORPG character profile belonging to an authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the character owner",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Character display name",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9 _\\-]+$"
+        },
+        "vocation": {
+          "type": "string",
+          "description": "Playable Tibia-inspired vocation",
+          "enum": ["knight", "sorcerer", "druid", "paladin"]
+        },
+        "level": {
+          "type": "integer",
+          "description": "Character level (1 to 500)"
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Total experience points"
+        },
+        "hp": {
+          "type": "integer",
+          "description": "Current health points"
+        },
+        "maxHp": {
+          "type": "integer",
+          "description": "Maximum health points"
+        },
+        "mp": {
+          "type": "integer",
+          "description": "Current mana points"
+        },
+        "maxMp": {
+          "type": "integer",
+          "description": "Maximum mana points"
+        },
+        "soul": {
+          "type": "integer",
+          "description": "Current soul points (0 to maxSoul)"
+        },
+        "maxSoul": {
+          "type": "integer",
+          "description": "Maximum soul points (100 to 200)"
+        },
+        "gold": {
+          "type": "integer",
+          "description": "Gold coins carried"
+        },
+        "bankGold": {
+          "type": "integer",
+          "description": "Gold coins deposited in Royal Bank"
+        },
+        "blessings": {
+          "type": "integer",
+          "description": "Active death penalty blessings (0 to 5)"
+        },
+        "skills": {
+          "type": "object",
+          "description": "Independent combat and side skill levels and progress (magic, sword, axe, club, distance, shielding, fishing)"
+        },
+        "equipment": {
+          "type": "object",
+          "description": "Equipped gear slots (head, armor, legs, boots, weapon, shield, amulet, ring, backpack, ammo)"
+        },
+        "ammoCount": {
+          "type": "integer",
+          "description": "Equipped ammunition stack count (0 to 100)"
+        },
+        "backpack": {
+          "type": "array",
+          "description": "Bounded list of backpack items (max 24 slots, max stack 100)"
+        },
+        "depot": {
+          "type": "array",
+          "description": "Bounded list of Eldoria Depot vault items (max 40 slots, max stack 100)"
+        },
+        "quests": {
+          "type": "object",
+          "description": "Quest progress and completion map"
+        },
+        "zone": {
+          "type": "string",
+          "description": "Current world zone",
+          "enum": [
+            "eldoria",
+            "eldoria_harbor",
+            "greenwood",
+            "ruins",
+            "dark_cave",
+            "frostpeak",
+            "venom_marsh",
+            "catacombs",
+            "infernal_abyss",
+            "port_solis",
+            "solis_shores",
+            "solis_cove",
+            "solis_abyss",
+            "underworld_caves"
+          ]
+        },
+        "posX": {
+          "type": "number",
+          "description": "Last saved X coordinate"
+        },
+        "posZ": {
+          "type": "number",
+          "description": "Last saved Z coordinate"
+        },
+        "floor": {
+          "type": "integer",
+          "description": "Current subterranean/ground floor (-3 to 0)"
+        },
+        "guildId": {
+          "type": "string",
+          "description": "Optional Guild document ID",
+          "maxLength": 64
+        },
+        "appearance": {
+          "type": "object",
+          "description": "Character appearance customization (skinTone, hairColor, cloakAccent)"
+        },
+        "saveSeq": {
+          "type": "integer",
+          "description": "Monotonic save sequence number for ordering protection"
+        },
+        "dailyStreak": {
+          "type": "integer",
+          "description": "Consecutive UTC days claimed for the daily login reward"
+        },
+        "lastDailyClaimDate": {
+          "type": "string",
+          "description": "UTC YYYY-MM-DD date of the last daily login reward claim",
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$"
+        },
+        "runeMigrationVersion": {
+          "type": "integer",
+          "description": "Legacy sigil retirement migration version"
+        },
+        "runeCompensationNotice": {
+          "type": ["object", "null"],
+          "description": "Optional one-time legacy sigil compensation summary"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when character was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last save"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "vocation",
+        "level",
+        "xp",
+        "hp",
+        "maxHp",
+        "mp",
+        "maxMp",
+        "soul",
+        "maxSoul",
+        "gold",
+        "bankGold",
+        "blessings",
+        "skills",
+        "equipment",
+        "ammoCount",
+        "backpack",
+        "depot",
+        "quests",
+        "zone",
+        "posX",
+        "posZ",
+        "floor",
+        "guildId",
+        "appearance",
+        "dailyStreak",
+        "lastDailyClaimDate",
+        "runeMigrationVersion",
+        "runeCompensationNotice",
+        "saveSeq",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Guild": {
+      "title": "Guild",
+      "description": "Player-founded MMORPG guild.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Guild full name",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9 _\\-]+$"
+        },
+        "tag": {
+          "type": "string",
+          "description": "Short 2-5 char guild tag",
+          "minLength": 2,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "description": {
+          "type": "string",
+          "description": "Guild motto or charter",
+          "maxLength": 200
+        },
+        "leaderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the guild leader",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaderName": {
+          "type": "string",
+          "description": "Character name of the guild leader",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "memberCount": {
+          "type": "integer",
+          "description": "Current number of members"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when guild was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last guild update"
+        }
+      },
+      "required": [
+        "name",
+        "tag",
+        "description",
+        "leaderUid",
+        "leaderName",
+        "memberCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GuildMember": {
+      "title": "GuildMember",
+      "description": "Membership record stored under a guild subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Member Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterName": {
+          "type": "string",
+          "description": "Member character name",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "vocation": {
+          "type": "string",
+          "enum": ["knight", "sorcerer", "druid", "paladin"]
+        },
+        "level": {
+          "type": "integer"
+        },
+        "rank": {
+          "type": "string",
+          "enum": ["leader", "officer", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "characterName", "vocation", "level", "rank", "joinedAt"]
+    }
+  },
+  "firestore": {
+    "/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/Character" },
+      "description": "Private persistent character profiles (legacy UID slot and ch_* multi-character slots); readable and writable only by the owning authenticated player."
+    },
+    "/guilds/{guildId}": {
+      "schema": { "$ref": "#/entities/Guild" },
+      "description": "Publicly discoverable guild registry; created by verified players and modified only by the guild leader or atomic member count updates."
+    },
+    "/guilds/{guildId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/GuildMember" },
+      "description": "Subcollection of members belonging to a guild, gated by parent guild existence."
+    }
+  }
+}

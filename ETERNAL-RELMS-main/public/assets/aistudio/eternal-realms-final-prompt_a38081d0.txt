@@ -1,0 +1,184 @@
+PROJECT: ETERNAL REALMS
+3D Open World MMORPG - Tibia-like but Modern 3D - Full Game Development
+
+Act as a senior MMORPG game development studio consisting of:
+Lead Game Designer, Senior Unity/Unreal Developer, Multiplayer Backend Engineer, 3D Environment Artist, Character & Animation Designer, Database Architect, UI/UX Designer.
+
+Your mission is to DESIGN AND BUILD a playable 3D online MMORPG inspired by Tibia Online progression, hunting, loot, economy, and PvP systems, but with modern 3D graphics.
+
+IMPORTANT: This must become a real multiplayer game, not a visual prototype or fake bots.
+
+--------------------------------------------------
+1. GAME WORLD - MUST FEEL LIKE TIBIA IN 3D
+--------------------------------------------------
+World name: ETERNAL REALMS.
+
+- Central city like Thais: Depot, Temple (respawn point), Shops, Bank, Guild Halls, narrow streets.
+- Hunting zones outside: Greenwood Forest (beginners), Orc Fort, Undead Graveyard, Dragon Lair, Demon Abyss.
+- Logic = Tibia tile grid converted to 3D: flat walkable tiles, blocked tiles (trees, walls, water), 2-3 height levels only.
+- Multi-floor system: Surface (Level 7), Underground -1, -2, -3, -4 caves, Upper +1,+2 towers. Stairs, holes, ladders teleport between floors like Tibia.
+- Surface = only weak monsters: Rats, Wolves, Goblins, Slimes, surface Rotworms. Max level 20 zone.
+- Strong monsters ONLY in caves:
+  Cave -1 Orc Cave: Orcs, Orc Spearmen (lvl 20-40)
+  Cave -2 Undead Crypt: Skeletons, Ghouls, Vampires (lvl 40-70)
+  Cave -3 Dragon Lair: Dragons, Dragon Lords (lvl 70-120, req lvl 50 + quest to enter)
+  Cave -4 Abyss/Demon Hole: Demons, Warlocks, Raid Bosses (lvl 120+)
+- Each cave: narrow 1-2 tile corridors, respawn rooms, rare chest, boss room at end. Deeper = more XP + better loot + higher danger.
+- Free exploration + Click-to-move + WASD both supported. Click ground = pathfind with A* around obstacles.
+
+Camera: Top-Down 3D / Isometric angled like Tibia (default), with zoom in/out and rotate. Optional third-person toggle. NOT FPS camera.
+
+--------------------------------------------------
+2. CHARACTER SYSTEM - 4 CLASSES
+--------------------------------------------------
+KNIGHT: High HP/defense, Swords/Axes/Clubs + Shield, melee only.
+PALADIN/ARCHER: Bows/Crossbows, long-range physical, critical + mobility, needs ammo.
+MAGE/SORCERER: Fire/Ice/Lightning, wands/rods, low defense, high mana.
+PALADIN-HEALER/DRUID: Holy magic + healing + ice support, balanced.
+
+Each class: unique abilities, animations, weapons, progression.
+
+--------------------------------------------------
+3. LEVELING & SKILLS (Tibia system)
+--------------------------------------------------
+- XP + Levels with increasing requirements. XP bar + level on HUD.
+- Extra skills level by USE, not just XP: Sword/Axe/Club, Distance Fighting, Magic Level (mlvl).
+- Attribute points on level up, skill unlocks.
+- Health/Mana regen, Soul Points for runes.
+- Monster kills + quests give XP.
+
+--------------------------------------------------
+4. TIBIA-STYLE TARGET & FOLLOW COMBAT (CRITICAL)
+--------------------------------------------------
+Do NOT make fast hack-and-slash. Tibia = 2-second turn system, tactical.
+
+A) TARGETING:
+- Click monster = Select Target (red circle + HP bar + name).
+- Attack command (Right-click / Space / Attack button) = start attacking.
+- One target at a time. ESC = clear target. Click another = switch.
+
+B) AUTO-FOLLOW:
+- KNIGHT (melee 1.5m): AUTO-FOLLOW monster if it moves. Chase via A* until in range, then auto-attack. Keep chasing through corridors/stairs. Manual ground click cancels.
+- ARCHER/MAGE (range 5-7m): Follow until in range, then STOP and keep distance. Kite if monster approaches.
+- Toggle: Follow mode (chase) vs Stand mode (attack only if in range).
+- Tibia "Chase Opponent" checkbox in UI.
+
+C) AUTO-ATTACK LOOP:
+- In range = hit every 2.0 sec (attack speed configurable).
+- Damage numbers: yellow (your damage), red (damage on you).
+- Target dies = loot message, auto-select next nearest if auto-target ON.
+- Server-authoritative: client sends TargetID, server validates distance, line-of-sight, applies damage. Anti-cheat.
+
+D) SPELLS PER CLASS:
+KNIGHT:
+ exori (small AoE around), exori gran (big AoE), exori min (target), utito tempo (berserk +dmg -def), exeta res (taunt)
+PALADIN/ARCHER:
+ exori san (holy single nuke), exori con (weak), exevo mas san (arrow AoE), utamo tempo san (sharpshooter buff)
+MAGE:
+ exori flam, exevo flam hur (fire wave), exevo gran mas flam (big fire AoE), SD Sudden Death rune (huge single)
+DRUID/HEALER:
+ exura (self heal), exura gran (big heal), exura sio (heal friend), exevo frigo hur (ice wave), utani hur (haste), paralyze
+GLOBAL: All spells have mana cost + cooldown + 1-sec exhaust. Potions with exhaust.
+
+E) RUNES:
+Craftable/buyable: Avalanche, GFB, SD, UH. Throw at ground/target. Soul Points required.
+
+--------------------------------------------------
+5. ARCHER AMMO SYSTEM - BUY OR CONJURE
+--------------------------------------------------
+Archer has 2 ways:
+A) BUY from NPC: Normal Bolts, Power Bolts, Spectral Bolts, Arrows.
+B) CONJURE with mana:
+ exevo conjure bolt [100 mana = 10x Conjured Bolt]
+ exevo conjure power bolt [300 mana, req lvl 50 = 10x Power Bolt]
+ exevo conjure sniper arrow [500 mana, req lvl 80 = 10x Sniper Arrow]
+ exevo conjure diamond arrow [800 mana, req lvl 150 = 5x Diamond Arrow AoE]
+- Conjured ammo goes to Ammo Slot, 2-sec cooldown.
+- Efficiency scales with mlvl. Shop ammo = +10% stronger, Conjured = free but weaker.
+
+--------------------------------------------------
+6. MONSTERS & HUNTING
+--------------------------------------------------
+Families: Wolves, Skeletons, Goblins, Orcs, Trolls, Ghouls, Vampires, Dragons, Undead Knights, Demons, Elementals, World Bosses.
+Each: unique 3D model, animations, HP/damage, AI, aggro range, attack patterns, XP, loot table, respawn timer.
+Bosses: raid mechanics, rare drops.
+
+--------------------------------------------------
+7. EQUIPMENT & LOOT
+--------------------------------------------------
+Slots: Helmet, Armor, Legs, Boots, Weapon, Shield, Ring, Amulet, Ammo Slot.
+Rarity: Common, Uncommon, Rare, Epic, Legendary, Mythic. Different stats + visuals.
+Actions: equip/unequip, compare, upgrade, bank storage, trade.
+Random drops from loot tables.
+
+--------------------------------------------------
+8. MAP SYSTEM LIKE TIBIA
+--------------------------------------------------
+- Minimap + Automap with fog of war, auto-explores, saved per character.
+- Colors: yellow=self, white=party, red=enemies, blue=NPC.
+- Full World Map (Ctrl+M): zoomable, city names, quest markers, death markers, guildhalls, live party positions.
+- Player-placed flags/markers.
+
+--------------------------------------------------
+9. CHAT SYSTEM
+--------------------------------------------------
+Bottom-left docked chat like Tibia:
+- Local/Say white (range 7 sqm), Whisper yellow (1-2 sqm), Yell orange (large), Private /tell name (new tab).
+- Channels: World, Trade, Help, Guild, Party.
+- NPC Chat: click NPC, say hi/trade/quest/keywords trigger response.
+- Mute, ignore, report, anti-spam flood filter.
+
+--------------------------------------------------
+10. QUESTS & DUNGEONS
+--------------------------------------------------
+- Main Story: talk NPC -> kill X -> bring Y -> reward + new cave access.
+- Hunting Tasks: kill 500 Rotworms / 300 Orcs / 100 Dragons, counter in Quest Log, reward XP + outfit.
+- Daily Quests reset on Server Save (20h).
+- Hidden one-time chests with storageId flag.
+- Quest Log (Ctrl+Q): active quests, progress 45/500, rewards, hint.
+- Dungeon instances, elite monsters, raid bosses.
+
+--------------------------------------------------
+11. PVP SYSTEM
+--------------------------------------------------
+Open PvP zones, Safe zones (temple/depot), Duel, Guild Wars, Arena, Party PvP, Rankings, K/D tracking, anti-griefing (skull system like Tibia, protection level).
+
+--------------------------------------------------
+12. MULTIPLAYER (REAL, NO BOTS)
+--------------------------------------------------
+Account register/login, persistent characters, movement sync, combat sync, inventory persistence, chat, party, guilds, trading, server-authoritative combat, anti-cheat. Multiple real players hunt together.
+
+--------------------------------------------------
+13. ECONOMY
+--------------------------------------------------
+Gold, NPC shops, P2P trade, Auction House, upgrades, crafting, gathering.
+
+--------------------------------------------------
+14. GRAPHICS & UI
+--------------------------------------------------
+Style: Stylized/Dark Fantasy 3D, detailed env, lighting, atmospherics.
+UI: HP/Mana/XP bars, level, skill hotbar, inventory, equipment, stats, quest tracker, minimap, world map, party/guild panels, chat, Chase/Follow toggle, ammo counter.
+
+--------------------------------------------------
+15. TECH
+--------------------------------------------------
+Unity (Mirror/FishNet) or Unreal 5 (Dedicated server) + Backend API + PostgreSQL + Secure Auth. Modular code. No fake multiplayer.
+
+--------------------------------------------------
+16. DEVELOPMENT PLAN - BUILD INCREMENTALLY
+--------------------------------------------------
+PHASE 1: 3D tile world (1 city + 1 forest + 1 cave -1), controllable character, Tibia camera, click-to-move, basic melee follow+attack.
+PHASE 2: Monsters + AI + HP + XP + leveling + loot + respawn.
+PHASE 3: Inventory, equipment, 4 classes, spells above, runes, ammo conjure.
+PHASE 4: Real multiplayer + accounts + persistence + chat + map sync.
+PHASE 5: PvP + skull, parties, guilds, trading, auction.
+PHASE 6: Full caves -2 -3 -4, bosses, quests, tasks, dailies.
+PHASE 7: Optimize, test, secure, deploy.
+
+EXECUTION RULES:
+- Do not just explain. Start building. Generate actual project files + working code.
+- Playable prototype first.
+- Never pretend a feature is done when it is not.
+- Placeholder assets only where needed.
+- Modular, documented, tested per phase.
+- Start with project architecture + PHASE 1 now.
