@@ -1,0 +1,994 @@
+import type { CombatEffectEvent, EquipSlot, ZoneId } from '../shared/gameData';
+import type { TileKind } from '../shared/worldGrid';
+import { AudioBank, createCaveImpulseResponse } from './audioBank';
+import { AdaptiveMusicEngine, type MusicTheme } from './audioMusic';
+
+export interface AudioSettings {
+  muted: boolean;
+  master: number; // 0..1
+  music: number; // 0..1
+  sfx: number; // 0..1
+  ambience: number; // 0..1
+}
+
+export type WeaponAudioCategory = 'sword' | 'axe' | 'club' | 'bow' | 'wand';
+export type ArmorAudioTier = 'cloth' | 'leather' | 'plate';
+
+const AUDIO_STORAGE_KEY = 'eternal_realms_audio_v2';
+
+const DEFAULT_SETTINGS: AudioSettings = {
+  muted: false,
+  master: 0.75,
+  music: 0.25,
+  sfx: 0.5,
+  ambience: 0.3,
+};
+
+const enum SoundPriority {
+  LOW = 0, // Self footsteps, soft monster collapse, distant events
+  NORMAL = 1, // Loot/equip/shop UI, nearby non-self combat
+  HIGH = 2, // Self combat swings/impacts, damage taken, spells, heals, potions
+  CRITICAL = 3, // Level-up, skill-up
+}
+
+function clamp01(v: number): number {
+  return Number.isFinite(v) ? (v < 0 ? 0 : v > 1 ? 1 : v) : 0.5;
+}
+
+function loadSettings(): AudioSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<AudioSettings>;
+    return {
+      muted: Boolean(parsed.muted),
+      master: parsed.master !== undefined ? clamp01(parsed.master) : DEFAULT_SETTINGS.master,
+      music: parsed.music !== undefined ? clamp01(parsed.music) : DEFAULT_SETTINGS.music,
+      sfx: parsed.sfx !== undefined ? clamp01(parsed.sfx) : DEFAULT_SETTINGS.sfx,
+      ambience: parsed.ambience !== undefined ? clamp01(parsed.ambience) : DEFAULT_SETTINGS.ambience,
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(s: AudioSettings) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(s));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface MonsterAudioProfile {
+  stepKey: string;
+  idleKey: string;
+  attackKey: string;
+  hurtKey: string;
+  deathKey: string;
+}
+
+const DEFAULT_MONSTER_PROFILE: MonsterAudioProfile = {
+  stepKey: 'step_dirt',
+  idleKey: 'monster_hit',
+  attackKey: 'monster_hit',
+  hurtKey: 'impact_flesh',
+  deathKey: 'monster_death',
+};
+
+export const MONSTER_AUDIO_PROFILES: Record<string, MonsterAudioProfile> = {
+  rat: DEFAULT_MONSTER_PROFILE,
+  rotworm: DEFAULT_MONSTER_PROFILE,
+  cave_troll: DEFAULT_MONSTER_PROFILE,
+  forest_wolf: DEFAULT_MONSTER_PROFILE,
+  goblin_raider: DEFAULT_MONSTER_PROFILE,
+  orc_warrior: DEFAULT_MONSTER_PROFILE,
+  giant_spider: DEFAULT_MONSTER_PROFILE,
+  skeleton_warrior: { ...DEFAULT_MONSTER_PROFILE, hurtKey: 'impact_armor' },
+  mummy_guardian: DEFAULT_MONSTER_PROFILE,
+  cyclops_titan: { ...DEFAULT_MONSTER_PROFILE, hurtKey: 'impact_armor' },
+  shadow_demon: DEFAULT_MONSTER_PROFILE,
+  dragon_hatchling: DEFAULT_MONSTER_PROFILE,
+  necropolis_lich: DEFAULT_MONSTER_PROFILE,
+  elder_wyrm: DEFAULT_MONSTER_PROFILE,
+  default: DEFAULT_MONSTER_PROFILE,
+};
+
+export function getMonsterAudioProfile(templateId?: string): MonsterAudioProfile {
+  if (!templateId) return MONSTER_AUDIO_PROFILES.default;
+  return MONSTER_AUDIO_PROFILES[templateId] ?? MONSTER_AUDIO_PROFILES.default;
+}
+
+interface AmbienceLoopEntry {
+  key: string;
+  gain: GainNode;
+  src: AudioBufferSourceNode;
+  targetVol: number;
+}
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private bank = new AudioBank();
+  private music = new AdaptiveMusicEngine(this.bank);
+  private settings: AudioSettings = loadSettings();
+
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterToneLP: BiquadFilterNode | null = null;
+  private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private reverbConvolver: ConvolverNode | null = null;
+  private reverbSend: GainNode | null = null;
+
+  private ambienceLoops = new Map<string, AmbienceLoopEntry>();
+  private unlocked = false;
+  private unlockListenersBound = false;
+
+  // Spatial listener state (updated every frame without allocations)
+  private listenerX = 0;
+  private listenerZ = 0;
+  private rightX = 1;
+  private rightZ = 0;
+  private currentZone: ZoneId = 'eldoria';
+  private inCave = false;
+  private inRuins = false;
+  private inCombat = false;
+  private inBossCombat = false;
+  private combatHoldUntil = 0;
+  private bossHoldUntil = 0;
+
+  // Strict voice limits & cooldowns
+  private activeVoices = 0;
+  private readonly maxVoices = 6;
+  private readonly busyThreshold = 4;
+  private readonly maxCriticalVoices = 8;
+  private cooldowns = new Map<string, number>();
+  private lastAmbTickAt = 0;
+  private currentThemeDebug: MusicTheme = 'eldoria';
+
+  constructor() {
+    this.bindUnlockListeners();
+  }
+
+  public get enabled(): boolean {
+    return !this.settings.muted;
+  }
+
+  public set enabled(v: boolean) {
+    this.setSettings({ muted: !v });
+  }
+
+  public getSettings(): AudioSettings {
+    return { ...this.settings };
+  }
+
+  public setSettings(patch: Partial<AudioSettings>) {
+    this.settings = {
+      muted: patch.muted !== undefined ? Boolean(patch.muted) : this.settings.muted,
+      master: patch.master !== undefined ? clamp01(patch.master) : this.settings.master,
+      music: patch.music !== undefined ? clamp01(patch.music) : this.settings.music,
+      sfx: patch.sfx !== undefined ? clamp01(patch.sfx) : this.settings.sfx,
+      ambience: patch.ambience !== undefined ? clamp01(patch.ambience) : this.settings.ambience,
+    };
+    saveSettings(this.settings);
+    this.applyChannelGains();
+    if (!this.settings.muted && this.unlocked) {
+      this.ensureCtx();
+    }
+  }
+
+  private bindUnlockListeners() {
+    if (this.unlockListenersBound || typeof window === 'undefined') return;
+    this.unlockListenersBound = true;
+    const onGesture = () => {
+      this.unlocked = true;
+      const ctx = this.ensureCtx();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().then(() => {
+          this.onContextRunning();
+        });
+      } else if (ctx && ctx.state === 'running') {
+        this.onContextRunning();
+      }
+    };
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('touchstart', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx) return;
+        if (document.hidden) {
+          void this.ctx.suspend();
+        } else if (!this.settings.muted) {
+          void this.ctx.resume();
+        }
+      });
+    }
+  }
+
+  private onContextRunning() {
+    if (!this.ctx) return;
+    if (!this.settings.muted && this.settings.music > 0.01) {
+      this.music.start();
+    }
+    this.ensureAmbienceLoops();
+  }
+
+  private ensureCtx(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      // Gentle master low-pass + soft compressor guarantees warm, fatigue-free output
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -12;
+      comp.knee.value = 16;
+      comp.ratio.value = 3.0;
+      comp.attack.value = 0.006;
+      comp.release.value = 0.2;
+      comp.connect(ctx.destination);
+      this.compressor = comp;
+
+      const toneLP = ctx.createBiquadFilter();
+      toneLP.type = 'lowpass';
+      toneLP.frequency.value = 4200;
+      toneLP.Q.value = 0.65;
+      toneLP.connect(comp);
+      this.masterToneLP = toneLP;
+
+      const master = ctx.createGain();
+      master.connect(toneLP);
+      this.masterGain = master;
+
+      const sfx = ctx.createGain();
+      sfx.connect(master);
+      this.sfxGain = sfx;
+
+      const music = ctx.createGain();
+      music.connect(master);
+      this.musicGain = music;
+
+      const amb = ctx.createGain();
+      amb.connect(master);
+      this.ambienceGain = amb;
+
+      // Minimal SFX-only cave spatial sense (ambience stays clean & dry)
+      const conv = ctx.createConvolver();
+      conv.buffer = createCaveImpulseResponse(ctx);
+      this.reverbConvolver = conv;
+
+      const revReturn = ctx.createGain();
+      revReturn.gain.value = 0.45;
+      conv.connect(revReturn);
+      revReturn.connect(master);
+
+      const sfxRevSend = ctx.createGain();
+      sfxRevSend.gain.value = 0.0;
+      sfx.connect(sfxRevSend);
+      sfxRevSend.connect(conv);
+      this.reverbSend = sfxRevSend;
+
+      this.music.init(ctx, music);
+      this.applyChannelGains();
+      if (ctx.state === 'running') {
+        this.onContextRunning();
+      }
+    } else if (!this.settings.muted && this.ctx.state === 'suspended' && this.unlocked) {
+      void this.ctx.resume().then(() => this.onContextRunning());
+    }
+    return this.ctx;
+  }
+
+  private applyChannelGains() {
+    if (!this.ctx || !this.masterGain || !this.sfxGain || !this.musicGain || !this.ambienceGain) return;
+    const now = this.ctx.currentTime;
+    const masterVal = this.settings.muted ? 0 : this.settings.master;
+    this.masterGain.gain.setTargetAtTime(masterVal, now, 0.04);
+    this.sfxGain.gain.setTargetAtTime(this.settings.sfx, now, 0.04);
+    this.musicGain.gain.setTargetAtTime(this.settings.music, now, 0.06);
+    this.ambienceGain.gain.setTargetAtTime(this.settings.ambience, now, 0.06);
+
+    if (this.settings.muted || this.settings.music <= 0.01) {
+      this.music.stop();
+    } else if (this.ctx.state === 'running') {
+      this.music.start();
+    }
+  }
+
+  private ensureAmbienceLoops() {
+    if (!this.ctx || !this.ambienceGain || this.ambienceLoops.size > 0) return;
+    const loopKeys = ['amb_eldoria', 'amb_greenwood', 'amb_ruins', 'amb_cave', 'amb_torch', 'amb_fountain'];
+    for (const key of loopKeys) {
+      const variants = this.bank.getVariants(this.ctx, key);
+      const src = this.ctx.createBufferSource();
+      src.buffer = variants[0];
+      src.loop = true;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      src.connect(g);
+      g.connect(this.ambienceGain);
+      src.start();
+      this.ambienceLoops.set(key, { key, gain: g, src, targetVol: 0 });
+    }
+  }
+
+  private canTrigger(tag: string, minIntervalMs: number): boolean {
+    const now = performance.now();
+    const prev = this.cooldowns.get(tag) ?? 0;
+    if (now - prev < minIntervalMs) return false;
+    this.cooldowns.set(tag, now);
+    return true;
+  }
+
+  private computeSpatial(x: number, z: number, maxDist = 16): { gain: number; pan: number } | null {
+    const dx = x - this.listenerX;
+    const dz = z - this.listenerZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq > maxDist * maxDist) return null;
+    const dist = Math.sqrt(distSq);
+    if (dist < 0.5) return { gain: 1.0, pan: 0 };
+    const atten = Math.max(0, 1 - dist / maxDist);
+    const attenCurve = atten * atten;
+    const pan = Math.max(-0.7, Math.min(0.7, (dx * this.rightX + dz * this.rightZ) / Math.max(4, dist)));
+    return { gain: attenCurve, pan };
+  }
+
+  private canAllocateVoice(priority: SoundPriority): boolean {
+    if (priority === SoundPriority.LOW && this.activeVoices >= this.busyThreshold) return false;
+    if (priority < SoundPriority.CRITICAL && this.activeVoices >= this.maxVoices) return false;
+    if (this.activeVoices >= this.maxCriticalVoices) return false;
+    return true;
+  }
+
+  private playBuffer(
+    key: string,
+    opts?: {
+      gain?: number;
+      pitchMin?: number;
+      pitchMax?: number;
+      pan?: number;
+      delaySec?: number;
+      priority?: SoundPriority;
+    }
+  ) {
+    if (this.settings.muted || !this.unlocked) return;
+    const ctx = this.ensureCtx();
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
+
+    const prio = opts?.priority ?? SoundPriority.NORMAL;
+    if (!this.canAllocateVoice(prio)) return;
+
+    const buf = this.bank.pickRandom(ctx, key);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const pMin = opts?.pitchMin ?? 0.96;
+    const pMax = opts?.pitchMax ?? 1.04;
+    src.playbackRate.value = pMin + Math.random() * (pMax - pMin);
+
+    const g = ctx.createGain();
+    g.gain.value = opts?.gain ?? 0.25;
+
+    const panVal = opts?.pan ?? 0;
+    if (typeof ctx.createStereoPanner === 'function' && Math.abs(panVal) > 0.04) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.75, Math.min(0.75, panVal));
+      src.connect(g);
+      g.connect(panner);
+      panner.connect(this.sfxGain);
+    } else {
+      src.connect(g);
+      g.connect(this.sfxGain);
+    }
+
+    this.activeVoices++;
+    src.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+    };
+
+    src.start(ctx.currentTime + (opts?.delaySec ?? 0));
+  }
+
+  /**
+   * Called once per GameEngine tick with zero allocations.
+   */
+  public updateFrame(
+    x: number,
+    z: number,
+    camYaw: number,
+    zone: ZoneId,
+    landmark: string,
+    inActiveCombat: boolean,
+    isBossPresent: boolean,
+    nearestTorchDistSq = Infinity
+  ) {
+    this.listenerX = x;
+    this.listenerZ = z;
+    this.rightX = Math.cos(camYaw);
+    this.rightZ = -Math.sin(camYaw);
+    this.currentZone = zone;
+    const inCaveZone =
+      zone === 'dark_cave' ||
+      zone === 'underworld_caves' ||
+      landmark === 'Mireworm Hollow' ||
+      landmark === 'Embercrag Cavern' ||
+      landmark.includes('(Floor -') ||
+      z > 32 ||
+      (x >= 28 && x <= 96 && Math.abs(z) <= 28);
+    const inRuinsZone = zone === 'ruins' || landmark === 'Ashen Necropolis';
+    this.inCave = inCaveZone;
+    this.inRuins = !inCaveZone && inRuinsZone;
+
+    const nowMs = performance.now();
+    if (inActiveCombat) {
+      this.combatHoldUntil = Math.max(this.combatHoldUntil, nowMs + 5000);
+      if (isBossPresent) {
+        this.bossHoldUntil = Math.max(this.bossHoldUntil, nowMs + 6000);
+      }
+    }
+    this.inCombat = nowMs < this.combatHoldUntil;
+    this.inBossCombat = nowMs < this.bossHoldUntil;
+
+    if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted) return;
+
+    if (nowMs - this.lastAmbTickAt < 280) return;
+    this.lastAmbTickAt = nowMs;
+
+    const now = this.ctx.currentTime;
+
+    // Subtle cave SFX space (dry outdoors)
+    if (this.reverbSend) {
+      const targetSfxWet = this.inCave ? 0.12 : this.inRuins ? 0.05 : 0.0;
+      this.reverbSend.gain.setTargetAtTime(targetSfxWet, now, 0.5);
+    }
+
+    // Biome room-tone loops + spatial torch crackle + central Eldoria fountain trickle
+    this.ensureAmbienceLoops();
+    const torchVol =
+      nearestTorchDistSq < 196 ? 0.24 * Math.max(0, 1 - Math.sqrt(nearestTorchDistSq) / 14) : 0;
+    const fountainDist = Math.hypot(x, z);
+    const fountainVol = fountainDist < 16 ? 0.22 * Math.max(0, 1 - fountainDist / 16) : 0;
+
+    const targets: Record<string, number> = {
+      amb_eldoria: !this.inCave && zone === 'eldoria' ? 0.24 : 0,
+      amb_greenwood: !this.inCave && zone === 'greenwood' ? 0.26 : 0,
+      amb_ruins: this.inRuins ? 0.26 : 0,
+      amb_cave: this.inCave ? 0.28 : 0,
+      amb_torch: torchVol,
+      amb_fountain: fountainVol,
+    };
+
+    for (const [k, entry] of this.ambienceLoops) {
+      const tv = targets[k] ?? 0;
+      if (Math.abs(tv - entry.targetVol) > 0.005) {
+        entry.targetVol = tv;
+        entry.gain.gain.setTargetAtTime(tv, now, 0.9);
+      }
+    }
+
+    this.music.setDesiredState(zone, this.inCave, this.inCombat, this.inBossCombat);
+    this.currentThemeDebug = this.music.getCurrentTheme();
+  }
+
+  public notifyCombatActivity(isBoss = false) {
+    const nowMs = performance.now();
+    this.combatHoldUntil = Math.max(this.combatHoldUntil, nowMs + 5000);
+    if (isBoss) {
+      this.bossHoldUntil = Math.max(this.bossHoldUntil, nowMs + 6000);
+    }
+  }
+
+  // ==================== COMBAT AUDIO (RESTRAINED & STRICTLY GATED) ====================
+
+  private resolveSpellCastKey(fx: CombatEffectEvent): string {
+    if (
+      fx.spellId === 'utani_hur' ||
+      fx.spellId === 'utamo_vita' ||
+      fx.spellId === 'utamo_tempo' ||
+      fx.spellId === 'utamo_san'
+    ) {
+      return 'spell_buff';
+    }
+    if (fx.spellId === 'exura' || fx.spellId === 'exura_sio' || fx.spellId === 'exura_gran_mas_res' || fx.kind === 'heal') {
+      return 'spell_heal';
+    }
+    if (fx.spellId === 'exori' || fx.spellId === 'exori_gran' || fx.spellId === 'exori_hur' || fx.spellId === 'exori_ico') {
+      return 'spell_cast_martial';
+    }
+    if (fx.spellId === 'exori_con' || fx.spellId === 'exori_gran_con') {
+      return 'spell_cast_spear';
+    }
+    if (!fx.spellId && fx.weaponCategory === 'bow') return 'swing_bow';
+    if (!fx.spellId && fx.element === 'physical') {
+      const wCat = fx.weaponCategory ?? 'sword';
+      return wCat === 'axe' ? 'swing_axe' : wCat === 'club' ? 'swing_club' : 'swing_sword';
+    }
+    switch (fx.element) {
+      case 'fire':
+        return 'spell_cast_fire';
+      case 'ice':
+        return 'spell_cast_ice';
+      case 'death':
+        return 'spell_cast_death';
+      case 'holy':
+        return 'spell_cast_holy';
+      case 'earth':
+        return 'spell_cast_earth';
+      case 'energy':
+        return 'spell_cast_energy';
+      default:
+        return 'spell_cast_energy';
+    }
+  }
+
+  private resolveSpellImpactKey(fx: CombatEffectEvent): string {
+    if (
+      fx.spellId === 'utani_hur' ||
+      fx.spellId === 'utamo_vita' ||
+      fx.spellId === 'utamo_tempo' ||
+      fx.spellId === 'utamo_san'
+    ) {
+      return 'spell_buff';
+    }
+    if (fx.spellId === 'exura' || fx.spellId === 'exura_sio' || fx.spellId === 'exura_gran_mas_res' || fx.kind === 'heal') {
+      return 'spell_heal';
+    }
+    if (fx.spellId === 'exori' || fx.spellId === 'exori_gran' || fx.spellId === 'exori_hur' || fx.spellId === 'exori_ico') {
+      return 'spell_impact_martial';
+    }
+    if (fx.spellId === 'exori_con' || fx.spellId === 'exori_gran_con') {
+      return fx.spellId === 'exori_gran_con' ? 'spell_impact_holy' : 'arrow_hit';
+    }
+    if (!fx.spellId && fx.weaponCategory === 'bow') return 'arrow_hit';
+    if (!fx.spellId && fx.element === 'physical') {
+      if (fx.blocked) return 'shield_block';
+      return fx.attackerTemplateId === 'orc_warrior' ||
+        fx.attackerTemplateId === 'skeleton_warrior' ||
+        fx.attackerTemplateId === 'cyclops_titan'
+        ? 'impact_armor'
+        : 'impact_flesh';
+    }
+    switch (fx.element) {
+      case 'fire':
+        return 'spell_impact_fire';
+      case 'ice':
+        return 'spell_impact_ice';
+      case 'death':
+        return 'spell_impact_death';
+      case 'holy':
+        return 'spell_impact_holy';
+      case 'earth':
+        return 'spell_impact_earth';
+      case 'energy':
+        return 'spell_impact_energy';
+      default:
+        return 'impact_flesh';
+    }
+  }
+
+  public playSpellCast(fx: CombatEffectEvent, isSelfSource: boolean, isSelfTarget: boolean) {
+    const isSelfInvolved = isSelfSource || isSelfTarget;
+    const maxDist = isSelfInvolved ? 24 : 14;
+    const spatial = this.computeSpatial(fx.fromX, fx.fromZ, maxDist);
+    if (!spatial && !isSelfInvolved) return;
+
+    const baseAtten = isSelfInvolved ? 1.0 : (spatial?.gain ?? 0) * 0.34;
+    if (baseAtten < 0.05) return;
+    const pan = isSelfInvolved ? 0 : (spatial?.pan ?? 0);
+    const prio = isSelfInvolved ? SoundPriority.HIGH : SoundPriority.LOW;
+
+    if (isSelfInvolved) {
+      this.notifyCombatActivity(false);
+    }
+
+    const castTag = fx.spellId ? `cast_${fx.spellId}` : `cast_${fx.element}_${fx.weaponCategory ?? 'std'}`;
+    if (!this.canTrigger('spell_cast_global', isSelfSource ? 70 : 180)) return;
+    if (!this.canTrigger(castTag, isSelfSource ? 120 : 260)) return;
+
+    const key = this.resolveSpellCastKey(fx);
+    this.playBuffer(key, {
+      gain: (fx.spellId ? 0.36 : 0.28) * baseAtten,
+      pan,
+      priority: prio,
+    });
+  }
+
+  public playSpellImpact(fx: CombatEffectEvent, isSelfSource: boolean, isSelfTarget: boolean) {
+    const isSelfInvolved = isSelfSource || isSelfTarget;
+    const maxDist = isSelfInvolved ? 24 : 14;
+    const spatial = this.computeSpatial(fx.toX, fx.toZ, maxDist);
+    if (!spatial && !isSelfInvolved) return;
+
+    const baseAtten = isSelfInvolved ? 1.0 : (spatial?.gain ?? 0) * 0.34;
+    if (baseAtten < 0.05) return;
+    const pan = isSelfInvolved ? 0 : (spatial?.pan ?? 0);
+    const prio = isSelfInvolved ? SoundPriority.HIGH : SoundPriority.LOW;
+
+    if (isSelfInvolved) {
+      const bossTemplate =
+        fx.attackerTemplateId === 'cyclops_titan' ||
+        fx.attackerTemplateId === 'shadow_demon' ||
+        fx.attackerTemplateId === 'dragon_hatchling' ||
+        fx.attackerTemplateId === 'necropolis_lich' ||
+        fx.attackerTemplateId === 'elder_wyrm';
+      this.notifyCombatActivity(bossTemplate);
+    }
+
+    const isMiss =
+      fx.text === 'MISS' || (fx.amount === 0 && !fx.blocked && fx.kind !== 'heal' && fx.kind !== 'aoe');
+    if (isMiss) {
+      if (this.canTrigger('impact_miss', 120)) {
+        this.playBuffer('impact_miss', { gain: 0.34 * baseAtten, pan, priority: prio });
+      }
+      return;
+    }
+
+    const impactTag = fx.spellId ? `impact_${fx.spellId}` : `impact_${fx.element}`;
+    if (!this.canTrigger('spell_impact_global', isSelfInvolved ? 75 : 180)) return;
+    if (!this.canTrigger(impactTag, isSelfInvolved ? 130 : 280)) return;
+
+    const key = this.resolveSpellImpactKey(fx);
+    this.playBuffer(key, {
+      gain: (fx.kind === 'aoe' ? 0.52 : 0.46) * baseAtten,
+      pitchMin: fx.isCrit ? 0.92 : 0.96,
+      pitchMax: fx.isCrit ? 0.97 : 1.04,
+      pan,
+      priority: prio,
+    });
+
+    if (fx.isCrit && this.canTrigger('impact_crit', 160)) {
+      this.playBuffer('impact_crit', {
+        gain: 0.44 * baseAtten,
+        pan,
+        priority: SoundPriority.HIGH,
+      });
+    }
+  }
+
+  public playCombatEffect(fx: CombatEffectEvent, isSelfSource: boolean, isSelfTarget: boolean) {
+    const isSelfInvolved = isSelfSource || isSelfTarget;
+    const maxDist = isSelfInvolved ? 24 : 14;
+    const spatial = this.computeSpatial(fx.toX, fx.toZ, maxDist);
+    if (!spatial && !isSelfInvolved) return;
+
+    const baseAtten = isSelfInvolved ? 1.0 : (spatial?.gain ?? 0) * 0.32;
+    if (baseAtten < 0.05) return;
+    const pan = isSelfInvolved ? 0 : (spatial?.pan ?? 0);
+    const prio = isSelfInvolved ? SoundPriority.HIGH : SoundPriority.LOW;
+
+    if (isSelfInvolved) {
+      const bossTemplate =
+        fx.attackerTemplateId === 'cyclops_titan' ||
+        fx.attackerTemplateId === 'shadow_demon' ||
+        fx.attackerTemplateId === 'dragon_hatchling' ||
+        fx.attackerTemplateId === 'necropolis_lich' ||
+        fx.attackerTemplateId === 'elder_wyrm';
+      this.notifyCombatActivity(bossTemplate);
+    }
+
+    if (fx.kind === 'heal') {
+      if ((isSelfTarget || isSelfSource) && this.canTrigger('heal', 200)) {
+        this.playBuffer('spell_heal', {
+          gain: isSelfTarget ? 0.42 : 0.3 * baseAtten,
+          pan: isSelfTarget ? 0 : pan,
+          priority: SoundPriority.HIGH,
+        });
+      }
+      return;
+    }
+
+    if (fx.kind === 'levelup') {
+      if (isSelfTarget) {
+        this.music.duck(0.6, 0.8);
+        this.playBuffer('level_up', { gain: 0.55, priority: SoundPriority.CRITICAL });
+      }
+      return;
+    }
+
+    if (fx.kind === 'skillup') {
+      if (isSelfTarget) {
+        this.playBuffer('skill_up', { gain: 0.42, priority: SoundPriority.CRITICAL });
+      }
+      return;
+    }
+
+    const isMiss = fx.text === 'MISS' || (fx.amount === 0 && !fx.blocked && fx.kind === 'hit');
+    if (isMiss) {
+      if (this.canTrigger('impact_miss', 120)) {
+        this.playBuffer('impact_miss', { gain: 0.34 * baseAtten, pan, priority: prio });
+      }
+      return;
+    }
+
+    // Spells & AoE magic: check specific spellId first so buffs/cleave/spear never misroute
+    if (fx.spellId || fx.kind === 'aoe' || fx.element !== 'physical') {
+      this.playSpellImpact(fx, isSelfSource, isSelfTarget);
+      return;
+    }
+
+    // Physical melee / ranged combat
+    if (fx.combatSource === 'player_hit') {
+      const cdTag = isSelfSource ? 'self_player_hit' : 'other_combat';
+      if (!this.canTrigger(cdTag, isSelfSource ? 220 : 480)) return;
+
+      const wCat = fx.weaponCategory ?? 'sword';
+      const swingKey =
+        wCat === 'axe'
+          ? 'swing_axe'
+          : wCat === 'club'
+          ? 'swing_club'
+          : wCat === 'bow'
+          ? 'swing_bow'
+          : 'swing_sword';
+
+      // Subtle lead-in swing + clean solid impact
+      this.playBuffer(swingKey, {
+        gain: 0.26 * baseAtten,
+        pan,
+        priority: prio,
+      });
+
+      const impactKey =
+        fx.blocked
+          ? 'shield_block'
+          : wCat === 'bow'
+          ? 'arrow_hit'
+          : fx.attackerTemplateId === 'orc_warrior' ||
+            fx.attackerTemplateId === 'skeleton_warrior' ||
+            fx.attackerTemplateId === 'cyclops_titan'
+          ? 'impact_armor'
+          : 'impact_flesh';
+
+      this.playBuffer(impactKey, {
+        gain: (fx.isCrit ? 0.64 : 0.52) * baseAtten,
+        pitchMin: fx.isCrit ? 0.9 : 0.96,
+        pitchMax: fx.isCrit ? 0.95 : 1.04,
+        pan,
+        delaySec: wCat === 'bow' ? 0.09 : 0.04,
+        priority: prio,
+      });
+      if (fx.isCrit && this.canTrigger('impact_crit', 160)) {
+        this.playBuffer('impact_crit', {
+          gain: 0.42 * baseAtten,
+          pan,
+          delaySec: wCat === 'bow' ? 0.09 : 0.04,
+          priority: SoundPriority.HIGH,
+        });
+      }
+    } else if (fx.combatSource === 'monster_hit') {
+      const cdTag = isSelfTarget ? 'self_monster_hit' : 'other_combat';
+      if (!this.canTrigger(cdTag, isSelfTarget ? 250 : 480)) return;
+
+      const hitKey = fx.blocked
+        ? 'shield_block'
+        : fx.armorTier === 'plate'
+        ? 'impact_armor'
+        : 'monster_hit';
+
+      this.playBuffer(hitKey, {
+        gain: (fx.blocked ? 0.52 : 0.46) * baseAtten,
+        pan,
+        priority: prio,
+      });
+    }
+  }
+
+  // Backward-compatible shims
+  public playHit(element: string) {
+    if (!this.canTrigger('spell_global', 180)) return;
+    if (element === 'fire') this.playBuffer('spell_fire', { gain: 0.46 });
+    else if (element === 'ice') this.playBuffer('spell_ice', { gain: 0.46 });
+    else if (element === 'energy') this.playBuffer('spell_energy', { gain: 0.46 });
+    else if (element === 'earth') this.playBuffer('spell_earth', { gain: 0.46 });
+    else if (element === 'death') this.playBuffer('spell_death', { gain: 0.46 });
+    else if (element === 'holy') this.playBuffer('spell_holy', { gain: 0.42 });
+    else this.playBuffer('impact_flesh', { gain: 0.5 });
+  }
+
+  public playHeal() {
+    if (this.canTrigger('heal', 320)) {
+      this.playBuffer('spell_heal', { gain: 0.4, priority: SoundPriority.HIGH });
+    }
+  }
+
+  public playLoot() {
+    this.playLootPickup();
+  }
+
+  public playLevelUp() {
+    this.playBuffer('level_up', { gain: 0.55, priority: SoundPriority.CRITICAL });
+  }
+
+  // ==================== FOOTSTEPS (LOCAL PLAYER ONLY, QUIET & CLEAN) ====================
+
+  public playFootstep(
+    tileKind: TileKind,
+    isRunning: boolean,
+    _armorTier: ArmorAudioTier,
+    _hasShield: boolean,
+    _x: number,
+    _z: number,
+    isSelf: boolean
+  ) {
+    // Only play local player footsteps; suppress completely when busy in combat
+    if (!isSelf) return;
+    if (this.activeVoices >= 3) return;
+    if (!this.canTrigger('self_step', isRunning ? 240 : 300)) return;
+
+    const stepKey =
+      tileKind === 'grass'
+        ? 'step_grass'
+        : tileKind === 'floor_wood'
+        ? 'step_wood'
+        : tileKind === 'dirt' || tileKind === 'sandstone' || tileKind === 'basalt'
+        ? 'step_dirt'
+        : 'step_stone';
+
+    this.playBuffer(stepKey, {
+      gain: isRunning ? 0.25 : 0.19,
+      pitchMin: 0.94,
+      pitchMax: 1.05,
+      priority: SoundPriority.LOW,
+    });
+  }
+
+  // ==================== MONSTER AUDIO (SPATIAL, COOLDOWN-GATED) ====================
+
+  public playMonsterStep(templateId: string, x: number, z: number) {
+    const isHeavy =
+      templateId === 'cyclops_titan' ||
+      templateId === 'shadow_demon' ||
+      templateId === 'dragon_hatchling' ||
+      templateId === 'necropolis_lich' ||
+      templateId === 'elder_wyrm';
+    if (!isHeavy || !this.canTrigger('boss_step', 620)) return;
+    const spatial = this.computeSpatial(x, z, 18);
+    if (!spatial || spatial.gain < 0.08) return;
+    this.playBuffer('boss_stomp', {
+      gain: 0.28 * spatial.gain,
+      pan: spatial.pan,
+      pitchMin: 0.9,
+      pitchMax: 1.06,
+      priority: SoundPriority.LOW,
+    });
+  }
+
+  public playMonsterIdle(monsterId: string, templateId: string, x: number, z: number) {
+    if (this.activeVoices >= 3) return;
+    if (!this.canTrigger(`m_idle_${monsterId}`, 9500) || !this.canTrigger('m_idle_global', 3200)) return;
+    const spatial = this.computeSpatial(x, z, 13);
+    if (!spatial || spatial.gain < 0.14) return;
+    const key =
+      templateId.includes('skeleton') || templateId.includes('mummy') || templateId.includes('lich')
+        ? 'monster_growl_undead'
+        : templateId.includes('demon') || templateId.includes('wyrm') || templateId.includes('dragon')
+        ? 'monster_growl_demon'
+        : 'monster_growl_beast';
+    this.playBuffer(key, {
+      gain: 0.18 * spatial.gain,
+      pan: spatial.pan,
+      priority: SoundPriority.LOW,
+    });
+  }
+
+  public playMonsterAttack(_templateId: string, _x: number, _z: number) {
+    // Handled cleanly as a single physical impact in playCombatEffect
+  }
+
+  public playMonsterHurt(templateId: string, x: number, z: number) {
+    if (!this.canTrigger('m_hurt', 450)) return;
+    const spatial = this.computeSpatial(x, z, 14);
+    if (!spatial || spatial.gain < 0.12) return;
+    const key =
+      templateId.includes('skeleton') || templateId.includes('mummy') || templateId.includes('lich')
+        ? 'monster_growl_undead'
+        : templateId.includes('demon') || templateId.includes('wyrm') || templateId.includes('dragon')
+        ? 'monster_growl_demon'
+        : 'monster_hit';
+    this.playBuffer(key, {
+      gain: 0.2 * spatial.gain,
+      pan: spatial.pan,
+      pitchMin: 1.04,
+      pitchMax: 1.18,
+      priority: SoundPriority.LOW,
+    });
+  }
+
+  public playMonsterDeath(_templateId: string, x: number, z: number) {
+    if (!this.canTrigger('m_death', 380)) return;
+    const spatial = this.computeSpatial(x, z, 14);
+    if (!spatial || spatial.gain < 0.12) return;
+    this.playBuffer('monster_death', {
+      gain: 0.36 * spatial.gain,
+      pan: spatial.pan,
+      priority: SoundPriority.LOW,
+    });
+  }
+
+  // ==================== INTERACTIONS, ITEMS & UI (SOFT & MINIMAL) ====================
+
+  public playLootDrop(x: number, z: number, isRare = false) {
+    const spatial = this.computeSpatial(x, z, isRare ? 22 : 14);
+    if (!spatial || spatial.gain < 0.12) return;
+    if (!this.canTrigger(isRare ? 'loot_rare' : 'loot_drop', 320)) return;
+    this.playBuffer(isRare ? 'loot_rare' : 'loot_drop', {
+      gain: (isRare ? 0.42 : 0.28) * spatial.gain,
+      pan: spatial.pan,
+      priority: isRare ? SoundPriority.HIGH : SoundPriority.LOW,
+    });
+  }
+
+  public playLootPickup() {
+    if (!this.canTrigger('loot_pickup', 180)) return;
+    this.playBuffer('loot_pickup', { gain: 0.32, priority: SoundPriority.NORMAL });
+  }
+
+  public playPotion() {
+    if (!this.canTrigger('potion', 240)) return;
+    this.playBuffer('potion_drink', { gain: 0.36, priority: SoundPriority.HIGH });
+  }
+
+  public playEquip(slot?: EquipSlot | string) {
+    if (!this.canTrigger('equip', 180)) return;
+    const isMetal = slot === 'weapon' || slot === 'shield' || slot === 'armor' || slot === 'legs' || slot === 'head';
+    this.playBuffer(isMetal ? 'equip_metal' : 'equip_leather', { gain: 0.3, priority: SoundPriority.NORMAL });
+  }
+
+  public playWeaponDraw() {
+    if (!this.canTrigger('weapon_draw', 600)) return;
+    this.playBuffer('weapon_draw', { gain: 0.2, priority: SoundPriority.LOW });
+  }
+
+  public playShopCoin() {
+    if (!this.canTrigger('shop_coin', 160)) return;
+    this.playBuffer('shop_coin', { gain: 0.3, priority: SoundPriority.NORMAL });
+  }
+
+  public playNpcGreet() {
+    if (!this.canTrigger('npc_greet', 450)) return;
+    this.playBuffer('npc_greet', { gain: 0.22, priority: SoundPriority.NORMAL });
+  }
+
+  public playQuest(kind: 'accept' | 'step' | 'complete') {
+    if (kind === 'complete' && this.canTrigger('quest_complete', 400)) {
+      this.playBuffer('skill_up', { gain: 0.38, priority: SoundPriority.HIGH });
+    } else if (kind === 'accept' && this.canTrigger('quest_accept', 350)) {
+      this.playBuffer('npc_greet', { gain: 0.26, priority: SoundPriority.NORMAL });
+    } else if (kind === 'step' && this.canTrigger('quest_step', 350)) {
+      this.playBuffer('loot_pickup', { gain: 0.24, priority: SoundPriority.LOW });
+    }
+  }
+
+  public getDebugState() {
+    return {
+      unlocked: this.unlocked,
+      ctxState: this.ctx?.state ?? 'uninitialized',
+      activeVoices: this.activeVoices,
+      maxVoices: this.maxVoices,
+      musicEnabled: this.music.isEnabled(),
+      theme: this.currentThemeDebug,
+      zone: this.currentZone,
+      inCave: this.inCave,
+      inRuins: this.inRuins,
+      inCombat: this.inCombat,
+      inBossCombat: this.inBossCombat,
+      settings: this.getSettings(),
+      ambienceLoopCount: this.ambienceLoops.size,
+    };
+  }
+}
+
+export const soundEngine = new SoundEngine();
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { __eternalSoundEngine?: SoundEngine }).__eternalSoundEngine = soundEngine;
+}

@@ -1,0 +1,6264 @@
+import express from 'express';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  type ActiveCondition,
+  type BackpackSlot,
+  type CharacterData,
+  type ChatMessage,
+  type CombatEffectEvent,
+  type ConditionId,
+  type DailyLoginRewardPacket,
+  type DamageElement,
+  type DeathSummary,
+  type EquipSlot,
+  type NetworkMonster,
+  type NetworkPlayer,
+  type NpcDialoguePacket,
+  type PartyState,
+  type QuestDef,
+  type SkillKey,
+  type SkullTier,
+  type SpellCooldownGroup,
+  type TradeHistoryEntry,
+  type TradeSession,
+  type VocationId,
+  type WorldLootBag,
+  type WorldLootItem,
+  CURRENT_RUNE_MIGRATION_VERSION,
+  GROUP_COOLDOWN_MS,
+  ITEMS,
+  LEGACY_RUNE_COMPENSATION_PRICES,
+  MONSTER_TEMPLATES,
+  PVP_CONFIG,
+  QUESTS,
+  SKILL_LABELS,
+  SPELLS,
+  VOCATIONS,
+  applySkillDeathLoss,
+  applySkillTries,
+  canEquipItem,
+  computeCarriedWeight,
+  createStarterCharacter,
+  findSpellByWords,
+  formatRuneCompensationMessage,
+  getDailyRewardForStreak,
+  getDefaultAppearanceForVocation,
+  getItemMaxStack,
+  getItemSellValue,
+  getMaxBackpackSlots,
+  getMaxCapacity,
+  getPreviousUtcDateKey,
+  getUtcDateKey,
+  getZoneAt,
+  isHighRarity,
+  isInSafeZone,
+  levelFromXp,
+  migrateLegacyEquipment,
+  migrateLegacyRunes,
+  normalizeQuestProgress,
+  sanitizeAppearance,
+  sanitizeDailyClaimDate,
+  sanitizeRuneCompensationNotice,
+} from './src/shared/gameData.ts';
+import {
+  type FloorId,
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+  WORLD_NPCS,
+  findPathWorld,
+  findStairPortalNear,
+  getTileAtWorld,
+  hasLineOfSight,
+  isWalkableWorld,
+  normalizeFloor,
+} from './src/shared/worldGrid.ts';
+import {
+  appendAuditLog,
+  findGuildForCharacter,
+  flushPortalStateSync,
+  getOrInitCharacterMeta,
+  getWorldConfig,
+  isCharacterBanned,
+  loadPortalStateSync,
+  recordCharacterDeath,
+  recordCharacterMonsterKill,
+  schedulePortalPersist,
+  updateCharacterFistSkill,
+  updateCharacterLoginTimestamp,
+  verifyAuthToken,
+} from './src/server/portalStore.ts';
+import { createPortalRouter, parseCookieHeader } from './src/server/portalRoutes.ts';
+import {
+  inspectRawJoinCharacterPayload,
+  sanitizeCharacterOnJoin,
+} from './src/server/joinSanitizer.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+interface ServerPlayer {
+  id: string;
+  ws: WebSocket;
+  char: CharacterData;
+  x: number;
+  z: number;
+  floor: FloorId;
+  rotY: number;
+  moving: boolean;
+  targetId: string | null;
+  targetKind: 'monster' | 'player' | null;
+  autoAttack: boolean;
+  chaseMode: 'follow' | 'stand';
+  followSuspended: boolean;
+  autoTargetNext: boolean;
+  attackSpeedMult: number;
+  manualMovePauseUntil: number;
+  clickPath: { x: number; z: number }[];
+  stopBeforeCombat: boolean;
+  chasePath: { x: number; z: number }[];
+  lastRepathAt: number;
+  pvpEnabled: boolean;
+  skull: SkullTier;
+  skullUntil: number;
+  unjustifiedKills: number[];
+  attackedPlayers: Map<string, number>;
+  respawnProtectedUntil: number;
+  combatLockUntil: number;
+  lastDamageAttackerId: string | null;
+  lastDamageAt: number;
+  disconnectedAt: number | null;
+  disconnectedUntil: number | null;
+  logoutRequested: boolean;
+  partyId: string | null;
+  lastAttackAt: number;
+  spellCooldowns: Record<string, number>;
+  groupCooldowns: Record<SpellCooldownGroup, number>;
+  hasteUntil: number;
+  manaShieldUntil: number;
+  ironStanceUntil: number;
+  sacredWardUntil: number;
+  conditions: Map<ConditionId, { expiresAt: number; power: number; sourcePlayerId?: string }>;
+  lastConditionTickAt: number;
+  lastFishAt: number;
+  lastPotionAt: number;
+  lastStairAt: number;
+  lastRegenAt: number;
+  lastSoulRegenAt: number;
+  lastMoveAt: number;
+  clickMoveTimestamps: number[];
+  dirtySync: boolean;
+}
+
+const CLICK_MOVE_RATE_LIMIT = 2; // max 2 click_move commands per second per player
+const CLICK_MOVE_WINDOW_MS = 1000;
+const MAX_CLICK_MOVE_ASTAR_NODES = 2400; // bounded A* cost per request
+
+interface ServerMonster {
+  id: string;
+  templateId: string;
+  floor: FloorId;
+  spawnX: number;
+  spawnZ: number;
+  x: number;
+  z: number;
+  rotY: number;
+  hp: number;
+  maxHp: number;
+  state: 'idle' | 'chase' | 'attack' | 'dead';
+  targetPlayerId: string | null;
+  lastAttackAt: number;
+  respawnAt: number;
+  wanderTargetX: number;
+  wanderTargetZ: number;
+  nextWanderAt: number;
+  chasePath: { x: number; z: number }[];
+  lastRepathAt: number;
+  burnUntil?: number;
+  burnDmg?: number;
+  burnOwnerId?: string;
+  poisonUntil?: number;
+  poisonDmg?: number;
+  poisonOwnerId?: string;
+  lastDotTickAt?: number;
+  slowUntil?: number;
+  rootUntil?: number;
+}
+
+interface ServerParty {
+  id: string;
+  leaderId: string;
+  memberIds: Set<string>;
+  sharedXp: boolean;
+}
+
+const players = new Map<string, ServerPlayer>();
+const savedSessions = new Map<string, CharacterData>();
+const savedEquipUids = new Map<string, Partial<Record<EquipSlot, string>>>();
+const monsters = new Map<string, ServerMonster>();
+const lootBags = new Map<string, WorldLootBag>();
+const parties = new Map<string, ServerParty>();
+const trades = new Map<string, TradeSession>();
+const tradeHistory: TradeHistoryEntry[] = [];
+const pendingEffects: CombatEffectEvent[] = [];
+
+const VALID_EQUIP_SLOTS: EquipSlot[] = [
+  'head',
+  'armor',
+  'legs',
+  'boots',
+  'weapon',
+  'shield',
+  'amulet',
+  'ring',
+  'backpack',
+  'ammo',
+];
+
+let uidSeq = 1;
+function nextId(prefix: string): string {
+  uidSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${uidSeq}`;
+}
+
+const WORLD_DATA_DIR = process.env.ER_DATA_DIR
+  ? path.resolve(process.env.ER_DATA_DIR)
+  : path.resolve(__dirname, 'data');
+const WORLD_STATE_FILE = path.join(WORLD_DATA_DIR, 'world-state.json');
+const WORLD_BACKUP_FILE = `${WORLD_STATE_FILE}.bak`;
+let persistTimer: NodeJS.Timeout | null = null;
+let worldStateDirty = false;
+
+interface PersistedWorldSnapshot {
+  version: 1;
+  savedAt: number;
+  sessions: Record<string, CharacterData>;
+  equipUids: Record<string, Partial<Record<EquipSlot, string>>>;
+  lootBags: WorldLootBag[];
+  tradeHistory: TradeHistoryEntry[];
+}
+
+function flushWorldStateSync(force = false) {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
+  try {
+    fs.mkdirSync(WORLD_DATA_DIR, { recursive: true });
+    for (const pl of players.values()) {
+      pl.char.posX = Number(pl.x.toFixed(2));
+      pl.char.posZ = Number(pl.z.toFixed(2));
+      pl.char.floor = pl.floor;
+      pl.char.zone = getZoneAt(pl.x, pl.z, pl.floor);
+      savedSessions.set(pl.id, cloneCharacterData(pl.char));
+    }
+    const payload: PersistedWorldSnapshot = {
+      version: 1,
+      savedAt: Date.now(),
+      sessions: Object.fromEntries(savedSessions.entries()),
+      equipUids: Object.fromEntries(savedEquipUids.entries()),
+      lootBags: Array.from(lootBags.values()),
+      tradeHistory: tradeHistory.slice(-200),
+    };
+    const tmpFile = `${WORLD_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
+    if (fs.existsSync(WORLD_STATE_FILE)) {
+      try {
+        fs.copyFileSync(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
+      } catch {
+        // non-fatal backup copy failure
+      }
+    }
+    fs.renameSync(tmpFile, WORLD_STATE_FILE);
+    worldStateDirty = false;
+  } catch (err) {
+    console.error('Failed to persist world state:', err);
+  }
+}
+
+function scheduleWorldPersist() {
+  worldStateDirty = true;
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushWorldStateSync();
+  }, 350);
+}
+
+function loadWorldStateSync() {
+  const candidates = [WORLD_STATE_FILE, WORLD_BACKUP_FILE];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
+      const now = Date.now();
+      let migratedAnyOnBoot = false;
+      if (parsed.sessions && typeof parsed.sessions === 'object') {
+        for (const [id, char] of Object.entries(parsed.sessions)) {
+          if (!char || typeof char !== 'object') continue;
+          const prevVer =
+            typeof char.runeMigrationVersion === 'number' && Number.isFinite(char.runeMigrationVersion)
+              ? Math.floor(char.runeMigrationVersion)
+              : 0;
+          const sanitized = sanitizeCharacterInput(id, char);
+          if (prevVer < CURRENT_RUNE_MIGRATION_VERSION) {
+            migratedAnyOnBoot = true;
+          }
+          savedSessions.set(id, sanitized);
+        }
+      }
+      if (parsed.equipUids && typeof parsed.equipUids === 'object') {
+        for (const [id, map] of Object.entries(parsed.equipUids)) {
+          if (map && typeof map === 'object') {
+            savedEquipUids.set(id, { ...map });
+          }
+        }
+      }
+      if (Array.isArray(parsed.lootBags)) {
+        for (const bag of parsed.lootBags) {
+          if (!bag || typeof bag.id !== 'string' || !Array.isArray(bag.items)) continue;
+          if (typeof bag.expiresAt === 'number' && bag.expiresAt <= now) continue;
+          const validItems: WorldLootItem[] = [];
+          let convertedGold = 0;
+          for (const it of bag.items) {
+            if (!it) continue;
+            if (it.itemId === 'sd_rune' || it.itemId === 'gfb_rune') {
+              const qty = Math.max(1, Math.min(100, Math.floor(Number(it.qty) || 1)));
+              convertedGold += qty * LEGACY_RUNE_COMPENSATION_PRICES[it.itemId].price;
+              migratedAnyOnBoot = true;
+              continue;
+            }
+            if (!ITEMS[it.itemId]) continue;
+            const maxStack = getItemMaxStack(ITEMS[it.itemId]);
+            const qty = Math.max(1, Math.min(maxStack, Math.floor(Number(it.qty) || 1)));
+            validItems.push({
+              uid: typeof it.uid === 'string' && it.uid ? it.uid : nextId('inst'),
+              itemId: it.itemId,
+              qty,
+            });
+          }
+          const totalBagGold = Math.max(0, Math.floor(Number(bag.gold) || 0)) + convertedGold;
+          if (totalBagGold <= 0 && validItems.length === 0) continue;
+          lootBags.set(bag.id, {
+            ...bag,
+            gold: totalBagGold,
+            floor: normalizeFloor((bag as WorldLootBag).floor),
+            items: validItems,
+            hasRare: validItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity)),
+          });
+        }
+      }
+      if (Array.isArray(parsed.tradeHistory)) {
+        tradeHistory.push(...parsed.tradeHistory.slice(-200));
+      }
+      console.log(
+        `Loaded persisted world state from ${path.basename(filePath)}: ${savedSessions.size} characters, ${lootBags.size} world items, ${tradeHistory.length} trades.`
+      );
+      if (filePath === WORLD_BACKUP_FILE || migratedAnyOnBoot) {
+        if (filePath === WORLD_BACKUP_FILE) {
+          console.warn('Recovered world state from backup snapshot.');
+        } else {
+          console.log('Persisted migrated world state after legacy sigil retirement.');
+        }
+        flushWorldStateSync(true);
+      }
+      return;
+    } catch (err) {
+      console.error(`Failed to load persisted world state from ${filePath}:`, err);
+    }
+  }
+}
+
+function getOrInitEquipUids(playerId: string, char: CharacterData): Partial<Record<EquipSlot, string>> {
+  let uids = savedEquipUids.get(playerId);
+  if (!uids) {
+    uids = {};
+    savedEquipUids.set(playerId, uids);
+  }
+  for (const slot of VALID_EQUIP_SLOTS) {
+    const itemId = char.equipment?.[slot];
+    if (itemId && ITEMS[itemId]) {
+      if (!uids[slot]) uids[slot] = nextId('inst');
+    } else {
+      delete uids[slot];
+    }
+  }
+  return uids;
+}
+
+function isItemTradeLocked(playerId: string, uid: string): boolean {
+  if (!uid) return false;
+  for (const t of trades.values()) {
+    if (t.fromId === playerId && t.fromItemUid === uid) return true;
+    if (t.toId === playerId && t.toItemUid === uid) return true;
+  }
+  return false;
+}
+
+function cancelTradesForPlayer(playerId: string, reason?: string) {
+  for (const [tid, trade] of trades) {
+    if (trade.fromId === playerId || trade.toId === playerId) {
+      trades.delete(tid);
+      const p1 = players.get(trade.fromId);
+      const p2 = players.get(trade.toId);
+      if (p1) {
+        sendJson(p1.ws, { type: 'trade_update', trade: null });
+        if (reason && p1.id !== playerId) sendSystemMessage(p1, reason, 'system');
+      }
+      if (p2) {
+        sendJson(p2.ws, { type: 'trade_update', trade: null });
+        if (reason && p2.id !== playerId) sendSystemMessage(p2, reason, 'system');
+      }
+    }
+  }
+}
+
+function randRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+function randInt(min: number, max: number): number {
+  return Math.floor(randRange(min, max + 0.999));
+}
+
+// Authoritative monster spawns across Surface Eldoria, Port Solis Coast, and Underground Floors (-1..-3)
+const SPAWN_DEFINITIONS: { templateId: string; x: number; z: number; floor?: FloorId }[] = [
+  // 1. Eldoria Citadel Gate Outskirts (floor 0)
+  { templateId: 'rat', x: 1, z: -31, floor: 0 },
+  { templateId: 'rat', x: -1, z: -35, floor: 0 },
+  { templateId: 'rat', x: 31, z: -1, floor: 0 },
+  { templateId: 'rat', x: 35, z: -3, floor: 0 },
+  { templateId: 'rat', x: 35, z: 3, floor: 0 },
+  { templateId: 'rat', x: -31, z: 1, floor: 0 },
+
+  // 2. Mireworm Hollow (Surface outskirts floor 0)
+  { templateId: 'rotworm', x: 47, z: -3, floor: 0 },
+  { templateId: 'rotworm', x: 47, z: 5, floor: 0 },
+  { templateId: 'rotworm', x: 51, z: -15, floor: 0 },
+  { templateId: 'rotworm', x: 51, z: 17, floor: 0 },
+  { templateId: 'rotworm', x: 63, z: -21, floor: 0 },
+  { templateId: 'rotworm', x: 63, z: 21, floor: 0 },
+  { templateId: 'rotworm', x: 79, z: -15, floor: 0 },
+  { templateId: 'rotworm', x: 79, z: 15, floor: 0 },
+  { templateId: 'cave_troll', x: 69, z: -23, floor: 0 },
+  { templateId: 'cave_troll', x: 81, z: 1, floor: 0 },
+  { templateId: 'giant_spider', x: 85, z: -23, floor: 0 },
+  { templateId: 'giant_spider', x: 85, z: 23, floor: 0 },
+
+  // 3. Ironjaw Bastion (North surface)
+  { templateId: 'forest_wolf', x: -13, z: -33, floor: 0 },
+  { templateId: 'forest_wolf', x: 13, z: -33, floor: 0 },
+  { templateId: 'goblin_raider', x: -15, z: -51, floor: 0 },
+  { templateId: 'goblin_raider', x: 15, z: -51, floor: 0 },
+  { templateId: 'goblin_raider', x: 1, z: -55, floor: 0 },
+  { templateId: 'orc_warrior', x: -11, z: -73, floor: 0 },
+  { templateId: 'orc_warrior', x: 11, z: -73, floor: 0 },
+  { templateId: 'orc_warrior', x: 1, z: -79, floor: 0 },
+  { templateId: 'ironjaw_champion', x: 0, z: -71, floor: 0 },
+
+  // 4. Ashen Necropolis (West surface)
+  { templateId: 'skeleton_warrior', x: -51, z: -9, floor: 0 },
+  { templateId: 'skeleton_warrior', x: -51, z: 11, floor: 0 },
+  { templateId: 'skeleton_warrior', x: -61, z: -27, floor: 0 },
+  { templateId: 'mummy_guardian', x: -63, z: 27, floor: 0 },
+  { templateId: 'mummy_guardian', x: -79, z: -15, floor: 0 },
+  { templateId: 'cyclops_titan', x: -79, z: 17, floor: 0 },
+  { templateId: 'necropolis_lich', x: -77, z: 1, floor: 0 },
+
+  // 5. Embercrag Cavern (South surface)
+  { templateId: 'shadow_demon', x: -15, z: 53, floor: 0 },
+  { templateId: 'shadow_demon', x: 15, z: 53, floor: 0 },
+  { templateId: 'dragon_hatchling', x: 9, z: 75, floor: 0 },
+  { templateId: 'dragon_hatchling', x: 15, z: 79, floor: 0 },
+  { templateId: 'elder_wyrm', x: -1, z: 79, floor: 0 },
+
+  // 6. Frostpeak Glacier (Northwest surface)
+  { templateId: 'frost_wolf', x: -55, z: -55, floor: 0 },
+  { templateId: 'frost_wolf', x: -61, z: -53, floor: 0 },
+  { templateId: 'frost_wolf', x: -53, z: -63, floor: 0 },
+  { templateId: 'frost_wolf', x: -63, z: -59, floor: 0 },
+  { templateId: 'ice_golem', x: -67, z: -67, floor: 0 },
+  { templateId: 'ice_golem', x: -73, z: -61, floor: 0 },
+  { templateId: 'ice_golem', x: -61, z: -73, floor: 0 },
+  { templateId: 'ice_golem', x: -69, z: -71, floor: 0 },
+  { templateId: 'frost_drake', x: -75, z: -75, floor: 0 },
+  { templateId: 'frost_drake', x: -71, z: -79, floor: 0 },
+  { templateId: 'frostpeak_king', x: -71, z: -81, floor: 0 },
+
+  // 7. Venomfang Marsh (Northeast surface)
+  { templateId: 'swamp_slime', x: 53, z: -55, floor: 0 },
+  { templateId: 'swamp_slime', x: 59, z: -53, floor: 0 },
+  { templateId: 'swamp_slime', x: 55, z: -63, floor: 0 },
+  { templateId: 'swamp_slime', x: 63, z: -57, floor: 0 },
+  { templateId: 'marsh_stalker', x: 67, z: -67, floor: 0 },
+  { templateId: 'marsh_stalker', x: 71, z: -59, floor: 0 },
+  { templateId: 'marsh_stalker', x: 61, z: -71, floor: 0 },
+  { templateId: 'marsh_stalker', x: 73, z: -65, floor: 0 },
+  { templateId: 'venom_hydra', x: 75, z: -73, floor: 0 },
+  { templateId: 'venom_hydra', x: 79, z: -67, floor: 0 },
+  { templateId: 'venom_hydra', x: 71, z: -77, floor: 0 },
+  { templateId: 'broodmother_vileweb', x: 79, z: -79, floor: 0 },
+
+  // 8. Cursed Catacombs (Southwest surface)
+  { templateId: 'crypt_ghoul', x: -55, z: 53, floor: 0 },
+  { templateId: 'crypt_ghoul', x: -59, z: 57, floor: 0 },
+  { templateId: 'crypt_ghoul', x: -53, z: 63, floor: 0 },
+  { templateId: 'crypt_ghoul', x: -63, z: 55, floor: 0 },
+  { templateId: 'spectral_knight', x: -67, z: 67, floor: 0 },
+  { templateId: 'spectral_knight', x: -71, z: 59, floor: 0 },
+  { templateId: 'spectral_knight', x: -61, z: 71, floor: 0 },
+  { templateId: 'spectral_knight', x: -73, z: 63, floor: 0 },
+  { templateId: 'dread_executioner', x: -75, z: 73, floor: 0 },
+  { templateId: 'dread_executioner', x: -71, z: 77, floor: 0 },
+  { templateId: 'dread_lord_valthor', x: -81, z: 79, floor: 0 },
+
+  // 9. Infernal Caldera (Southeast surface)
+  { templateId: 'fire_imp', x: 55, z: 53, floor: 0 },
+  { templateId: 'fire_imp', x: 59, z: 57, floor: 0 },
+  { templateId: 'fire_imp', x: 53, z: 63, floor: 0 },
+  { templateId: 'fire_imp', x: 63, z: 55, floor: 0 },
+  { templateId: 'magma_golem', x: 67, z: 67, floor: 0 },
+  { templateId: 'magma_golem', x: 71, z: 59, floor: 0 },
+  { templateId: 'magma_golem', x: 61, z: 71, floor: 0 },
+  { templateId: 'magma_golem', x: 73, z: 65, floor: 0 },
+  { templateId: 'abyssal_fiend', x: 75, z: 73, floor: 0 },
+  { templateId: 'abyssal_fiend', x: 79, z: 67, floor: 0 },
+  { templateId: 'abyssal_fiend', x: 71, z: 77, floor: 0 },
+  { templateId: 'pyre_lord_ignaroth', x: 79, z: 79, floor: 0 },
+
+  // 10. PORT SOLIS CONTINENT: Coral Shores, Corsair Cove & Abyssal Reef (floor 0)
+  { templateId: 'sand_crab', x: 168, z: -60, floor: 0 },
+  { templateId: 'sand_crab', x: 192, z: -56, floor: 0 },
+  { templateId: 'sand_crab', x: 216, z: -68, floor: 0 },
+  { templateId: 'reef_stalker', x: 186, z: -92, floor: 0 },
+  { templateId: 'reef_stalker', x: 224, z: -84, floor: 0 },
+  { templateId: 'reef_stalker', x: 238, z: -56, floor: 0 },
+  { templateId: 'corsair_deckhand', x: 228, z: -12, floor: 0 },
+  { templateId: 'corsair_deckhand', x: 228, z: 14, floor: 0 },
+  { templateId: 'corsair_deckhand', x: 260, z: -20, floor: 0 },
+  { templateId: 'corsair_marauder', x: 268, z: 18, floor: 0 },
+  { templateId: 'corsair_marauder', x: 278, z: -6, floor: 0 },
+  { templateId: 'siren_tidecaller', x: 240, z: -26, floor: 0 },
+  { templateId: 'siren_tidecaller', x: 282, z: 22, floor: 0 },
+  { templateId: 'brine_golem', x: 168, z: 60, floor: 0 },
+  { templateId: 'brine_golem', x: 186, z: 84, floor: 0 },
+  { templateId: 'brine_golem', x: 216, z: 62, floor: 0 },
+  { templateId: 'abyssal_mermidon', x: 216, z: 86, floor: 0 },
+  { templateId: 'abyssal_mermidon', x: 240, z: 52, floor: 0 },
+  { templateId: 'reef_hydra', x: 262, z: 54, floor: 0 },
+  { templateId: 'reef_hydra', x: 282, z: 74, floor: 0 },
+  { templateId: 'charybdis_kraken', x: 256, z: 80, floor: 0 },
+
+  // 10b. AETHERPORT EXPANSION: Darkwood Forest, Oathbreaker Bastion & Ironcrown Camp (floor 0, Lv 50+)
+  { templateId: 'shadow_wolf', x: 462, z: -76, floor: 0 },
+  { templateId: 'shadow_wolf', x: 478, z: -68, floor: 0 },
+  { templateId: 'shadow_wolf', x: 494, z: -78, floor: 0 },
+  { templateId: 'shadow_wolf', x: 508, z: -64, floor: 0 },
+  { templateId: 'shadow_wolf', x: 486, z: -84, floor: 0 },
+  { templateId: 'shadow_wolf', x: 488, z: 54, floor: 0 },
+  { templateId: 'undead_knight', x: 486, z: 0, floor: 0 },
+  { templateId: 'undead_knight', x: 496, z: -12, floor: 0 },
+  { templateId: 'undead_knight', x: 508, z: -6, floor: 0 },
+  { templateId: 'undead_knight', x: 498, z: 12, floor: 0 },
+  { templateId: 'undead_knight', x: 510, z: 8, floor: 0 },
+  { templateId: 'undead_knight', x: 516, z: 56, floor: 0 },
+  { templateId: 'aether_orc_warlord', x: 506, z: 72, floor: 0 },
+
+  // 11. UNDERGROUND CAVES — NETWORK 1: Goblin & Troll Tunnels (-1, -2)
+  { templateId: 'goblin_raider', x: 42, z: -14, floor: -1 },
+  { templateId: 'goblin_raider', x: 52, z: -14, floor: -1 },
+  { templateId: 'goblin_shaman', x: 60, z: -24, floor: -1 },
+  { templateId: 'goblin_shaman', x: 36, z: -32, floor: -1 },
+  { templateId: 'cave_troll', x: 54, z: -28, floor: -2 },
+  { templateId: 'cave_troll', x: 44, z: -30, floor: -2 },
+  { templateId: 'troll_chieftain', x: 38, z: -28, floor: -2 },
+
+  // 12. UNDERGROUND CAVES — NETWORK 2: Orc Underground Fortress (-1, -2, -3)
+  { templateId: 'orc_warrior', x: -24, z: -60, floor: -1 },
+  { templateId: 'orc_warrior', x: 24, z: -60, floor: -1 },
+  { templateId: 'orc_shaman', x: 0, z: -78, floor: -1 },
+  { templateId: 'orc_warrior', x: -20, z: -68, floor: -2 },
+  { templateId: 'orc_warrior', x: 20, z: -68, floor: -2 },
+  { templateId: 'orc_shaman', x: -4, z: -82, floor: -2 },
+  { templateId: 'orc_shaman', x: -18, z: -64, floor: -3 },
+  { templateId: 'orc_shaman', x: 18, z: -64, floor: -3 },
+  { templateId: 'orc_shaman', x: -31, z: -82, floor: -3 },
+  { templateId: 'orc_warlord', x: 0, z: -76, floor: -3 },
+
+  // 13. UNDERGROUND CAVES — NETWORK 3: Venomfang Spider Caves (-1, -2, -3)
+  { templateId: 'swamp_slime', x: 58, z: -60, floor: -1 },
+  { templateId: 'marsh_stalker', x: 78, z: -60, floor: -1 },
+  { templateId: 'giant_spider', x: 70, z: -72, floor: -1 },
+  { templateId: 'giant_spider', x: 54, z: -68, floor: -2 },
+  { templateId: 'giant_spider', x: 82, z: -68, floor: -2 },
+  { templateId: 'venom_hydra', x: 68, z: -82, floor: -2 },
+  { templateId: 'venom_hydra', x: 56, z: -78, floor: -3 },
+  { templateId: 'venom_hydra', x: 80, z: -60, floor: -3 },
+  { templateId: 'broodmother_vileweb', x: 68, z: -68, floor: -3 },
+
+  // 14. UNDERGROUND CAVES — NETWORK 4: Minotaur Labyrinth (-1, -2, -3)
+  { templateId: 'minotaur_guard', x: 48, z: 16, floor: -1 },
+  { templateId: 'minotaur_guard', x: 60, z: 26, floor: -1 },
+  { templateId: 'minotaur_archer', x: 74, z: 16, floor: -1 },
+  { templateId: 'minotaur_guard', x: 50, z: 10, floor: -2 },
+  { templateId: 'minotaur_guard', x: 72, z: 22, floor: -2 },
+  { templateId: 'minotaur_archer', x: 62, z: 34, floor: -2 },
+  { templateId: 'minotaur_mage', x: 74, z: 34, floor: -2 },
+  { templateId: 'minotaur_mage', x: 58, z: 22, floor: -3 },
+  { templateId: 'minotaur_mage', x: 78, z: 12, floor: -3 },
+  { templateId: 'minotaur_overlord', x: 68, z: 24, floor: -3 },
+
+  // 15. UNDERGROUND CAVES — NETWORK 5: Undead Crypts & Vampire Tombs (-1, -2, -3)
+  { templateId: 'skeleton_warrior', x: -60, z: -16, floor: -1 },
+  { templateId: 'skeleton_warrior', x: -60, z: 16, floor: -1 },
+  { templateId: 'mummy_guardian', x: -80, z: 0, floor: -1 },
+  { templateId: 'crypt_ghoul', x: -68, z: 10, floor: -2 },
+  { templateId: 'spectral_knight', x: -68, z: 38, floor: -2 },
+  { templateId: 'vampire_spawn', x: -68, z: 60, floor: -2 },
+  { templateId: 'vampire_spawn', x: -80, z: 56, floor: -3 },
+  { templateId: 'vampire_spawn', x: -56, z: 72, floor: -3 },
+  { templateId: 'vampire_countess', x: -68, z: 64, floor: -3 },
+
+  // 16. UNDERGROUND CAVES — NETWORK 6: Dragon Lairs (-1, -2, -3)
+  { templateId: 'dragon_hatchling', x: -24, z: 62, floor: -1 },
+  { templateId: 'dragon_hatchling', x: 24, z: 62, floor: -1 },
+  { templateId: 'dragon_hatchling', x: 0, z: 62, floor: -2 },
+  { templateId: 'dragon_hatchling', x: -30, z: 74, floor: -2 },
+  { templateId: 'dragon_hatchling', x: 30, z: 74, floor: -2 },
+  { templateId: 'dragon_hatchling', x: -22, z: 68, floor: -3 },
+  { templateId: 'dragon_hatchling', x: 22, z: 68, floor: -3 },
+  { templateId: 'elder_wyrm', x: 0, z: 74, floor: -3 },
+
+  // 17. UNDERGROUND CAVES — NETWORK 7: Ancient Magical Ruins (-1, -2)
+  { templateId: 'arcane_sentinel', x: -68, z: -68, floor: -1 },
+  { templateId: 'arcane_sentinel', x: -54, z: -80, floor: -1 },
+  { templateId: 'arcane_sentinel', x: -80, z: -54, floor: -1 },
+  { templateId: 'arcane_sentinel', x: -82, z: -80, floor: -2 },
+  { templateId: 'arcane_sentinel', x: -56, z: -80, floor: -2 },
+  { templateId: 'spellweaver_lich', x: -68, z: -68, floor: -2 },
+
+  // 18. UNDERGROUND CAVES — NETWORK 8: Deep Demon Caves (-1, -2, -3)
+  { templateId: 'fire_imp', x: 56, z: 62, floor: -1 },
+  { templateId: 'shadow_demon', x: 76, z: 62, floor: -1 },
+  { templateId: 'shadow_demon', x: 52, z: 68, floor: -2 },
+  { templateId: 'abyssal_fiend', x: 84, z: 68, floor: -2 },
+  { templateId: 'abyssal_fiend', x: 56, z: 56, floor: -3 },
+  { templateId: 'abyssal_fiend', x: 80, z: 56, floor: -3 },
+  { templateId: 'pyre_lord_ignaroth', x: 68, z: 68, floor: -3 },
+
+  // 19. UNDERGROUND CAVES — NETWORK 9: Coastal Sea Caves (-1, -2)
+  { templateId: 'sand_crab', x: 224, z: -52, floor: -1 },
+  { templateId: 'reef_stalker', x: 240, z: -44, floor: -1 },
+  { templateId: 'corsair_deckhand', x: 228, z: 16, floor: -1 },
+  { templateId: 'corsair_marauder', x: 244, z: 22, floor: -1 },
+  { templateId: 'siren_tidecaller', x: 228, z: -8, floor: -2 },
+  { templateId: 'abyssal_mermidon', x: 260, z: -8, floor: -2 },
+  { templateId: 'reef_hydra', x: 238, z: 24, floor: -2 },
+];
+
+function snapToWalkable(x: number, z: number, floor: FloorId = 0): { x: number; z: number } {
+  const f = normalizeFloor(floor);
+  if (isWalkableWorld(x, z, f)) return { x, z };
+  for (let r = 2; r <= 12; r += 2) {
+    for (let dx = -r; dx <= r; dx += 2) {
+      for (let dz = -r; dz <= r; dz += 2) {
+        if (isWalkableWorld(x + dx, z + dz, f)) {
+          return { x: x + dx, z: z + dz };
+        }
+      }
+    }
+  }
+  return { x, z };
+}
+
+function canStepTransition(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  floor: FloorId = 0
+): boolean {
+  const f = normalizeFloor(floor);
+  const fromCell = getTileAtWorld(fromX, fromZ, f);
+  const toCell = getTileAtWorld(toX, toZ, f);
+  if (!toCell.walkable) return false;
+  if (fromCell.level !== toCell.level && fromCell.kind !== 'stairs' && toCell.kind !== 'stairs') {
+    return false;
+  }
+  return true;
+}
+
+function initMonsters() {
+  SPAWN_DEFINITIONS.forEach((sp, idx) => {
+    const tpl = MONSTER_TEMPLATES[sp.templateId];
+    if (!tpl) return;
+    const floor = normalizeFloor(sp.floor ?? 0);
+    const safePos = snapToWalkable(sp.x, sp.z, floor);
+    const id = `mob-${idx + 1}`;
+    monsters.set(id, {
+      id,
+      templateId: sp.templateId,
+      floor,
+      spawnX: safePos.x,
+      spawnZ: safePos.z,
+      x: safePos.x,
+      z: safePos.z,
+      rotY: Math.random() * Math.PI * 2,
+      hp: tpl.maxHp,
+      maxHp: tpl.maxHp,
+      state: 'idle',
+      targetPlayerId: null,
+      lastAttackAt: 0,
+      respawnAt: 0,
+      wanderTargetX: safePos.x,
+      wanderTargetZ: safePos.z,
+      nextWanderAt: Date.now() + randInt(1500, 5000),
+      chasePath: [],
+      lastRepathAt: 0,
+    });
+  });
+}
+
+function sendJson(ws: WebSocket, payload: unknown) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function broadcast(payload: unknown, excludeId?: string) {
+  const data = JSON.stringify(payload);
+  for (const [id, p] of players) {
+    if (excludeId && id === excludeId) continue;
+    if (p.ws.readyState === WebSocket.OPEN) {
+      p.ws.send(data);
+    }
+  }
+}
+
+function getActiveConditions(p: ServerPlayer, now = Date.now()): ActiveCondition[] {
+  const list: ActiveCondition[] = [];
+  for (const [id, st] of p.conditions) {
+    if (st.expiresAt > now) {
+      list.push({ id, expiresAt: st.expiresAt, power: st.power });
+    } else {
+      p.conditions.delete(id);
+    }
+  }
+  if (p.hasteUntil > now && !list.some((c) => c.id === 'haste')) {
+    list.push({ id: 'haste', expiresAt: p.hasteUntil });
+  }
+  if (p.manaShieldUntil > now && !list.some((c) => c.id === 'mana_shield')) {
+    list.push({ id: 'mana_shield', expiresAt: p.manaShieldUntil });
+  }
+  if (p.ironStanceUntil > now && !list.some((c) => c.id === 'iron_stance')) {
+    list.push({ id: 'iron_stance', expiresAt: p.ironStanceUntil });
+  }
+  if (p.sacredWardUntil > now && !list.some((c) => c.id === 'sacred_ward')) {
+    list.push({ id: 'sacred_ward', expiresAt: p.sacredWardUntil });
+  }
+  return list;
+}
+
+function applyCondition(
+  p: ServerPlayer,
+  id: ConditionId,
+  durationMs: number,
+  power = 6,
+  sourcePlayerId?: string
+) {
+  const now = Date.now();
+  const expiresAt = now + durationMs;
+  if (id === 'haste') {
+    p.hasteUntil = Math.max(p.hasteUntil, expiresAt);
+  } else if (id === 'mana_shield') {
+    p.manaShieldUntil = Math.max(p.manaShieldUntil, expiresAt);
+  } else if (id === 'iron_stance') {
+    p.ironStanceUntil = Math.max(p.ironStanceUntil, expiresAt);
+  } else if (id === 'sacred_ward') {
+    p.sacredWardUntil = Math.max(p.sacredWardUntil, expiresAt);
+  } else {
+    const prev = p.conditions.get(id);
+    p.conditions.set(id, {
+      expiresAt: prev ? Math.max(prev.expiresAt, expiresAt) : expiresAt,
+      power: prev ? Math.max(prev.power, power) : power,
+      sourcePlayerId: sourcePlayerId ?? prev?.sourcePlayerId,
+    });
+  }
+  p.dirtySync = true;
+}
+
+function clearHarmfulConditions(p: ServerPlayer): boolean {
+  let cleared = false;
+  for (const k of ['poison', 'burning', 'slow'] as ConditionId[]) {
+    if (p.conditions.delete(k)) cleared = true;
+  }
+  if (cleared) p.dirtySync = true;
+  return cleared;
+}
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+function pruneUnjustifiedKills(raw: unknown, now = Date.now()): number[] {
+  if (!Array.isArray(raw)) return [];
+  const cutoff = now - PVP_CONFIG.blackSkullWindowMs;
+  return raw
+    .filter((ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > cutoff && ts <= now + 60_000)
+    .sort((a, b) => a - b)
+    .slice(-50);
+}
+
+function refreshEffectiveSkull(p: ServerPlayer, now = Date.now()): boolean {
+  let changed = false;
+  if (p.skull !== 'none' && now >= p.skullUntil) {
+    p.skull = 'none';
+    p.skullUntil = 0;
+    changed = true;
+  }
+  const pruned = pruneUnjustifiedKills(p.unjustifiedKills, now);
+  if (pruned.length !== p.unjustifiedKills.length) {
+    p.unjustifiedKills = pruned;
+    changed = true;
+  }
+  p.char.skull = p.skull;
+  p.char.skullUntil = p.skullUntil;
+  p.char.unjustifiedKills = [...p.unjustifiedKills];
+  return changed;
+}
+
+function hasSafeZoneProtection(p: ServerPlayer, now = Date.now()): boolean {
+  return isInSafeZone(p.x, p.z, p.floor) && p.skull === 'none' && now >= p.combatLockUntil;
+}
+
+function canAttackPlayer(
+  attacker: ServerPlayer,
+  victim: ServerPlayer,
+  now = Date.now()
+): { ok: boolean; reason?: string } {
+  if (!victim || victim.id === attacker.id || victim.char.hp <= 0 || victim.floor !== attacker.floor) {
+    return { ok: false, reason: 'Invalid player target.' };
+  }
+  if (victim.respawnProtectedUntil > now) {
+    const secs = Math.max(1, Math.ceil((victim.respawnProtectedUntil - now) / 1000));
+    return { ok: false, reason: `${victim.char.name} has spawn protection (${secs}s remaining).` };
+  }
+  if (hasSafeZoneProtection(victim, now)) {
+    return { ok: false, reason: `${victim.char.name} is protected inside a City Safe Zone.` };
+  }
+  if (
+    isInSafeZone(attacker.x, attacker.z, attacker.floor) &&
+    victim.skull === 'none' &&
+    now >= victim.combatLockUntil &&
+    (victim.attackedPlayers.get(attacker.id) || 0) <= now
+  ) {
+    return { ok: false, reason: 'Leave Safe Zone to attack unskulled players.' };
+  }
+  return { ok: true };
+}
+
+function registerPvpAggression(attacker: ServerPlayer, victim: ServerPlayer, now = Date.now()) {
+  if (attacker.respawnProtectedUntil > now) {
+    attacker.respawnProtectedUntil = 0;
+    sendSystemMessage(attacker, 'Your spawn protection ended when you engaged in PvP!', 'combat');
+  }
+  attacker.combatLockUntil = Math.max(attacker.combatLockUntil, now + PVP_CONFIG.combatLockDurationMs);
+  victim.combatLockUntil = Math.max(victim.combatLockUntil, now + PVP_CONFIG.combatLockDurationMs);
+  victim.lastDamageAttackerId = attacker.id;
+  victim.lastDamageAt = now;
+
+  const victimAttackedMeFirst = (victim.attackedPlayers.get(attacker.id) || 0) > now;
+  const justified = victim.skull !== 'none' || victimAttackedMeFirst;
+
+  if (!justified) {
+    attacker.attackedPlayers.set(victim.id, now + PVP_CONFIG.whiteSkullDurationMs);
+    if (attacker.skull === 'none') {
+      attacker.skull = 'white';
+      attacker.skullUntil = now + PVP_CONFIG.whiteSkullDurationMs;
+      attacker.char.skull = 'white';
+      attacker.char.skullUntil = attacker.skullUntil;
+      sendSystemMessage(
+        attacker,
+        `You gained a White Skull for attacking ${victim.char.name}! Safe zones will not protect you.`,
+        'combat'
+      );
+    } else if (attacker.skull === 'white') {
+      attacker.skullUntil = Math.max(attacker.skullUntil, now + PVP_CONFIG.whiteSkullDurationMs);
+      attacker.char.skullUntil = attacker.skullUntil;
+    }
+  } else if (attacker.skull === 'white') {
+    attacker.skullUntil = Math.max(attacker.skullUntil, now + PVP_CONFIG.whiteSkullDurationMs);
+    attacker.char.skullUntil = attacker.skullUntil;
+  }
+  attacker.dirtySync = true;
+}
+
+function toNetworkPlayer(p: ServerPlayer): NetworkPlayer {
+  const now = Date.now();
+  refreshEffectiveSkull(p, now);
+  return {
+    id: p.id,
+    name: p.char.name,
+    vocation: p.char.vocation,
+    level: p.char.level,
+    hp: Math.round(p.char.hp),
+    maxHp: p.char.maxHp,
+    mp: Math.round(p.char.mp),
+    maxMp: p.char.maxMp,
+    x: round2(p.x),
+    z: round2(p.z),
+    rotY: round2(p.rotY),
+    moving: p.moving,
+    zone: getZoneAt(p.x, p.z, p.floor),
+    floor: p.floor,
+    pvpEnabled: true,
+    skull: p.skull,
+    skullUntil: p.skullUntil > now ? p.skullUntil : 0,
+    respawnProtectedUntil: p.respawnProtectedUntil > now ? p.respawnProtectedUntil : 0,
+    inCombat: p.combatLockUntil > now,
+    disconnected: p.disconnectedUntil !== null,
+    partyId: p.partyId,
+    guildId: p.char.guildId,
+    guildTag: p.char.guildTag,
+    weaponId: p.char.equipment.weapon,
+    shieldId: p.char.equipment.shield,
+    armorId: p.char.equipment.armor,
+    headId: p.char.equipment.head,
+    legsId: p.char.equipment.legs,
+    bootsId: p.char.equipment.boots,
+    amuletId: p.char.equipment.amulet,
+    ringId: p.char.equipment.ring,
+    backpackId: p.char.equipment.backpack,
+    ammoId: p.char.equipment.ammo,
+    appearance: p.char.appearance || getDefaultAppearanceForVocation(p.char.vocation),
+    hasteUntil: p.hasteUntil,
+    manaShieldUntil: p.manaShieldUntil,
+    conditions: getActiveConditions(p, now),
+    chaseMode: p.chaseMode,
+    autoTargetNext: p.autoTargetNext,
+  };
+}
+
+function toNetworkMonster(m: ServerMonster): NetworkMonster {
+  const tpl = MONSTER_TEMPLATES[m.templateId];
+  return {
+    id: m.id,
+    templateId: m.templateId,
+    name: tpl.name,
+    level: tpl.level,
+    zone: tpl.zone,
+    floor: m.floor,
+    isBoss: tpl.isBoss,
+    hp: Math.round(m.hp),
+    maxHp: m.maxHp,
+    x: round2(m.x),
+    z: round2(m.z),
+    rotY: round2(m.rotY),
+    state: m.state,
+    targetPlayerId: m.targetPlayerId,
+  };
+}
+
+function getPlayerDefense(p: ServerPlayer): number {
+  let armor = 0;
+  let shieldDef = 0;
+  let weaponParry = 0;
+  for (const slot of Object.keys(p.char.equipment) as EquipSlot[]) {
+    const itemId = p.char.equipment[slot];
+    if (!itemId) continue;
+    const item = ITEMS[itemId];
+    if (!item) continue;
+    if (item.armor) armor += item.armor;
+    if (slot === 'shield' && item.defense) shieldDef += item.defense;
+    if (slot === 'weapon' && item.defense) weaponParry += item.defense;
+  }
+  const shielding = p.char.skills.shielding?.level ?? 10;
+  return armor * 0.55 + shieldDef * 0.35 + weaponParry * 0.16 + shielding * 0.4;
+}
+
+function getPlayerMagicBonus(p: ServerPlayer): number {
+  let bonus = 0;
+  for (const slot of Object.keys(p.char.equipment) as EquipSlot[]) {
+    const itemId = p.char.equipment[slot];
+    if (!itemId) continue;
+    const item = ITEMS[itemId];
+    if (item?.magicBonus) bonus += item.magicBonus;
+  }
+  return bonus;
+}
+
+function getPlayerWeaponStats(p: ServerPlayer): {
+  attack: number;
+  range: number;
+  skillKey: SkillKey;
+  element: DamageElement;
+  weaponCategory: 'sword' | 'axe' | 'club' | 'bow' | 'wand';
+  ammoItemIdToConsume?: string;
+} {
+  const voc = VOCATIONS[p.char.vocation];
+  const weaponId = p.char.equipment.weapon;
+  const item = weaponId ? ITEMS[weaponId] : undefined;
+  const shieldItem = p.char.equipment.shield ? ITEMS[p.char.equipment.shield] : undefined;
+  const ammoItem = p.char.equipment.ammo ? ITEMS[p.char.equipment.ammo] : undefined;
+  const ringItem = p.char.equipment.ring ? ITEMS[p.char.equipment.ring] : undefined;
+  let element: DamageElement = item?.element || 'physical';
+  if (!item?.element) {
+    if (weaponId === 'wand_of_vortex') element = 'energy';
+    else if (weaponId === 'wand_of_inferno') element = 'fire';
+    else if (weaponId === 'snakebite_rod') element = 'earth';
+    else if (weaponId === 'hailstorm_rod') element = 'ice';
+  }
+  const skillKey = item?.weaponSkill ?? voc.primarySkill;
+  const weaponCategory: 'sword' | 'axe' | 'club' | 'bow' | 'wand' =
+    skillKey === 'axe'
+      ? 'axe'
+      : skillKey === 'club'
+      ? 'club'
+      : skillKey === 'distance'
+      ? 'bow'
+      : skillKey === 'magic'
+      ? 'wand'
+      : 'sword';
+
+  let ammoAttack = 0;
+  let ammoElement: DamageElement | undefined;
+  let ammoItemIdToConsume: string | undefined;
+  if (item?.usesAmmo) {
+    const neededSub = item.usesAmmo;
+    const bagAmmo = p.char.backpack.find((s) => ITEMS[s.itemId]?.subType === neededSub && s.qty > 0);
+    if (ammoItem?.subType === neededSub && ammoItem.attack) {
+      ammoAttack = ammoItem.attack;
+      ammoElement = ammoItem.element;
+      ammoItemIdToConsume = '__equipped_ammo__';
+    } else if (shieldItem?.subType === neededSub && shieldItem.attack) {
+      ammoAttack = shieldItem.attack;
+      ammoElement = shieldItem.element;
+      if (bagAmmo) ammoItemIdToConsume = bagAmmo.itemId;
+    } else if (bagAmmo && ITEMS[bagAmmo.itemId]?.attack) {
+      ammoAttack = ITEMS[bagAmmo.itemId].attack!;
+      ammoElement = ITEMS[bagAmmo.itemId].element;
+      ammoItemIdToConsume = bagAmmo.itemId;
+    }
+  }
+  if (element === 'physical' && ammoElement) element = ammoElement;
+
+  return {
+    attack: (item?.attack ?? 14) + ammoAttack + (ringItem?.attack ?? 0),
+    range: item?.range ?? voc.attackRange,
+    skillKey,
+    element,
+    weaponCategory,
+    ammoItemIdToConsume,
+  };
+}
+
+function getArmorAudioTier(p: ServerPlayer): 'cloth' | 'leather' | 'plate' {
+  const armorId = p.char.equipment.armor;
+  if (
+    armorId === 'chain_armor' ||
+    armorId === 'scale_armor' ||
+    armorId === 'plate_armor' ||
+    armorId === 'knight_armor' ||
+    armorId === 'dragon_armor' ||
+    armorId === 'dragon_scale_mail' ||
+    armorId === 'sovereign_plate' ||
+    armorId === 'shadow_mail' ||
+    armorId === 'sunfire_cuirass'
+  ) {
+    return 'plate';
+  }
+  if (
+    armorId === 'leather_armor' ||
+    armorId === 'studded_armor' ||
+    armorId === 'ranger_scale_hauberk' ||
+    armorId === 'celestial_hunter_mail'
+  ) {
+    return 'leather';
+  }
+  return 'cloth';
+}
+
+function advanceSkill(p: ServerPlayer, skillKey: SkillKey, tries = 1) {
+  const entry = p.char.skills[skillKey];
+  if (!entry || typeof entry !== 'object' || typeof entry.level !== 'number') return;
+  const { next, leveledUp } = applySkillTries(entry, skillKey, tries);
+  p.char.skills[skillKey] = next;
+  if (leveledUp > 0) {
+    const label = SKILL_LABELS[skillKey] || skillKey;
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'skillup',
+      fromX: p.x,
+      fromZ: p.z,
+      toX: p.x,
+      toZ: p.z,
+      element: 'holy',
+      text: `${label.toUpperCase()} ${next.level}!`,
+    });
+    sendSystemMessage(p, `You advanced to ${label} level ${next.level}!`, 'combat');
+  }
+  p.dirtySync = true;
+}
+
+function canCarryAdditionalWeight(char: CharacterData, itemId: string, qty: number): boolean {
+  const def = ITEMS[itemId];
+  if (!def || qty <= 0) return false;
+  const addOz = (def.weight || 0) * qty;
+  const curOz = computeCarriedWeight(char);
+  const maxOz = getMaxCapacity(char.vocation, char.level);
+  return curOz + addOz <= maxOz + 0.05;
+}
+
+function canFitItemsInList(
+  list: BackpackSlot[],
+  maxSlots: number,
+  itemId: string,
+  qty: number
+): boolean {
+  const def = ITEMS[itemId];
+  if (!def || qty <= 0) return false;
+  const maxStack = getItemMaxStack(def);
+  let remaining = qty;
+  if (def.stackable) {
+    for (const s of list) {
+      if (s.itemId === itemId && s.qty < maxStack) {
+        const room = maxStack - s.qty;
+        remaining -= Math.min(room, remaining);
+        if (remaining <= 0) return true;
+      }
+    }
+  }
+  const neededSlots = def.stackable ? Math.ceil(remaining / maxStack) : remaining;
+  return list.length + neededSlots <= maxSlots;
+}
+
+function addItemToList(
+  list: BackpackSlot[],
+  maxSlots: number,
+  itemId: string,
+  qty: number,
+  preserveUid?: string
+): boolean {
+  const def = ITEMS[itemId];
+  if (!def || qty <= 0) return false;
+  if (!canFitItemsInList(list, maxSlots, itemId, qty)) return false;
+
+  const maxStack = getItemMaxStack(def);
+  let remaining = qty;
+  if (def.stackable) {
+    for (const s of list) {
+      if (s.itemId === itemId && s.qty < maxStack) {
+        const add = Math.min(maxStack - s.qty, remaining);
+        s.qty += add;
+        remaining -= add;
+        if (remaining <= 0) return true;
+      }
+    }
+    while (remaining > 0) {
+      const chunk = Math.min(maxStack, remaining);
+      const uid =
+        preserveUid && !list.some((x) => x.uid === preserveUid)
+          ? preserveUid
+          : nextId('inst');
+      list.push({ uid, itemId, qty: chunk });
+      remaining -= chunk;
+    }
+    return true;
+  }
+
+  for (let i = 0; i < remaining; i++) {
+    const uid =
+      i === 0 && preserveUid && !list.some((x) => x.uid === preserveUid)
+        ? preserveUid
+        : nextId('inst');
+    list.push({ uid, itemId, qty: 1 });
+  }
+  return true;
+}
+
+function addItemToBackpack(
+  char: CharacterData,
+  itemId: string,
+  qty: number,
+  bypassCap = false,
+  preserveUid?: string
+): boolean {
+  if (!bypassCap && !canCarryAdditionalWeight(char, itemId, qty)) return false;
+  return addItemToList(char.backpack, getMaxBackpackSlots(char), itemId, qty, preserveUid);
+}
+
+function consumeItemFromBackpack(char: CharacterData, itemId: string, qty = 1): boolean {
+  const idx = char.backpack.findIndex((s) => s.itemId === itemId && s.qty >= qty);
+  if (idx === -1) return false;
+  char.backpack[idx].qty -= qty;
+  if (char.backpack[idx].qty <= 0) {
+    char.backpack.splice(idx, 1);
+  }
+  return true;
+}
+
+function grantXp(p: ServerPlayer, amount: number) {
+  const prevLevel = p.char.level;
+  p.char.xp += amount;
+  const newLevel = levelFromXp(p.char.xp);
+  if (newLevel > prevLevel) {
+    const gained = newLevel - prevLevel;
+    const voc = VOCATIONS[p.char.vocation];
+    p.char.level = newLevel;
+    p.char.maxHp += voc.hpPerLevel * gained;
+    p.char.maxMp += voc.mpPerLevel * gained;
+    p.char.hp = p.char.maxHp;
+    p.char.mp = p.char.maxMp;
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'levelup',
+      floor: p.floor,
+      fromX: p.x,
+      fromZ: p.z,
+      toX: p.x,
+      toZ: p.z,
+      element: 'holy',
+      text: `LEVEL ${newLevel}!`,
+    });
+    sendSystemMessage(p, `Congratulations! You advanced from Level ${prevLevel} to Level ${newLevel}!`, 'system');
+    p.char.saveSeq = (p.char.saveSeq || 0) + 1;
+    p.char.posX = Number(p.x.toFixed(2));
+    p.char.posZ = Number(p.z.toFixed(2));
+    p.char.floor = p.floor;
+    p.char.zone = getZoneAt(p.x, p.z, p.floor);
+    savedSessions.set(p.id, cloneCharacterData(p.char));
+    flushWorldStateSync(true);
+  }
+  p.dirtySync = true;
+}
+
+function applyDailyLoginReward(char: CharacterData, now = Date.now()): DailyLoginRewardPacket | null {
+  const today = getUtcDateKey(now);
+  const lastClaim = sanitizeDailyClaimDate(char.lastDailyClaimDate);
+  if (lastClaim === today) return null;
+
+  const yesterday = getPreviousUtcDateKey(today);
+  const currentStreak =
+    typeof char.dailyStreak === 'number' && Number.isFinite(char.dailyStreak)
+      ? Math.max(0, Math.min(10000, Math.floor(char.dailyStreak)))
+      : 0;
+  const nextStreak = lastClaim === yesterday ? Math.min(10000, Math.max(1, currentStreak) + 1) : 1;
+  const tier = getDailyRewardForStreak(nextStreak);
+
+  char.gold = Math.min(999999999, Math.max(0, Math.floor(char.gold || 0)) + tier.gold);
+  const grantedItems: { itemId: string; name: string; qty: number }[] = [];
+  for (const rewardItem of tier.items) {
+    const def = ITEMS[rewardItem.itemId];
+    if (!def) continue;
+    const addedToBag = addItemToBackpack(char, rewardItem.itemId, rewardItem.qty, true);
+    if (!addedToBag) {
+      addItemToList(char.depot, 40, rewardItem.itemId, rewardItem.qty);
+    }
+    grantedItems.push({
+      itemId: rewardItem.itemId,
+      name: def.name,
+      qty: rewardItem.qty,
+    });
+  }
+
+  char.dailyStreak = nextStreak;
+  char.lastDailyClaimDate = today;
+  char.saveSeq = Math.min(999999999, (char.saveSeq || 0) + 1);
+
+  return {
+    streak: nextStreak,
+    cycleDay: tier.cycleDay,
+    gold: tier.gold,
+    items: grantedItems,
+    claimDate: today,
+  };
+}
+
+function sendSystemMessage(p: ServerPlayer, text: string, channel: ChatMessage['channel'] = 'system') {
+  sendJson(p.ws, {
+    type: 'chat',
+    message: {
+      id: nextId('msg'),
+      channel,
+      sender: channel === 'combat' ? 'Combat' : 'Realm',
+      text,
+      timestamp: Date.now(),
+    },
+  });
+}
+
+function cloneCharacterData(char: CharacterData): CharacterData {
+  return JSON.parse(JSON.stringify(char)) as CharacterData;
+}
+
+function ensureNormalizedQuests(char: CharacterData) {
+  if (!char.quests || typeof char.quests !== 'object') {
+    char.quests = {};
+  }
+  for (const q of QUESTS) {
+    char.quests[q.id] = normalizeQuestProgress(q, char.quests[q.id]);
+  }
+}
+
+function countBackpackItem(char: CharacterData, itemId: string): number {
+  let total = 0;
+  for (const slot of char.backpack) {
+    if (slot.itemId === itemId) total += slot.qty;
+  }
+  return total;
+}
+
+function resolveNpcById(rawId: string) {
+  const normalized =
+    rawId === 'quest'
+      ? 'npc-quest'
+      : rawId === 'merchant'
+      ? 'npc-merchant'
+      : rawId === 'banker'
+      ? 'npc-banker'
+      : rawId === 'depot'
+      ? 'npc-depot'
+      : rawId;
+  return WORLD_NPCS.find((n) => n.id === normalized) || null;
+}
+
+function completeQuestAtomically(p: ServerPlayer, qDef: QuestDef): boolean {
+  const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+  p.char.quests[qDef.id] = prog;
+  if (prog.claimed || prog.status === 'completed') {
+    return false;
+  }
+
+  // Atomic state transition FIRST to guarantee rewards can never be claimed twice
+  prog.claimed = true;
+  prog.status = 'completed';
+  prog.stepIndex = qDef.steps.length;
+  prog.stepProgress = 0;
+  prog.kills = Math.max(prog.kills, qDef.targetCount);
+
+  const rewardQty = Math.max(1, qDef.rewardItemQty || 1);
+  p.char.gold += qDef.rewardGold;
+  grantXp(p, qDef.rewardXp);
+  addItemToBackpack(p.char, qDef.rewardItemId, rewardQty);
+
+  pendingEffects.push({
+    id: nextId('fx'),
+    kind: 'levelup',
+    fromX: p.x,
+    fromZ: p.z,
+    toX: p.x,
+    toZ: p.z,
+    element: 'holy',
+    text: `QUEST DONE!`,
+  });
+
+  const itemName = ITEMS[qDef.rewardItemId]?.name || qDef.rewardItemId;
+  sendSystemMessage(
+    p,
+    `Quest completed: ${qDef.title}! Received ${qDef.rewardXp} XP, ${qDef.rewardGold} gp & ${rewardQty}x ${itemName}.`,
+    'system'
+  );
+  p.dirtySync = true;
+  p.char.saveSeq = (p.char.saveSeq || 0) + 1;
+  savedSessions.set(p.id, cloneCharacterData(p.char));
+  flushWorldStateSync(true);
+  return true;
+}
+
+function advanceActiveQuestStep(p: ServerPlayer, qDef: QuestDef, amount = 1): boolean {
+  const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+  p.char.quests[qDef.id] = prog;
+  if (prog.status !== 'in_progress' || prog.claimed) return false;
+  const step = qDef.steps[prog.stepIndex];
+  if (!step) return false;
+
+  const prevProg = prog.stepProgress;
+  prog.stepProgress = Math.min(step.requiredCount, prog.stepProgress + Math.max(1, amount));
+  if (step.type === 'kill_monsters') {
+    prog.kills = Math.max(prog.kills, prog.stepProgress);
+  }
+  if (prog.stepProgress === prevProg && prog.stepProgress < step.requiredCount) return false;
+
+  if (prog.stepProgress >= step.requiredCount) {
+    prog.stepIndex += 1;
+    prog.stepProgress = 0;
+    if (prog.stepIndex >= qDef.steps.length) {
+      completeQuestAtomically(p, qDef);
+      return true;
+    }
+    const nextStep = qDef.steps[prog.stepIndex];
+    sendSystemMessage(p, `Quest [${qDef.title}] Step ${prog.stepIndex + 1}/${qDef.steps.length}: ${nextStep.instruction}`, 'system');
+  }
+  p.dirtySync = true;
+  return true;
+}
+
+function checkPassiveQuestSteps(p: ServerPlayer) {
+  const curZone = getZoneAt(p.x, p.z, p.floor);
+  for (const qDef of QUESTS) {
+    const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+    p.char.quests[qDef.id] = prog;
+    if (prog.status !== 'in_progress' || prog.claimed) continue;
+
+    // Allow at most 2 chained passive checks per tick (e.g. enter_zone -> collect_item if already held)
+    for (let guard = 0; guard < 2; guard++) {
+      const step = qDef.steps[prog.stepIndex];
+      if (!step) break;
+      if (step.type === 'go_to_location') {
+        const radius = step.radius ?? 5.0;
+        const stepFloor = normalizeFloor(step.targetFloor ?? 0);
+        if (p.floor === stepFloor && Math.hypot(p.x - step.targetX, p.z - step.targetZ) <= radius) {
+          advanceActiveQuestStep(p, qDef, step.requiredCount);
+          continue;
+        }
+      } else if (step.type === 'enter_zone' && step.targetZone) {
+        if (curZone === step.targetZone) {
+          advanceActiveQuestStep(p, qDef, step.requiredCount);
+          continue;
+        }
+      } else if (step.type === 'collect_item' && step.targetItemId) {
+        const held = countBackpackItem(p.char, step.targetItemId);
+        if (held > prog.stepProgress) {
+          const delta = Math.min(step.requiredCount, held) - prog.stepProgress;
+          if (delta > 0) {
+            advanceActiveQuestStep(p, qDef, delta);
+            continue;
+          }
+        }
+      }
+      break;
+    }
+  }
+}
+
+function handleNpcInteract(p: ServerPlayer, rawNpcId: string): boolean {
+  const npc = resolveNpcById(rawNpcId);
+  if (!npc) {
+    sendJson(p.ws, { type: 'quest_error', reason: 'unknown_npc', npcId: rawNpcId });
+    return false;
+  }
+  if (p.floor !== npc.floor) {
+    sendSystemMessage(p, `${npc.name} is on another floor.`, 'system');
+    return false;
+  }
+  const dist = Math.hypot(npc.x - p.x, npc.z - p.z);
+  if (dist > 6.8) {
+    sendJson(p.ws, { type: 'quest_error', reason: 'too_far_from_npc', npcId: npc.id, dist: Number(dist.toFixed(2)) });
+    sendSystemMessage(p, `Move closer to speak with ${npc.name} (${Math.round(dist)}m away).`, 'system');
+    return false;
+  }
+
+  let progressed = false;
+  for (const qDef of QUESTS) {
+    const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+    p.char.quests[qDef.id] = prog;
+    if (prog.status !== 'in_progress' || prog.claimed) continue;
+    const step = qDef.steps[prog.stepIndex];
+    if (!step || step.targetNpcId !== npc.id) continue;
+
+    if (step.type === 'talk_to_npc') {
+      if (advanceActiveQuestStep(p, qDef, 1)) {
+        progressed = true;
+        checkPassiveQuestSteps(p);
+      }
+    } else if (step.type === 'deliver_item' && step.targetItemId) {
+      const held = countBackpackItem(p.char, step.targetItemId);
+      if (held >= step.requiredCount) {
+        if (consumeItemFromBackpack(p.char, step.targetItemId, step.requiredCount)) {
+          advanceActiveQuestStep(p, qDef, step.requiredCount);
+          progressed = true;
+          checkPassiveQuestSteps(p);
+        }
+      } else {
+        const itemName = ITEMS[step.targetItemId]?.name || step.targetItemId;
+        sendJson(p.ws, { type: 'quest_error', reason: 'missing_delivery_item', questId: qDef.id });
+        sendSystemMessage(p, `${npc.name} needs ${step.requiredCount}x ${itemName}.`, 'system');
+      }
+    }
+  }
+  return progressed;
+}
+
+function tryTriggerStairs(p: ServerPlayer, now = Date.now()): boolean {
+  if (now - p.lastStairAt < 900) return false;
+  const portal = findStairPortalNear(p.x, p.z, p.floor, 1.45);
+  if (!portal) return false;
+  p.lastStairAt = now;
+  p.floor = portal.toFloor;
+  const landing = isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor)
+    ? { x: portal.exitX, z: portal.exitZ }
+    : { x: portal.toX, z: portal.toZ };
+  p.x = landing.x;
+  p.z = landing.z;
+  p.moving = false;
+  p.clickPath = [];
+  p.chasePath = [];
+  p.autoAttack = false;
+  p.targetId = null;
+  p.targetKind = null;
+  p.char.floor = p.floor;
+  p.char.posX = round2(p.x);
+  p.char.posZ = round2(p.z);
+  p.char.zone = getZoneAt(p.x, p.z, p.floor);
+  p.dirtySync = true;
+  sendJson(p.ws, { type: 'path_preview', path: [] });
+  sendJson(p.ws, {
+    type: 'floor_changed',
+    floor: p.floor,
+    x: p.char.posX,
+    z: p.char.posZ,
+    zone: p.char.zone,
+    label: portal.label,
+  });
+  sendSystemMessage(
+    p,
+    portal.toFloor < 0
+      ? `Descended stairs into ${portal.caveNetwork} (Floor ${portal.toFloor}).`
+      : `Ascended stairs to ${portal.label} (Surface).`,
+    'system'
+  );
+  syncSelfCharacter(p);
+  return true;
+}
+
+function syncSelfCharacter(p: ServerPlayer) {
+  const now = Date.now();
+  refreshEffectiveSkull(p, now);
+  p.char.floor = p.floor;
+  p.char.zone = getZoneAt(p.x, p.z, p.floor);
+  p.char.posX = Number(p.x.toFixed(2));
+  p.char.posZ = Number(p.z.toFixed(2));
+  ensureNormalizedQuests(p.char);
+  savedSessions.set(p.id, cloneCharacterData(p.char));
+  scheduleWorldPersist();
+  const frags24h = p.unjustifiedKills.filter((ts) => ts >= now - PVP_CONFIG.redSkullWindowMs).length;
+  const frags7d = p.unjustifiedKills.filter((ts) => ts >= now - PVP_CONFIG.blackSkullWindowMs).length;
+  if (p.ws.readyState === WebSocket.OPEN) {
+    sendJson(p.ws, {
+      type: 'self_sync',
+      character: p.char,
+      pvpEnabled: true,
+      skull: p.skull,
+      skullUntil: p.skullUntil,
+      pvpFrags: { last24h: frags24h, last7d: frags7d },
+      respawnProtectedUntil: p.respawnProtectedUntil,
+      combatLockUntil: p.combatLockUntil,
+      partyId: p.partyId,
+      autoAttack: p.autoAttack,
+      targetId: p.targetId,
+      targetKind: p.targetKind,
+      chaseMode: p.chaseMode,
+      autoTargetNext: p.autoTargetNext,
+      attackSpeedMult: p.attackSpeedMult,
+      conditions: getActiveConditions(p, now),
+      serverTime: now,
+      cooldowns: {
+        spells: p.spellCooldowns,
+        groups: p.groupCooldowns,
+      },
+    });
+  }
+  p.dirtySync = false;
+}
+
+function broadcastPartyState(partyId: string) {
+  const party = parties.get(partyId);
+  if (!party) return;
+  const members: PartyState['members'] = [];
+  for (const pid of party.memberIds) {
+    const pl = players.get(pid);
+    if (pl) {
+      members.push({
+        id: pl.id,
+        name: pl.char.name,
+        vocation: pl.char.vocation,
+        level: pl.char.level,
+        hp: Math.round(pl.char.hp),
+        maxHp: pl.char.maxHp,
+      });
+    }
+  }
+  const state: PartyState = {
+    id: party.id,
+    leaderId: party.leaderId,
+    members,
+    sharedXp: party.sharedXp,
+  };
+  for (const pid of party.memberIds) {
+    const pl = players.get(pid);
+    if (pl) sendJson(pl.ws, { type: 'party_update', party: state });
+  }
+}
+
+function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
+  const tpl = MONSTER_TEMPLATES[m.templateId];
+  m.state = 'dead';
+  m.hp = 0;
+  m.targetPlayerId = null;
+  m.respawnAt = Date.now() + tpl.respawnMs;
+  recordCharacterMonsterKill(killer.id);
+
+  // Generate authoritative Loot Bag in 3D world with real instance UIDs
+  const cfgRate = getWorldConfig();
+  const gold = Math.max(1, Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate));
+  const droppedItems: WorldLootItem[] = [];
+  for (const entry of tpl.lootTable) {
+    if (!ITEMS[entry.itemId]) continue;
+    if (Math.random() <= Math.min(0.98, entry.chance * cfgRate.lootRate)) {
+      droppedItems.push({ uid: nextId('inst'), itemId: entry.itemId, qty: 1 });
+    }
+  }
+  // Boss monsters guarantee at least one rare/epic/legendary item drop
+  if (tpl.isBoss) {
+    const hasHigh = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
+    if (!hasHigh) {
+      const rarePool = tpl.lootTable.filter((e) => isHighRarity(ITEMS[e.itemId]?.rarity));
+      if (rarePool.length > 0) {
+        const pick = rarePool[randInt(0, rarePool.length - 1)];
+        droppedItems.push({ uid: nextId('inst'), itemId: pick.itemId, qty: 1 });
+      }
+    }
+  }
+  // Guarantee active collect_item quest trophy drop for the killer so quest progression is deterministic
+  for (const qDef of QUESTS) {
+    const prog = normalizeQuestProgress(qDef, killer.char.quests[qDef.id]);
+    if (prog.status !== 'in_progress' || prog.claimed) continue;
+    const step = qDef.steps[prog.stepIndex];
+    if (
+      step &&
+      step.type === 'collect_item' &&
+      step.targetItemId &&
+      step.targetMonsterIds?.includes(m.templateId) &&
+      !droppedItems.some((it) => it.itemId === step.targetItemId)
+    ) {
+      droppedItems.push({ uid: nextId('inst'), itemId: step.targetItemId, qty: 1 });
+    }
+  }
+  const hasRare = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
+  const now = Date.now();
+  const bag: WorldLootBag = {
+    id: nextId('loot'),
+    x: Number(m.x.toFixed(2)),
+    z: Number(m.z.toFixed(2)),
+    floor: m.floor,
+    gold,
+    items: droppedItems,
+    monsterName: tpl.name,
+    ownerId: killer.id,
+    createdAt: now,
+    expiresAt: now + (hasRare ? 300_000 : 180_000),
+    hasRare,
+    persistenceState: hasRare ? 'persistent' : 'ephemeral',
+  };
+  lootBags.set(bag.id, bag);
+  scheduleWorldPersist();
+  broadcast({ type: 'loot_spawn', bag });
+  if (hasRare) {
+    sendSystemMessage(killer, `Rare treasure glimmering inside ${tpl.name}'s corpse!`, 'combat');
+  }
+
+  const lootSummary = [
+    gold > 0 ? `${gold} gp` : null,
+    ...droppedItems.map((it) => ITEMS[it.itemId]?.name || it.itemId),
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  // Stop attacking dead target — or auto-select next nearest living monster on the same floor
+  for (const pl of players.values()) {
+    if (pl.targetId === m.id) {
+      const wasAttacking = pl.autoAttack;
+      pl.chasePath = [];
+      if (pl.autoTargetNext && !isInSafeZone(pl.x, pl.z, pl.floor)) {
+        let nextMob: ServerMonster | null = null;
+        let bestD = 15;
+        for (const cand of monsters.values()) {
+          if (cand.id === m.id || cand.state === 'dead' || cand.floor !== pl.floor) continue;
+          const d = Math.hypot(cand.x - pl.x, cand.z - pl.z);
+          if (d < bestD) {
+            bestD = d;
+            nextMob = cand;
+          }
+        }
+        if (nextMob) {
+          pl.targetId = nextMob.id;
+          pl.targetKind = 'monster';
+          pl.autoAttack = wasAttacking;
+          pl.followSuspended = false;
+        } else {
+          pl.targetId = null;
+          pl.targetKind = null;
+          pl.autoAttack = false;
+        }
+      } else {
+        pl.targetId = null;
+        pl.targetKind = null;
+        pl.autoAttack = false;
+      }
+      pl.dirtySync = true;
+    }
+  }
+
+  // XP Distribution (with Party Shared XP bonus on same floor)
+  let recipients: ServerPlayer[] = [killer];
+  if (killer.partyId) {
+    const party = parties.get(killer.partyId);
+    if (party && party.sharedXp) {
+      const nearbyMembers: ServerPlayer[] = [];
+      for (const mid of party.memberIds) {
+        const mp = players.get(mid);
+        if (mp && mp.floor === m.floor && Math.hypot(mp.x - m.x, mp.z - m.z) <= 28) {
+          nearbyMembers.push(mp);
+        }
+      }
+      if (nearbyMembers.length > 0) recipients = nearbyMembers;
+    }
+  }
+
+  const partyBonus = recipients.length > 1 ? 1.25 : 1.0;
+  const xpEach = Math.max(1, Math.round((tpl.xpReward * partyBonus * getWorldConfig().xpRate) / recipients.length));
+  for (const rec of recipients) {
+    grantXp(rec, xpEach);
+    const maxSoul = rec.char.maxSoul || 100;
+    const curSoul = typeof rec.char.soul === 'number' ? rec.char.soul : maxSoul;
+    if (curSoul < maxSoul) {
+      rec.char.soul = Math.min(maxSoul, curSoul + (tpl.isBoss ? 3 : 1));
+      rec.dirtySync = true;
+    }
+    // Server-authoritative kill_monsters step progression (strictly active step only)
+    for (const qDef of QUESTS) {
+      const prog = normalizeQuestProgress(qDef, rec.char.quests[qDef.id]);
+      rec.char.quests[qDef.id] = prog;
+      if (prog.status !== 'in_progress' || prog.claimed) continue;
+      const step = qDef.steps[prog.stepIndex];
+      if (step && step.type === 'kill_monsters' && step.targetMonsterIds?.includes(m.templateId)) {
+        advanceActiveQuestStep(rec, qDef, 1);
+      }
+    }
+    sendSystemMessage(
+      rec,
+      `Slain ${tpl.name} (+${xpEach} XP). Loot of ${tpl.name}: ${lootSummary || 'nothing'}.`,
+      'combat'
+    );
+  }
+}
+
+function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlayer?: ServerPlayer) {
+  const now = Date.now();
+  const deathX = victim.x;
+  const deathZ = victim.z;
+  const blessingsUsed = Math.max(0, Math.min(5, victim.char.blessings || 0));
+
+  // Cancel any active trades BEFORE moving items into corpse bag (prevents item dupe)
+  cancelTradesForPlayer(victim.id, 'Trade cancelled: player died.');
+  recordCharacterDeath(victim.id, killerName);
+
+  // Attribute PvP kill (justified vs unjustified frag + Red/Black skull escalation)
+  const resolvedKiller =
+    killerPlayer ||
+    (victim.lastDamageAttackerId && now - victim.lastDamageAt <= 15_000
+      ? players.get(victim.lastDamageAttackerId)
+      : undefined);
+  const isPvpDeath = Boolean(resolvedKiller && resolvedKiller.id !== victim.id);
+  if (resolvedKiller && resolvedKiller.id !== victim.id) {
+    const victimAttackedKillerFirst = (victim.attackedPlayers.get(resolvedKiller.id) || 0) > now;
+    const justifiedKill = victim.skull !== 'none' || victimAttackedKillerFirst;
+    if (!justifiedKill) {
+      resolvedKiller.unjustifiedKills = pruneUnjustifiedKills(
+        [...resolvedKiller.unjustifiedKills, now],
+        now
+      );
+      resolvedKiller.char.unjustifiedKills = [...resolvedKiller.unjustifiedKills];
+      const frags24h = resolvedKiller.unjustifiedKills.filter(
+        (ts) => ts >= now - PVP_CONFIG.redSkullWindowMs
+      ).length;
+      const frags7d = resolvedKiller.unjustifiedKills.filter(
+        (ts) => ts >= now - PVP_CONFIG.blackSkullWindowMs
+      ).length;
+
+      if (frags7d >= PVP_CONFIG.blackSkullFragThreshold) {
+        resolvedKiller.skull = 'black';
+        resolvedKiller.skullUntil = now + PVP_CONFIG.blackSkullDurationMs;
+        sendSystemMessage(
+          resolvedKiller,
+          `Black Skull gained (${frags7d} unjustified kills in 7 days)! Safe zones cannot protect you.`,
+          'combat'
+        );
+      } else if (
+        frags24h >= PVP_CONFIG.redSkullFragThreshold &&
+        resolvedKiller.skull !== 'black'
+      ) {
+        resolvedKiller.skull = 'red';
+        resolvedKiller.skullUntil = now + PVP_CONFIG.redSkullDurationMs;
+        sendSystemMessage(
+          resolvedKiller,
+          `Red Skull gained (${frags24h} unjustified kills in 24h)! Safe zones cannot protect you.`,
+          'combat'
+        );
+      } else {
+        sendSystemMessage(
+          resolvedKiller,
+          `Unjustified kill recorded against ${victim.char.name} (${frags24h}/${PVP_CONFIG.redSkullFragThreshold} frags in 24h for Red Skull).`,
+          'combat'
+        );
+      }
+      resolvedKiller.char.skull = resolvedKiller.skull;
+      resolvedKiller.char.skullUntil = resolvedKiller.skullUntil;
+      resolvedKiller.dirtySync = true;
+      savedSessions.set(resolvedKiller.id, cloneCharacterData(resolvedKiller.char));
+    } else {
+      sendSystemMessage(
+        resolvedKiller,
+        `Justified kill on ${victim.char.name} — no frag penalty.`,
+        'combat'
+      );
+    }
+  }
+
+  // Clear targeting lock on any player currently targeting the victim so they don't chase into Temple
+  for (const other of players.values()) {
+    if (other.id !== victim.id && other.targetKind === 'player' && other.targetId === victim.id) {
+      other.targetId = null;
+      other.targetKind = null;
+      other.autoAttack = false;
+      other.chasePath = [];
+      other.dirtySync = true;
+    }
+  }
+
+  // XP & skill penalties from centralized PVP_CONFIG (~5% XP and ~5% skill progress)
+  const xpLost = Math.floor(victim.char.xp * PVP_CONFIG.deathXpLossRatio);
+  victim.char.xp = Math.max(0, victim.char.xp - xpLost);
+  const recalculatedLevel = Math.max(1, levelFromXp(victim.char.xp));
+  if (recalculatedLevel < victim.char.level) {
+    const voc = VOCATIONS[victim.char.vocation];
+    victim.char.level = recalculatedLevel;
+    victim.char.maxHp = voc.baseHp + (recalculatedLevel - 1) * voc.hpPerLevel;
+    victim.char.maxMp = voc.baseMp + (recalculatedLevel - 1) * voc.mpPerLevel;
+  }
+
+  const skillLossRatio = PVP_CONFIG.deathSkillLossRatio;
+  const skillsDropped: string[] = [];
+  for (const key of Object.keys(victim.char.skills) as SkillKey[]) {
+    const cur = victim.char.skills[key];
+    if (!cur) continue;
+    const { next, lostLevel } = applySkillDeathLoss(cur, key, skillLossRatio);
+    victim.char.skills[key] = next;
+    if (lostLevel) {
+      skillsDropped.push(`${SKILL_LABELS[key]} -> ${next.level}`);
+    }
+  }
+
+  // Atomic equipment (10% chance reduced by blessings), full backpack & gold transfer into corpse bag
+  // unless Amulet of Loss is equipped (in which case the Amulet of Loss is consumed instead)
+  const hasAmuletOfLoss = victim.char.equipment.amulet === 'amulet_of_loss';
+  const equipUids = getOrInitEquipUids(victim.id, victim.char);
+  const droppedItems: { itemId: string; name: string; qty: number }[] = [];
+  const droppedBagItems: WorldLootItem[] = [];
+  let droppedGold = 0;
+  let amuletOfLossUsed = false;
+
+  if (hasAmuletOfLoss) {
+    delete victim.char.equipment.amulet;
+    delete equipUids.amulet;
+    amuletOfLossUsed = true;
+  } else {
+    const equipDropChance =
+      blessingsUsed > 0
+        ? Math.max(0, PVP_CONFIG.deathEquipDropChance * (1 - blessingsUsed * 0.16))
+        : PVP_CONFIG.deathEquipDropChance;
+
+    for (const slot of VALID_EQUIP_SLOTS) {
+      const itemId = victim.char.equipment[slot];
+      if (!itemId) continue;
+      const def = ITEMS[itemId];
+      if (def?.droppable === false) continue;
+      if (Math.random() < equipDropChance) {
+        const uid = equipUids[slot] || nextId('inst');
+        const qty = slot === 'ammo' ? Math.max(1, victim.char.ammoCount || 1) : 1;
+        delete victim.char.equipment[slot];
+        delete equipUids[slot];
+        if (slot === 'ammo') victim.char.ammoCount = 0;
+        droppedBagItems.push({ uid, itemId, qty });
+        droppedItems.push({ itemId, name: def?.name || itemId, qty });
+      }
+    }
+
+    if (victim.char.backpack.length > 0) {
+      const removedSlots = victim.char.backpack.splice(0, victim.char.backpack.length);
+      for (const slot of removedSlots) {
+        const def = ITEMS[slot.itemId];
+        if (def?.droppable === false) {
+          victim.char.backpack.push(slot);
+          continue;
+        }
+        droppedBagItems.push({
+          uid: slot.uid || nextId('inst'),
+          itemId: slot.itemId,
+          qty: slot.qty,
+        });
+        droppedItems.push({
+          itemId: slot.itemId,
+          name: def?.name || slot.itemId,
+          qty: slot.qty,
+        });
+      }
+    }
+
+    // Carried gold drops into corpse bag; bankGold stays untouched
+    droppedGold = Math.max(0, Math.floor(victim.char.gold || 0));
+    victim.char.gold = 0;
+  }
+
+  const deathFloor = victim.floor;
+  const bagCreated = droppedBagItems.length > 0 || droppedGold > 0;
+  if (bagCreated) {
+    const hasRare = droppedBagItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
+    const corpsePos = snapToWalkable(deathX, deathZ, deathFloor);
+    const corpseBag: WorldLootBag = {
+      id: nextId('loot'),
+      x: Number(corpsePos.x.toFixed(2)),
+      z: Number(corpsePos.z.toFixed(2)),
+      floor: deathFloor,
+      gold: droppedGold,
+      items: droppedBagItems,
+      monsterName: `${victim.char.name}'s Corpse`,
+      ownerId: null, // Lootable by any adventurer
+      createdAt: now,
+      expiresAt: now + PVP_CONFIG.deathBagExpireMs,
+      hasRare,
+      isPlayerCorpse: true,
+      persistenceState: 'persistent',
+    };
+    lootBags.set(corpseBag.id, corpseBag);
+    broadcast({ type: 'loot_spawn', bag: corpseBag });
+  }
+
+  // Blessings protect once and are consumed on death
+  if (blessingsUsed > 0) {
+    victim.char.blessings = 0;
+  }
+
+  // Respawn inside Cathedral of Aether (Aetherport/Darkwood), Port Solis Sanctuary, or Eldoria Temple
+  const respawnAtAetherport =
+    deathX >= 320 ||
+    victim.char.zone === 'aetherport' ||
+    victim.char.zone === 'darkwood_forest';
+  const respawnAtSolis =
+    !respawnAtAetherport &&
+    (deathX >= 134 ||
+      victim.char.zone === 'port_solis' ||
+      victim.char.zone === 'solis_shores' ||
+      victim.char.zone === 'solis_cove' ||
+      victim.char.zone === 'solis_abyss');
+  const spawnAnchor = respawnAtAetherport
+    ? { x: 383, z: -31 }
+    : respawnAtSolis
+      ? { x: 163, z: -21 }
+      : { x: -15, z: -13 };
+  const templeName = respawnAtAetherport
+    ? 'Cathedral of Aether'
+    : respawnAtSolis
+      ? 'Port Solis Sanctuary'
+      : 'Eldoria Temple';
+  const spawn = snapToWalkable(spawnAnchor.x, spawnAnchor.z, 0);
+  victim.floor = 0;
+  victim.char.floor = 0;
+  victim.char.hp = Math.min(victim.char.maxHp, PVP_CONFIG.respawnHp);
+  victim.char.mp = victim.char.maxMp;
+  victim.x = spawn.x;
+  victim.z = spawn.z;
+  victim.moving = false;
+  victim.targetId = null;
+  victim.targetKind = null;
+  victim.autoAttack = false;
+  victim.clickPath = [];
+  victim.chasePath = [];
+  if (victim.skull === 'white') {
+    victim.skull = 'none';
+    victim.skullUntil = 0;
+  }
+  victim.char.skull = victim.skull;
+  victim.char.skullUntil = victim.skullUntil;
+  victim.combatLockUntil = 0;
+  victim.lastDamageAttackerId = null;
+  victim.lastDamageAt = 0;
+  victim.attackedPlayers.clear();
+  victim.respawnProtectedUntil = now + PVP_CONFIG.respawnProtectionMs;
+  victim.conditions.clear();
+  victim.hasteUntil = 0;
+  victim.manaShieldUntil = 0;
+  victim.ironStanceUntil = 0;
+  victim.sacredWardUntil = 0;
+
+  const summary: DeathSummary = {
+    killerName,
+    xpLost,
+    skillLossPct: Math.round(skillLossRatio * 100),
+    skillsDropped,
+    droppedItems,
+    droppedGold,
+    amuletOfLossUsed,
+    bagCreated,
+    isPvpDeath,
+    blessingsUsed,
+    remainingBlessings: victim.char.blessings,
+    respawnX: spawn.x,
+    respawnZ: spawn.z,
+  };
+  if (victim.ws.readyState === WebSocket.OPEN) {
+    sendJson(victim.ws, { type: 'player_death', summary });
+    sendJson(victim.ws, {
+      type: 'floor_changed',
+      floor: 0,
+      x: spawn.x,
+      z: spawn.z,
+      zone: getZoneAt(spawn.x, spawn.z, 0),
+      label: templeName,
+    });
+    sendSystemMessage(
+      victim,
+      `You died (${droppedItems.length} dropped items${droppedGold > 0 ? `, ${droppedGold} gp` : ''}${
+        amuletOfLossUsed ? ' — Amulet of Loss consumed!' : ''
+      }) and awakened at ${templeName} with ${victim.char.hp} HP.`,
+      'combat'
+    );
+  }
+  victim.char.posX = round2(victim.x);
+  victim.char.posZ = round2(victim.z);
+  victim.char.zone = getZoneAt(victim.x, victim.z, 0);
+  victim.char.saveSeq = (victim.char.saveSeq || 0) + 1;
+  savedSessions.set(victim.id, cloneCharacterData(victim.char));
+  flushWorldStateSync(true);
+  flushPortalStateSync(true);
+  victim.dirtySync = true;
+}
+
+function applyDamageToPlayer(
+  victim: ServerPlayer,
+  rawDmg: number,
+  attackerName: string,
+  element: CombatEffectEvent['element'],
+  fromX: number,
+  fromZ: number,
+  meta?: {
+    attackerTemplateId?: string;
+    attackerPlayer?: ServerPlayer;
+    weaponCategory?: CombatEffectEvent['weaponCategory'];
+    isCrit?: boolean;
+    spellId?: string;
+    bypassArmor?: boolean;
+  }
+) {
+  const now = Date.now();
+  if (victim.char.hp <= 0) return;
+
+  if (meta?.attackerPlayer) {
+    const check = canAttackPlayer(meta.attackerPlayer, victim, now);
+    if (!check.ok) {
+      if (check.reason) sendSystemMessage(meta.attackerPlayer, check.reason, 'combat');
+      return;
+    }
+    registerPvpAggression(meta.attackerPlayer, victim, now);
+  } else if (hasSafeZoneProtection(victim, now)) {
+    return;
+  }
+
+  const pvpScaledRaw = meta?.attackerPlayer ? rawDmg * PVP_CONFIG.pvpDamageScale : rawDmg;
+  const def = meta?.bypassArmor ? 0 : getPlayerDefense(victim);
+  const dmg = meta?.bypassArmor
+    ? Math.max(1, Math.round(pvpScaledRaw))
+    : Math.max(1, Math.round(pvpScaledRaw - def * 0.42 + randRange(-2, 3)));
+  const hasShield = Boolean(victim.char.equipment.shield);
+  const shieldDef = victim.char.equipment.shield ? (ITEMS[victim.char.equipment.shield]?.defense ?? 0) : 0;
+  const blocked = !meta?.bypassArmor && hasShield && element === 'physical' && Math.random() < Math.min(0.45, 0.16 + shieldDef * 0.007);
+  if (!meta?.bypassArmor) {
+    advanceSkill(victim, 'shielding', 1);
+  }
+
+  let effectiveDmg = dmg;
+  if (!meta?.bypassArmor && victim.ironStanceUntil > now) {
+    effectiveDmg = Math.max(1, Math.round(dmg * 0.55));
+  }
+  if (victim.manaShieldUntil > now && victim.char.mp > 0) {
+    const absorbed = Math.min(victim.char.mp, effectiveDmg);
+    victim.char.mp -= absorbed;
+    const rem = effectiveDmg - absorbed;
+    if (rem > 0) victim.char.hp = Math.max(0, victim.char.hp - rem);
+  } else {
+    victim.char.hp = Math.max(0, victim.char.hp - effectiveDmg);
+  }
+
+  // Iron Bastion thorns reflection against nearby melee attackers on same floor
+  if (!meta?.bypassArmor && victim.ironStanceUntil > now && meta?.attackerTemplateId) {
+    let reflectTarget: ServerMonster | null = null;
+    let bestD = 3.6;
+    for (const mon of monsters.values()) {
+      if (mon.state === 'dead' || mon.floor !== victim.floor || mon.templateId !== meta.attackerTemplateId) continue;
+      const d = Math.hypot(mon.x - fromX, mon.z - fromZ);
+      if (d < bestD) {
+        bestD = d;
+        reflectTarget = mon;
+      }
+    }
+    if (reflectTarget) {
+      const thornDmg = Math.max(3, Math.round(rawDmg * 0.25));
+      applyDamageToMonster(reflectTarget, victim, thornDmg, 'holy', 'hit', { spellId: 'utamo_tempo' });
+    }
+  }
+
+  // Taking combat damage cancels any active auto-walk path immediately
+  if (!meta?.bypassArmor && victim.clickPath.length > 0) {
+    victim.clickPath = [];
+    victim.stopBeforeCombat = false;
+    victim.moving = false;
+    sendJson(victim.ws, { type: 'path_preview', path: [], stoppedReason: 'combat_hit' });
+  }
+
+  pendingEffects.push({
+    id: nextId('fx'),
+    kind: 'hit',
+    floor: victim.floor,
+    fromX,
+    fromZ,
+    toX: victim.x,
+    toZ: victim.z,
+    element,
+    amount: effectiveDmg,
+    targetId: victim.id,
+    combatSource: meta?.attackerPlayer ? 'player_hit' : 'monster_hit',
+    attackerTemplateId: meta?.attackerTemplateId,
+    weaponCategory: meta?.weaponCategory,
+    isCrit: meta?.isCrit,
+    blocked,
+    armorTier: getArmorAudioTier(victim),
+    spellId: meta?.spellId,
+    isKill: victim.char.hp <= 0,
+  });
+
+  if (victim.char.hp <= 0) {
+    handlePlayerDeath(victim, attackerName, meta?.attackerPlayer);
+    return;
+  }
+
+  // Inflict monster status condition (poison, burning, slow) on hit
+  if (meta?.attackerTemplateId) {
+    const tpl = MONSTER_TEMPLATES[meta.attackerTemplateId];
+    if (tpl?.inflictsCondition) {
+      const chance = tpl.isBoss ? 0.5 : 0.3;
+      if (Math.random() < chance) {
+        const dur = tpl.inflictsCondition === 'slow' ? 6000 : tpl.inflictsCondition === 'burning' ? 8000 : 10000;
+        const pow = tpl.inflictsCondition === 'slow' ? 1 : Math.max(4, Math.round(tpl.level * 0.7));
+        applyCondition(victim, tpl.inflictsCondition, dur, pow);
+      }
+    }
+  }
+  victim.dirtySync = true;
+}
+
+function applyDamageToMonster(
+  m: ServerMonster,
+  attacker: ServerPlayer,
+  dmg: number,
+  element: CombatEffectEvent['element'],
+  kind: CombatEffectEvent['kind'] = 'hit',
+  meta?: { weaponCategory?: CombatEffectEvent['weaponCategory']; isCrit?: boolean; spellId?: string }
+) {
+  if (m.state === 'dead' || m.floor !== attacker.floor) return;
+  const finalDmg = Math.max(1, Math.round(dmg));
+  m.hp = Math.max(0, m.hp - finalDmg);
+  if (!m.targetPlayerId) {
+    m.targetPlayerId = attacker.id;
+    m.state = 'chase';
+  }
+  if (attacker.sacredWardUntil > Date.now() && attacker.char.hp < attacker.char.maxHp) {
+    const steal = Math.max(2, Math.round(finalDmg * 0.08));
+    attacker.char.hp = Math.min(attacker.char.maxHp, attacker.char.hp + steal);
+    attacker.dirtySync = true;
+  }
+  const isKill = m.hp <= 0;
+  pendingEffects.push({
+    id: nextId('fx'),
+    kind,
+    floor: m.floor,
+    fromX: attacker.x,
+    fromZ: attacker.z,
+    toX: m.x,
+    toZ: m.z,
+    element,
+    amount: finalDmg,
+    targetId: m.id,
+    combatSource: 'player_hit',
+    weaponCategory: meta?.weaponCategory,
+    attackerTemplateId: m.templateId,
+    isCrit: meta?.isCrit,
+    spellId: meta?.spellId,
+    isKill,
+  });
+  if (isKill) {
+    handleMonsterDeath(m, attacker);
+  }
+}
+
+function emitSpellWords(p: ServerPlayer, words: string) {
+  const bubbleMsg: ChatMessage = {
+    id: nextId('spellmsg'),
+    channel: 'local',
+    sender: p.char.name,
+    senderId: p.id,
+    isSpellWords: true,
+    text: words,
+    timestamp: Date.now(),
+  };
+  for (const other of players.values()) {
+    if (other.id === p.id || (other.floor === p.floor && Math.hypot(other.x - p.x, other.z - p.z) <= 26)) {
+      sendJson(other.ws, { type: 'chat', message: bubbleMsg });
+    }
+  }
+}
+
+function executeCastSpell(p: ServerPlayer, spellId: string) {
+  if (p.char.hp <= 0) return;
+  if (typeof spellId !== 'string') return;
+  const spell = SPELLS[spellId];
+  if (!spell) return;
+  if (!spell.vocations.includes(p.char.vocation)) {
+    sendSystemMessage(p, `Your vocation cannot cast "${spell.words}".`, 'combat');
+    return;
+  }
+  if (p.char.level < spell.minLevel) {
+    sendSystemMessage(p, `Requires Level ${spell.minLevel} to cast "${spell.words}".`, 'combat');
+    return;
+  }
+  const now = Date.now();
+  const readyAt = p.spellCooldowns[spellId] || 0;
+  const groupReadyAt = p.groupCooldowns[spell.cooldownGroup] || 0;
+  if (now < readyAt || now < groupReadyAt) {
+    return;
+  }
+  if (p.char.mp < spell.manaCost) {
+    sendSystemMessage(p, `Not enough mana for ${spell.words} (${spell.manaCost} MP).`, 'combat');
+    return;
+  }
+
+  const magicLvl = (p.char.skills.magic?.level ?? 1) + getPlayerMagicBonus(p);
+  const scale = 1 + magicLvl * 0.09 + p.char.level * 0.04;
+  const magicTries = Math.max(1, Math.round(spell.manaCost / 10));
+  const groupCd = GROUP_COOLDOWN_MS[spell.cooldownGroup] ?? 1000;
+
+    if (spell.kind === 'heal') {
+    p.char.mp -= spell.manaCost;
+    p.spellCooldowns[spellId] = now + spell.cooldownMs;
+    p.groupCooldowns[spell.cooldownGroup] = now + groupCd;
+    advanceSkill(p, 'magic', magicTries);
+    const healAmt = Math.round(spell.basePower * scale * randRange(0.92, 1.12));
+    p.char.hp = Math.min(p.char.maxHp, p.char.hp + healAmt);
+    emitSpellWords(p, spell.words);
+    if (spell.id === 'exura_gran_mas_res') {
+      clearHarmfulConditions(p);
+      applyCondition(p, 'regen', 6000, Math.max(10, Math.round(14 * scale)));
+    }
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'heal',
+      floor: p.floor,
+      fromX: p.x,
+      fromZ: p.z,
+      toX: p.x,
+      toZ: p.z,
+      element: 'heal',
+      amount: healAmt,
+      text: `+${healAmt}`,
+      targetId: p.id,
+      spellId: spell.id,
+    });
+    if (spell.id === 'exura_gran_mas_res') {
+      pendingEffects.push({
+        id: nextId('fx'),
+        kind: 'aoe',
+        floor: p.floor,
+        fromX: p.x,
+        fromZ: p.z,
+        toX: p.x,
+        toZ: p.z,
+        element: 'heal',
+        radius: spell.aoeRadius ?? 10,
+        spellId: spell.id,
+      });
+    }
+    // Grove Mend (exura_sio) & Sanctuary Bloom (exura_gran_mas_res) heal nearby party allies on same floor
+    if ((spell.id === 'exura_sio' || spell.id === 'exura_gran_mas_res') && p.partyId) {
+      const party = parties.get(p.partyId);
+      if (party) {
+        for (const mid of party.memberIds) {
+          if (mid === p.id) continue;
+          const ally = players.get(mid);
+          if (ally && ally.floor === p.floor && Math.hypot(ally.x - p.x, ally.z - p.z) <= (spell.aoeRadius ?? 9)) {
+            ally.char.hp = Math.min(ally.char.maxHp, ally.char.hp + healAmt);
+            if (spell.id === 'exura_gran_mas_res') {
+              clearHarmfulConditions(ally);
+              applyCondition(ally, 'regen', 6000, Math.max(10, Math.round(14 * scale)));
+            }
+            ally.dirtySync = true;
+            pendingEffects.push({
+              id: nextId('fx'),
+              kind: 'heal',
+              floor: p.floor,
+              fromX: p.x,
+              fromZ: p.z,
+              toX: ally.x,
+              toZ: ally.z,
+              element: 'heal',
+              amount: healAmt,
+              text: `+${healAmt}`,
+              targetId: ally.id,
+              spellId: spell.id,
+            });
+          }
+        }
+      }
+    }
+    p.dirtySync = true;
+    return;
+  }
+
+  if (spell.kind === 'buff') {
+    p.char.mp -= spell.manaCost;
+    p.spellCooldowns[spellId] = now + spell.cooldownMs;
+    p.groupCooldowns[spell.cooldownGroup] = now + groupCd;
+    advanceSkill(p, 'magic', magicTries);
+    emitSpellWords(p, spell.words);
+    if (spell.id === 'utani_hur') {
+      applyCondition(p, 'haste', 7000, 1);
+      sendSystemMessage(p, 'Swiftness! Movement speed surged by 35%.', 'combat');
+    } else if (spell.id === 'utamo_vita') {
+      applyCondition(p, 'mana_shield', 10000, 1);
+      sendSystemMessage(p, 'Arcane Barrier! Incoming hits absorbed by Mana for 10s.', 'combat');
+    } else if (spell.id === 'utamo_tempo') {
+      applyCondition(p, 'iron_stance', 8000, 1);
+      sendSystemMessage(p, 'Iron Bastion! Incoming damage cut 45% and 25% reflected.', 'combat');
+    } else if (spell.id === 'utamo_san') {
+      const healAmt = Math.round(spell.basePower * scale);
+      p.char.hp = Math.min(p.char.maxHp, p.char.hp + healAmt);
+      applyCondition(p, 'sacred_ward', 7000, 1);
+      sendSystemMessage(p, 'Sacred Sanctuary! +25% attack cadence & 8% holy lifesteal for 7s.', 'combat');
+      pendingEffects.push({
+        id: nextId('fx'),
+        kind: 'heal',
+        floor: p.floor,
+        fromX: p.x,
+        fromZ: p.z,
+        toX: p.x,
+        toZ: p.z,
+        element: 'heal',
+        amount: healAmt,
+        text: `+${healAmt}`,
+        targetId: p.id,
+        spellId: spell.id,
+      });
+    }
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'aoe',
+      floor: p.floor,
+      fromX: p.x,
+      fromZ: p.z,
+      toX: p.x,
+      toZ: p.z,
+      element: spell.element,
+      radius: 2.6,
+      text: spell.words,
+      spellId: spell.id,
+    });
+    p.dirtySync = true;
+    return;
+  }
+
+  // Offensive spells forbidden in City Safe Zones unless striking an attackable skulled/combat-locked player
+  if (spell.kind === 'aoe') {
+    let centerX = p.x;
+    let centerZ = p.z;
+    const isTargetedRangedAoe = spell.id === 'exevo_mas_flam' || spell.id === 'exevo_mas_frigo';
+    if (
+      spell.id === 'exevo_flam_hur' ||
+      spell.id === 'exevo_mas_flam' ||
+      spell.id === 'exevo_tera_hur' ||
+      spell.id === 'exevo_frigo_hur' ||
+      spell.id === 'exevo_mas_frigo' ||
+      spell.id === 'exevo_gran_mas_flam' ||
+      spell.id === 'exevo_gran_mas_tera' ||
+      spell.id === 'exevo_mas_san'
+    ) {
+      if (p.targetId && p.targetKind === 'monster') {
+        const tm = monsters.get(p.targetId);
+        if (tm && tm.state !== 'dead' && tm.floor === p.floor) {
+          const distToTarget = Math.hypot(tm.x - p.x, tm.z - p.z);
+          const losToTarget = hasLineOfSight(p.x, p.z, tm.x, tm.z, p.floor);
+          if (isTargetedRangedAoe && distToTarget > spell.range) {
+            sendSystemMessage(p, `Target is out of range for ${spell.words}.`, 'combat');
+            return;
+          }
+          if (isTargetedRangedAoe && !losToTarget) {
+            sendSystemMessage(p, `No clear line of sight for ${spell.words}.`, 'combat');
+            return;
+          }
+          if (distToTarget <= spell.range && losToTarget) {
+            centerX = tm.x;
+            centerZ = tm.z;
+          }
+        }
+      } else if (p.targetId && p.targetKind === 'player') {
+        const tp = players.get(p.targetId);
+        if (tp && tp.id !== p.id && tp.floor === p.floor && tp.char.hp > 0) {
+          const distToTarget = Math.hypot(tp.x - p.x, tp.z - p.z);
+          const losToTarget = hasLineOfSight(p.x, p.z, tp.x, tp.z, p.floor);
+          if (isTargetedRangedAoe && distToTarget > spell.range) {
+            sendSystemMessage(p, `Target is out of range for ${spell.words}.`, 'combat');
+            return;
+          }
+          if (isTargetedRangedAoe && !losToTarget) {
+            sendSystemMessage(p, `No clear line of sight for ${spell.words}.`, 'combat');
+            return;
+          }
+          if (distToTarget <= spell.range && losToTarget) {
+            centerX = tp.x;
+            centerZ = tp.z;
+          }
+        }
+      }
+    }
+    const radius = spell.aoeRadius ?? 5;
+    if (isInSafeZone(p.x, p.z, p.floor)) {
+      const hasAttackablePvpTarget =
+        spell.id !== 'exeta_res' &&
+        Array.from(players.values()).some(
+          (other) =>
+            other.id !== p.id &&
+            other.floor === p.floor &&
+            Math.hypot(other.x - centerX, other.z - centerZ) <= radius + 0.85 &&
+            canAttackPlayer(p, other, now).ok
+        );
+      if (!hasAttackablePvpTarget) {
+        sendSystemMessage(p, 'Cannot cast offensive spells on peaceful adventurers inside Safe Zone.', 'combat');
+        return;
+      }
+    }
+    p.char.mp -= spell.manaCost;
+    p.spellCooldowns[spellId] = now + spell.cooldownMs;
+    p.groupCooldowns[spell.cooldownGroup] = now + groupCd;
+    advanceSkill(p, 'magic', magicTries);
+    emitSpellWords(p, spell.words);
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'aoe',
+      floor: p.floor,
+      fromX: p.x,
+      fromZ: p.z,
+      toX: centerX,
+      toZ: centerZ,
+      element: spell.element,
+      radius,
+      text: spell.words,
+      spellId: spell.id,
+    });
+    const weaponAtk = getPlayerWeaponStats(p).attack;
+    const distLvl = p.char.skills.distance?.level ?? 10;
+    const holyBonusTargets = [
+      'skeleton_warrior',
+      'mummy_guardian',
+      'necropolis_lich',
+      'shadow_demon',
+      'vampire_spawn',
+      'vampire_countess',
+      'crypt_ghoul',
+      'spectral_knight',
+      'dread_executioner',
+      'dread_lord_valthor',
+    ];
+    for (const m of monsters.values()) {
+      if (m.state === 'dead' || m.floor !== p.floor || isInSafeZone(m.x, m.z, m.floor)) continue;
+      if (Math.hypot(m.x - centerX, m.z - centerZ) <= radius + 0.85) {
+        const weaponBoost =
+          spell.element === 'physical' ? weaponAtk * (spell.id === 'exori_gran' ? 1.25 : 0.7) : 0;
+        const distBoost = spell.id === 'exevo_mas_san' ? distLvl * 0.8 : 0;
+        const undeadDemonBonus =
+          spell.id === 'exevo_mas_san' && holyBonusTargets.includes(m.templateId) ? 1.25 : 1.0;
+        const roll = spell.id === 'exori_gran' ? randRange(0.95, 1.32) : randRange(0.88, 1.18);
+        const dmg = (spell.basePower + weaponBoost + distBoost) * scale * roll * undeadDemonBonus;
+        applyDamageToMonster(m, p, dmg, spell.element, 'hit', {
+          spellId: spell.id,
+          isCrit: spell.id === 'exori_gran' ? roll >= 1.18 : roll >= 1.14,
+        });
+        if (m.hp > 0) {
+          if (spell.id === 'exeta_res') {
+            m.targetPlayerId = p.id;
+            m.state = 'chase';
+          } else if (spell.id === 'exevo_frigo_hur' || spell.id === 'exevo_mas_frigo') {
+            m.slowUntil = Math.max(m.slowUntil || 0, now + (spell.id === 'exevo_mas_frigo' ? 4500 : 4000));
+          } else if (spell.id === 'exevo_gran_mas_flam') {
+            m.burnUntil = Math.max(m.burnUntil || 0, now + 4200);
+            m.burnDmg = Math.max(10, Math.round(18 * scale));
+            m.burnOwnerId = p.id;
+          } else if (spell.id === 'exevo_gran_mas_tera') {
+            m.rootUntil = Math.max(m.rootUntil || 0, now + 2500);
+            m.poisonUntil = Math.max(m.poisonUntil || 0, now + 4200);
+            m.poisonDmg = Math.max(10, Math.round(16 * scale));
+            m.poisonOwnerId = p.id;
+          }
+        }
+      }
+    }
+    // Open PvP: area spells hit nearby attackable players on same floor
+    if (spell.id !== 'exeta_res') {
+      for (const other of players.values()) {
+        if (other.id === p.id || other.char.hp <= 0 || other.floor !== p.floor) continue;
+        if (Math.hypot(other.x - centerX, other.z - centerZ) <= radius + 0.85) {
+          if (!canAttackPlayer(p, other, now).ok) continue;
+          const weaponBoost =
+            spell.element === 'physical' ? weaponAtk * (spell.id === 'exori_gran' ? 1.25 : 0.7) : 0;
+          const distBoost = spell.id === 'exevo_mas_san' ? distLvl * 0.8 : 0;
+          const roll = spell.id === 'exori_gran' ? randRange(0.95, 1.32) : randRange(0.88, 1.18);
+          const dmg = (spell.basePower + weaponBoost + distBoost) * scale * roll;
+          applyDamageToPlayer(other, dmg, p.char.name, spell.element, p.x, p.z, {
+            attackerPlayer: p,
+            spellId: spell.id,
+            isCrit: spell.id === 'exori_gran' ? roll >= 1.18 : roll >= 1.14,
+          });
+          if (other.char.hp > 0) {
+            if (spell.id === 'exevo_frigo_hur' || spell.id === 'exevo_mas_frigo') {
+              applyCondition(other, 'slow', spell.id === 'exevo_mas_frigo' ? 4500 : 4000, 1, p.id);
+            } else if (spell.id === 'exevo_gran_mas_flam') {
+              applyCondition(other, 'burning', 4200, Math.max(8, Math.round(12 * scale)), p.id);
+            } else if (spell.id === 'exevo_gran_mas_tera') {
+              applyCondition(other, 'poison', 4200, Math.max(8, Math.round(11 * scale)), p.id);
+              applyCondition(other, 'slow', 2500, 1, p.id);
+            }
+          }
+        }
+      }
+    }
+    p.dirtySync = true;
+    return;
+  }
+
+  // Single-target / Dash / Chain damage spell
+  if (!p.targetId) {
+    sendSystemMessage(p, `Select a target before casting ${spell.words}.`, 'combat');
+    return;
+  }
+  if (p.targetKind === 'monster') {
+    if (isInSafeZone(p.x, p.z, p.floor)) {
+      sendSystemMessage(p, 'Cannot cast offensive spells inside a Protection Zone.', 'combat');
+      return;
+    }
+    const m = monsters.get(p.targetId);
+    if (!m || m.state === 'dead' || m.floor !== p.floor) {
+      sendSystemMessage(p, `Select a valid living target before casting ${spell.words}.`, 'combat');
+      return;
+    }
+    const dist = Math.hypot(m.x - p.x, m.z - p.z);
+    if (dist > spell.range) {
+      sendSystemMessage(p, `Target is out of range for ${spell.words}.`, 'combat');
+      return;
+    }
+    if (!hasLineOfSight(p.x, p.z, m.x, m.z, p.floor)) {
+      sendSystemMessage(
+        p,
+        spell.id === 'exori_hur'
+          ? 'No clear path to lunge at your target.'
+          : `No clear line of sight for ${spell.words}.`,
+        'combat'
+      );
+      return;
+    }
+    p.char.mp -= spell.manaCost;
+    p.spellCooldowns[spellId] = now + spell.cooldownMs;
+    p.groupCooldowns[spell.cooldownGroup] = now + groupCd;
+    advanceSkill(p, 'magic', magicTries);
+    emitSpellWords(p, spell.words);
+
+    if (spell.id === 'exori_hur') {
+      const originX = p.x;
+      const originZ = p.z;
+      const dx = m.x - p.x;
+      const dz = m.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.7) {
+        const stopDist = Math.max(0, d - 1.45);
+        const steps = Math.max(1, Math.ceil(stopDist / 0.55));
+        for (let i = 1; i <= steps; i++) {
+          const frac = (stopDist * (i / steps)) / d;
+          const nx = originX + dx * frac;
+          const nz = originZ + dz * frac;
+          if (!isInSafeZone(nx, nz, p.floor) && canStepTransition(p.x, p.z, nx, nz, p.floor)) {
+            p.x = nx;
+            p.z = nz;
+          } else {
+            break;
+          }
+        }
+        p.clickPath = [];
+        p.chasePath = [];
+        p.char.posX = round2(p.x);
+        p.char.posZ = round2(p.z);
+        p.char.zone = getZoneAt(p.x, p.z, p.floor);
+      }
+      p.rotY = Math.atan2(m.x - p.x, m.z - p.z);
+      advanceSkill(p, 'shielding', 2);
+      const weaponAtk = getPlayerWeaponStats(p).attack;
+      const roll = randRange(0.95, 1.24);
+      const dmg = (spell.basePower + weaponAtk * 0.95) * scale * roll;
+      pendingEffects.push({
+        id: nextId('fx'),
+        kind: 'aoe',
+        floor: p.floor,
+        fromX: originX,
+        fromZ: originZ,
+        toX: m.x,
+        toZ: m.z,
+        element: 'physical',
+        radius: 2.5,
+        spellId: spell.id,
+      });
+      applyDamageToMonster(m, p, dmg, 'physical', 'hit', {
+        spellId: spell.id,
+        isCrit: roll >= 1.15,
+      });
+      if (m.hp > 0) {
+        m.slowUntil = Math.max(m.slowUntil || 0, now + 2500);
+      }
+      p.dirtySync = true;
+      return;
+    }
+
+    const wStatsSpell = getPlayerWeaponStats(p);
+    const meleeSkillLvl = p.char.skills[wStatsSpell.skillKey]?.level ?? 10;
+    const distLvl = p.char.skills.distance?.level ?? 10;
+    const roll = spell.id === 'exori_mort' ? randRange(0.96, 1.25) : randRange(0.92, 1.2);
+    const lowHpExec = spell.id === 'exori_gran_con' && m.hp < m.maxHp * 0.4;
+    const isCrit = lowHpExec || (spell.id === 'exori_mort' ? roll >= 1.14 : roll >= 1.13);
+    const holySingleBonus =
+      spell.id === 'exori_san' &&
+      ['skeleton_warrior', 'mummy_guardian', 'necropolis_lich', 'shadow_demon', 'vampire_spawn', 'vampire_countess', 'crypt_ghoul', 'spectral_knight', 'dread_executioner', 'dread_lord_valthor'].includes(m.templateId)
+        ? 1.2
+        : 1.0;
+    const baseDmg =
+      spell.id === 'exori_ico'
+        ? (spell.basePower + wStatsSpell.attack * 0.72 + meleeSkillLvl * 0.65) * scale * roll
+        : spell.id === 'exori_con'
+        ? (spell.basePower + distLvl * 0.55) * scale * roll
+        : spell.id === 'exori_san'
+        ? (spell.basePower + distLvl * 0.45) * scale * roll * holySingleBonus
+        : spell.id === 'exori_gran_con'
+        ? (spell.basePower + distLvl * 1.1) * scale * (lowHpExec ? 1.28 : roll)
+        : spell.basePower * scale * roll;
+
+    if (spell.id === 'exori_ico') {
+      p.rotY = Math.atan2(m.x - p.x, m.z - p.z);
+      advanceSkill(p, wStatsSpell.skillKey, 1);
+    } else if (spell.id === 'exori_con' || spell.id === 'exori_san' || spell.id === 'exori_gran_con') {
+      advanceSkill(p, 'distance', 1);
+    }
+
+    applyDamageToMonster(
+      m,
+      p,
+      baseDmg,
+      spell.element,
+      spell.id === 'exori_ico' ? 'hit' : 'projectile',
+      {
+        spellId: spell.id,
+        isCrit,
+      }
+    );
+
+    if (spell.id === 'exori_flam' && m.hp > 0) {
+      m.burnUntil = Math.max(m.burnUntil || 0, now + 4200);
+      m.burnDmg = Math.max(8, Math.round(14 * scale));
+      m.burnOwnerId = p.id;
+    }
+
+    if (spell.id === 'exevo_vis_lux' || spell.id === 'exori_gran_con') {
+      const chainRadius = spell.aoeRadius ?? 5.0;
+      const maxChain = spell.id === 'exevo_vis_lux' ? 3 : 4;
+      const secondary = Array.from(monsters.values())
+        .filter(
+          (other) =>
+            other.id !== m.id &&
+            other.state !== 'dead' &&
+            other.floor === p.floor &&
+            Math.hypot(other.x - m.x, other.z - m.z) <= chainRadius
+        )
+        .sort((a, b) => Math.hypot(a.x - m.x, a.z - m.z) - Math.hypot(b.x - m.x, b.z - m.z))
+        .slice(0, maxChain);
+
+      for (const sm of secondary) {
+        const subMult = spell.id === 'exevo_vis_lux' ? 0.65 : 0.72;
+        const subDmg = Math.max(1, Math.round(baseDmg * subMult));
+        const srcX = spell.id === 'exevo_vis_lux' ? m.x : p.x;
+        const srcZ = spell.id === 'exevo_vis_lux' ? m.z : p.z;
+        const isKill = sm.hp - subDmg <= 0;
+        sm.hp = Math.max(0, sm.hp - subDmg);
+        if (!sm.targetPlayerId) {
+          sm.targetPlayerId = p.id;
+          sm.state = 'chase';
+        }
+        pendingEffects.push({
+          id: nextId('fx'),
+          kind: 'projectile',
+          floor: p.floor,
+          fromX: srcX,
+          fromZ: srcZ,
+          toX: sm.x,
+          toZ: sm.z,
+          element: spell.element,
+          amount: subDmg,
+          targetId: sm.id,
+          combatSource: 'player_hit',
+          attackerTemplateId: sm.templateId,
+          spellId: spell.id,
+          isKill,
+        });
+        if (isKill) {
+          handleMonsterDeath(sm, p);
+        }
+      }
+    }
+    p.dirtySync = true;
+  } else if (p.targetKind === 'player') {
+    const victim = players.get(p.targetId);
+    if (!victim) return;
+    const pvpCheck = canAttackPlayer(p, victim, now);
+    if (!pvpCheck.ok) {
+      if (pvpCheck.reason) sendSystemMessage(p, pvpCheck.reason, 'combat');
+      return;
+    }
+    const dist = Math.hypot(victim.x - p.x, victim.z - p.z);
+    if (dist > spell.range) {
+      sendSystemMessage(p, `Target is out of range for ${spell.words}.`, 'combat');
+      return;
+    }
+    if (!hasLineOfSight(p.x, p.z, victim.x, victim.z, p.floor)) {
+      sendSystemMessage(
+        p,
+        spell.id === 'exori_hur'
+          ? 'No clear path to lunge at your target.'
+          : `No clear line of sight for ${spell.words}.`,
+        'combat'
+      );
+      return;
+    }
+
+    p.char.mp -= spell.manaCost;
+    p.spellCooldowns[spellId] = now + spell.cooldownMs;
+    p.groupCooldowns[spell.cooldownGroup] = now + groupCd;
+    advanceSkill(p, 'magic', magicTries);
+    emitSpellWords(p, spell.words);
+
+    if (spell.id === 'exori_hur') {
+      const originX = p.x;
+      const originZ = p.z;
+      const dx = victim.x - p.x;
+      const dz = victim.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.7) {
+        const stopDist = Math.max(0, d - 1.45);
+        const steps = Math.max(1, Math.ceil(stopDist / 0.55));
+        for (let i = 1; i <= steps; i++) {
+          const frac = (stopDist * (i / steps)) / d;
+          const nx = originX + dx * frac;
+          const nz = originZ + dz * frac;
+          if (canStepTransition(p.x, p.z, nx, nz, p.floor)) {
+            p.x = nx;
+            p.z = nz;
+          } else {
+            break;
+          }
+        }
+        p.clickPath = [];
+        p.chasePath = [];
+        p.char.posX = round2(p.x);
+        p.char.posZ = round2(p.z);
+        p.char.zone = getZoneAt(p.x, p.z, p.floor);
+      }
+      p.rotY = Math.atan2(victim.x - p.x, victim.z - p.z);
+      advanceSkill(p, 'shielding', 2);
+      const weaponAtk = getPlayerWeaponStats(p).attack;
+      const roll = randRange(0.95, 1.24);
+      const dmg = (spell.basePower + weaponAtk * 0.95) * scale * roll;
+      pendingEffects.push({
+        id: nextId('fx'),
+        kind: 'aoe',
+        floor: p.floor,
+        fromX: originX,
+        fromZ: originZ,
+        toX: victim.x,
+        toZ: victim.z,
+        element: 'physical',
+        radius: 2.5,
+        spellId: spell.id,
+      });
+      applyDamageToPlayer(victim, dmg, p.char.name, 'physical', originX, originZ, {
+        attackerPlayer: p,
+        spellId: spell.id,
+        isCrit: roll >= 1.15,
+      });
+      if (victim.char.hp > 0) {
+        applyCondition(victim, 'slow', 2500, 1, p.id);
+      }
+      p.dirtySync = true;
+      return;
+    }
+
+    const wStatsSpell = getPlayerWeaponStats(p);
+    const meleeSkillLvl = p.char.skills[wStatsSpell.skillKey]?.level ?? 10;
+    const distLvl = p.char.skills.distance?.level ?? 10;
+    const roll = spell.id === 'exori_mort' ? randRange(0.96, 1.25) : randRange(0.92, 1.2);
+    const lowHpExec = spell.id === 'exori_gran_con' && victim.char.hp < victim.char.maxHp * 0.4;
+    const isCrit = lowHpExec || (spell.id === 'exori_mort' ? roll >= 1.14 : roll >= 1.13);
+    const baseDmg =
+      spell.id === 'exori_ico'
+        ? (spell.basePower + wStatsSpell.attack * 0.72 + meleeSkillLvl * 0.65) * scale * roll
+        : spell.id === 'exori_con'
+        ? (spell.basePower + distLvl * 0.55) * scale * roll
+        : spell.id === 'exori_san'
+        ? (spell.basePower + distLvl * 0.45) * scale * roll
+        : spell.id === 'exori_gran_con'
+        ? (spell.basePower + distLvl * 1.1) * scale * (lowHpExec ? 1.28 : roll)
+        : spell.basePower * scale * roll;
+
+    if (spell.id !== 'exori_ico') {
+      pendingEffects.push({
+        id: nextId('fx'),
+        kind: 'projectile',
+        floor: p.floor,
+        fromX: p.x,
+        fromZ: p.z,
+        toX: victim.x,
+        toZ: victim.z,
+        element: spell.element,
+        targetId: victim.id,
+        spellId: spell.id,
+      });
+    } else {
+      p.rotY = Math.atan2(victim.x - p.x, victim.z - p.z);
+    }
+    applyDamageToPlayer(victim, baseDmg, p.char.name, spell.element, p.x, p.z, {
+      attackerPlayer: p,
+      spellId: spell.id,
+      isCrit,
+    });
+
+    if (spell.id === 'exori_flam' && victim.char.hp > 0) {
+      applyCondition(victim, 'burning', 4200, Math.max(6, Math.round(10 * scale)), p.id);
+    }
+
+    if (spell.id === 'exevo_vis_lux' || spell.id === 'exori_gran_con') {
+      const chainRadius = spell.aoeRadius ?? 5.0;
+      const maxChain = spell.id === 'exevo_vis_lux' ? 3 : 4;
+      const secondaryPlayers = Array.from(players.values())
+        .filter(
+          (other) =>
+            other.id !== p.id &&
+            other.id !== victim.id &&
+            other.char.hp > 0 &&
+            other.floor === p.floor &&
+            Math.hypot(other.x - victim.x, other.z - victim.z) <= chainRadius &&
+            canAttackPlayer(p, other, now).ok
+        )
+        .sort((a, b) => Math.hypot(a.x - victim.x, a.z - victim.z) - Math.hypot(b.x - victim.x, b.z - victim.z))
+        .slice(0, maxChain);
+
+      for (const sp2 of secondaryPlayers) {
+        const subMult = spell.id === 'exevo_vis_lux' ? 0.65 : 0.72;
+        const subDmg = Math.max(1, Math.round(baseDmg * subMult));
+        const srcX = spell.id === 'exevo_vis_lux' ? victim.x : p.x;
+        const srcZ = spell.id === 'exevo_vis_lux' ? victim.z : p.z;
+        pendingEffects.push({
+          id: nextId('fx'),
+          kind: 'projectile',
+          floor: p.floor,
+          fromX: srcX,
+          fromZ: srcZ,
+          toX: sp2.x,
+          toZ: sp2.z,
+          element: spell.element,
+          targetId: sp2.id,
+          spellId: spell.id,
+        });
+        applyDamageToPlayer(sp2, subDmg, p.char.name, spell.element, srcX, srcZ, {
+          attackerPlayer: p,
+          spellId: spell.id,
+        });
+      }
+    }
+    p.dirtySync = true;
+  }
+}
+
+function advanceAlongPath(
+  actor: { x: number; z: number; rotY: number },
+  path: { x: number; z: number }[],
+  maxDist: number,
+  forbidSafeZone = false,
+  floor: FloorId = 0
+): boolean {
+  let remaining = maxDist;
+  let moved = false;
+  while (remaining > 0.01 && path.length > 0) {
+    const wp = path[0];
+    const dx = wp.x - actor.x;
+    const dz = wp.z - actor.z;
+    const d = Math.hypot(dx, dz);
+    if (d <= 0.15) {
+      path.shift();
+      continue;
+    }
+    const step = Math.min(d, remaining);
+    const nx = actor.x + (dx / d) * step;
+    const nz = actor.z + (dz / d) * step;
+    if (forbidSafeZone && isInSafeZone(nx, nz, floor)) {
+      path.length = 0;
+      break;
+    }
+    if (!canStepTransition(actor.x, actor.z, nx, nz, floor)) {
+      path.length = 0;
+      break;
+    }
+    actor.x = nx;
+    actor.z = nz;
+    actor.rotY = Math.atan2(dx, dz);
+    moved = true;
+    remaining -= step;
+    if (d <= step + 0.05) {
+      path.shift();
+    }
+  }
+  return moved;
+}
+
+// 10Hz Authoritative Server Simulation Loop
+function serverTick() {
+  const now = Date.now();
+  const dt = 0.1;
+
+  // 1. Player regen, conditions/DoT ticks, click-to-move A*, auto-follow/kiting A*, and server-authoritative 2s combat turn
+  for (const p of players.values()) {
+    const voc = VOCATIONS[p.char.vocation];
+    const hasHaste = p.hasteUntil > now || p.char.equipment.boots === 'boots_of_haste';
+    const slowCond = p.conditions.get('slow');
+    const isSlowed = Boolean(slowCond && slowCond.expiresAt > now);
+    const baseMove = hasHaste ? 10.6 : 7.8;
+    const playerSpeed = isSlowed ? baseMove * 0.7 : baseMove;
+
+    if (now - p.lastRegenAt >= 1000) {
+      p.lastRegenAt = now;
+      const inSafe = isInSafeZone(p.x, p.z, p.floor);
+      const mult = inSafe ? 2.8 : 1.0;
+      const ringBonus = p.char.equipment.ring === 'ring_of_healing' ? 2.5 : 0;
+      if (p.char.hp < p.char.maxHp) {
+        p.char.hp = Math.min(p.char.maxHp, p.char.hp + (voc.hpRegenPerSec + ringBonus) * mult);
+        p.dirtySync = true;
+      }
+      if (p.char.mp < p.char.maxMp) {
+        p.char.mp = Math.min(p.char.maxMp, p.char.mp + (voc.mpRegenPerSec + ringBonus) * mult);
+        p.dirtySync = true;
+      }
+      const soulIntervalMs = inSafe ? 12_000 : 30_000;
+      const maxSoul = p.char.maxSoul || 100;
+      const curSoul = typeof p.char.soul === 'number' ? p.char.soul : maxSoul;
+      if (curSoul < maxSoul && now - p.lastSoulRegenAt >= soulIntervalMs) {
+        p.lastSoulRegenAt = now;
+        p.char.soul = Math.min(maxSoul, curSoul + 1);
+        p.dirtySync = true;
+      }
+    }
+
+    // Condition expiry and 2s Poison / Burning DoT ticks outside safe zone (or on skulled/combat-locked players)
+    if (now - p.lastConditionTickAt >= 2000) {
+      p.lastConditionTickAt = now;
+      const isProtectedSafe = hasSafeZoneProtection(p, now);
+      for (const [cid, st] of p.conditions) {
+        if (now >= st.expiresAt) {
+          p.conditions.delete(cid);
+          p.dirtySync = true;
+          continue;
+        }
+        if (!isProtectedSafe && (cid === 'poison' || cid === 'burning')) {
+          const srcPl = st.sourcePlayerId ? players.get(st.sourcePlayerId) : undefined;
+          applyDamageToPlayer(
+            p,
+            st.power,
+            srcPl ? srcPl.char.name : cid === 'poison' ? 'Venom' : 'Flames',
+            cid === 'poison' ? 'earth' : 'fire',
+            p.x,
+            p.z,
+            { bypassArmor: true, attackerPlayer: srcPl }
+          );
+        } else if (cid === 'regen' && p.char.hp < p.char.maxHp) {
+          p.char.hp = Math.min(p.char.maxHp, p.char.hp + st.power);
+          pendingEffects.push({
+            id: nextId('fx'),
+            kind: 'heal',
+            floor: p.floor,
+            fromX: p.x,
+            fromZ: p.z,
+            toX: p.x,
+            toZ: p.z,
+            element: 'heal',
+            amount: st.power,
+            text: `+${st.power}`,
+            targetId: p.id,
+          });
+          p.dirtySync = true;
+        }
+      }
+    }
+
+    if (refreshEffectiveSkull(p, now)) {
+      p.dirtySync = true;
+    }
+
+    // Expire disconnected player bodies after 30s (or once combat-lock ends)
+    if (p.disconnectedUntil !== null) {
+      const expireAt = Math.max(p.disconnectedUntil, p.combatLockUntil);
+      if (now >= expireAt) {
+        p.char.posX = round2(p.x);
+        p.char.posZ = round2(p.z);
+        p.char.floor = p.floor;
+        p.char.zone = getZoneAt(p.x, p.z, p.floor);
+        p.char.saveSeq = (p.char.saveSeq || 0) + 1;
+        savedSessions.set(p.id, cloneCharacterData(p.char));
+        players.delete(p.id);
+        if (p.partyId) {
+          const party = parties.get(p.partyId);
+          if (party) {
+            party.memberIds.delete(p.id);
+            if (party.memberIds.size === 0) parties.delete(p.partyId);
+            else broadcastPartyState(p.partyId);
+          }
+        }
+        broadcast({
+          type: 'chat',
+          message: {
+            id: nextId('msg'),
+            channel: 'system',
+            sender: 'Realm',
+            text: `${p.char.name} left the realm.`,
+            timestamp: now,
+          },
+        });
+        flushWorldStateSync(true);
+        flushPortalStateSync(true);
+        continue;
+      }
+    }
+
+    let autoMoved = false;
+
+    // A) Click-to-Move A* path execution (stops before combat if requested or engaged)
+    if (p.clickPath.length > 0) {
+      let stoppedForCombat = false;
+      if (p.stopBeforeCombat) {
+        if (p.autoAttack) {
+          stoppedForCombat = true;
+        } else if (!isInSafeZone(p.x, p.z, p.floor)) {
+          for (const m of monsters.values()) {
+            if (m.state === 'dead' || m.floor !== p.floor) continue;
+            const d = Math.hypot(m.x - p.x, m.z - p.z);
+            if ((m.targetPlayerId === p.id && d <= 9.0) || (d <= 7.5 && hasLineOfSight(p.x, p.z, m.x, m.z, p.floor))) {
+              stoppedForCombat = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (stoppedForCombat) {
+        p.clickPath = [];
+        p.stopBeforeCombat = false;
+        p.moving = false;
+        sendJson(p.ws, { type: 'path_preview', path: [], stoppedReason: 'combat_proximity' });
+        sendSystemMessage(p, 'Auto-walk stopped before combat — hostile creature nearby!', 'combat');
+      } else {
+        autoMoved = advanceAlongPath(p, p.clickPath, playerSpeed * dt, false, p.floor);
+        p.moving = autoMoved && p.clickPath.length > 0;
+        if (autoMoved) {
+          p.char.floor = p.floor;
+          p.char.zone = getZoneAt(p.x, p.z, p.floor);
+          p.char.posX = round2(p.x);
+          p.char.posZ = round2(p.z);
+          tryTriggerStairs(p, now);
+        }
+        if (p.clickPath.length === 0) {
+          p.stopBeforeCombat = false;
+          p.moving = false;
+          sendJson(p.ws, { type: 'path_preview', path: [] });
+        }
+      }
+    }
+
+    // B) Server-Authoritative Targeting, Knight Chase / Ranged Kiting & Auto-Attack Loop
+    if (p.autoAttack && p.targetId) {
+      const wStats = getPlayerWeaponStats(p);
+      let targetX = 0;
+      let targetZ = 0;
+      let targetMonster: ServerMonster | null = null;
+      let targetPlayer: ServerPlayer | null = null;
+      let validTarget = false;
+
+      if (p.targetKind === 'monster') {
+        const m = monsters.get(p.targetId);
+        if (!m || m.state === 'dead' || m.floor !== p.floor) {
+          p.autoAttack = false;
+          p.targetId = null;
+          p.targetKind = null;
+          p.chasePath = [];
+          p.dirtySync = true;
+        } else {
+          targetMonster = m;
+          targetX = m.x;
+          targetZ = m.z;
+          validTarget = true;
+        }
+      } else if (p.targetKind === 'player') {
+        const victim = players.get(p.targetId);
+        if (!victim || victim.id === p.id || victim.char.hp <= 0 || victim.floor !== p.floor) {
+          p.autoAttack = false;
+          p.targetId = null;
+          p.targetKind = null;
+          p.chasePath = [];
+          p.dirtySync = true;
+        } else {
+          targetPlayer = victim;
+          targetX = victim.x;
+          targetZ = victim.z;
+          validTarget = true;
+        }
+      }
+
+      if (validTarget) {
+        const dist = Math.hypot(targetX - p.x, targetZ - p.z);
+        const los = hasLineOfSight(p.x, p.z, targetX, targetZ, p.floor);
+        const isMelee = wStats.range <= 2.5; // Knight melee vs Mage/Druid (6.5-7m) vs Paladin (7.2-8.4m)
+
+        // Follow/Chase & Kiting logic when Chase Opponent ('follow') is active and not overridden by ground click/manual walk
+        if (
+          p.chaseMode === 'follow' &&
+          !p.followSuspended &&
+          p.clickPath.length === 0 &&
+          now >= p.manualMovePauseUntil
+        ) {
+          if (isMelee) {
+            // KNIGHT CHASE RULE: Follow relentlessly around walls & corridors until in melee range
+            if (dist > wStats.range - 0.1 || !los) {
+              if (now - p.lastRepathAt >= 280 || p.chasePath.length === 0) {
+                p.lastRepathAt = now;
+                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor);
+              }
+              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor);
+              p.moving = autoMoved;
+              if (autoMoved) {
+                p.char.zone = getZoneAt(p.x, p.z, p.floor);
+                p.char.posX = round2(p.x);
+                p.char.posZ = round2(p.z);
+              }
+            } else {
+              p.chasePath = [];
+              p.moving = false;
+              p.rotY = Math.atan2(targetX - p.x, targetZ - p.z);
+            }
+          } else {
+            // PALADIN / SORCERER / DRUID RANGE & KITE RULE
+            const kiteMinDist = wStats.range >= 7.2 ? 4.2 : 3.4;
+            if (dist > wStats.range - 0.35 || !los) {
+              if (now - p.lastRepathAt >= 320 || p.chasePath.length === 0) {
+                p.lastRepathAt = now;
+                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor);
+              }
+              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor);
+              p.moving = autoMoved;
+              if (autoMoved) {
+                p.char.zone = getZoneAt(p.x, p.z, p.floor);
+                p.char.posX = round2(p.x);
+                p.char.posZ = round2(p.z);
+              }
+            } else if (dist < kiteMinDist && dist > 0.05) {
+              // Back up slightly to keep distance (kite) onto walkable tile
+              p.chasePath = [];
+              const awayAngle = Math.atan2(p.x - targetX, p.z - targetZ);
+              const candidateOffsets = [0, 0.55, -0.55, 1.1, -1.1];
+              const stepDist = playerSpeed * 0.82 * dt;
+              for (const off of candidateOffsets) {
+                const a = awayAngle + off;
+                const nx = p.x + Math.sin(a) * stepDist;
+                const nz = p.z + Math.cos(a) * stepDist;
+                if (canStepTransition(p.x, p.z, nx, nz, p.floor) && !isInSafeZone(nx, nz, p.floor)) {
+                  p.x = nx;
+                  p.z = nz;
+                  p.rotY = Math.atan2(targetX - p.x, targetZ - p.z);
+                  p.moving = true;
+                  autoMoved = true;
+                  p.char.zone = getZoneAt(p.x, p.z, p.floor);
+                  p.char.posX = round2(p.x);
+                  p.char.posZ = round2(p.z);
+                  break;
+                }
+              }
+            } else {
+              // Ideal ranged distance: hold position and fire
+              p.chasePath = [];
+              p.moving = false;
+              p.rotY = Math.atan2(targetX - p.x, targetZ - p.z);
+            }
+          }
+        }
+
+        // Recompute distance & LOS after any chase/kite movement this tick
+        const postDist = Math.hypot(targetX - p.x, targetZ - p.z);
+        const postLos = hasLineOfSight(p.x, p.z, targetX, targetZ, p.floor);
+        const sacredMult = p.sacredWardUntil > now ? 1.25 : 1.0;
+        const turnMs = Math.max(600, Math.round(voc.attackIntervalMs / (p.attackSpeedMult * sacredMult)));
+
+        // 2-second Auto-Attack Loop (paused for 0.5s after manual movement)
+        if (
+          now >= p.manualMovePauseUntil &&
+          now - p.lastAttackAt >= turnMs &&
+          postDist <= wStats.range + 0.35 &&
+          postLos
+        ) {
+          const skillLvl = p.char.skills[wStats.skillKey]?.level ?? 10;
+          const roll = randRange(0.82, 1.2);
+          const isCrit = roll >= 1.14;
+          const baseDmg = (wStats.attack * 0.95 + skillLvl * 1.15 + p.char.level * 0.85) * roll;
+
+          if (targetMonster && !isInSafeZone(p.x, p.z, p.floor)) {
+            p.lastAttackAt = now;
+            p.rotY = Math.atan2(targetMonster.x - p.x, targetMonster.z - p.z);
+            if (wStats.ammoItemIdToConsume === '__equipped_ammo__') {
+              const curAmmoId = p.char.equipment.ammo;
+              const nextAmmoCount = Math.max(0, (p.char.ammoCount ?? 1) - 1);
+              if (nextAmmoCount > 0) {
+                p.char.ammoCount = nextAmmoCount;
+              } else if (curAmmoId && consumeItemFromBackpack(p.char, curAmmoId, 1)) {
+                p.char.ammoCount = 1;
+              } else {
+                delete p.char.equipment.ammo;
+                p.char.ammoCount = 0;
+                const equipUids = getOrInitEquipUids(p.id, p.char);
+                delete equipUids.ammo;
+              }
+            } else if (wStats.ammoItemIdToConsume) {
+              consumeItemFromBackpack(p.char, wStats.ammoItemIdToConsume, 1);
+            }
+            if (!p.char.equipment.weapon) {
+              const meta = getOrInitCharacterMeta(p.id);
+              const { next, leveledUp } = applySkillTries(meta.fist, 'sword', 1);
+              updateCharacterFistSkill(p.id, next);
+              if (leveledUp > 0) {
+                pendingEffects.push({
+                  id: nextId('fx'),
+                  kind: 'skillup',
+                  floor: p.floor,
+                  fromX: p.x,
+                  fromZ: p.z,
+                  toX: p.x,
+                  toZ: p.z,
+                  element: 'holy',
+                  text: `FIST ${next.level}!`,
+                });
+                sendSystemMessage(p, `You advanced to Fist Fighting level ${next.level}!`, 'combat');
+              }
+            } else {
+              advanceSkill(p, wStats.skillKey, 1);
+            }
+            const fxKind = wStats.range > 3.5 ? 'projectile' : 'hit';
+            applyDamageToMonster(targetMonster, p, baseDmg, wStats.element, fxKind, {
+              weaponCategory: wStats.weaponCategory,
+              isCrit,
+            });
+            p.dirtySync = true;
+          } else if (targetPlayer) {
+            const pvpCheck = canAttackPlayer(p, targetPlayer, now);
+            if (!pvpCheck.ok) {
+              p.autoAttack = false;
+              p.chasePath = [];
+              if (pvpCheck.reason) sendSystemMessage(p, pvpCheck.reason, 'combat');
+              p.dirtySync = true;
+            } else {
+              p.lastAttackAt = now;
+              p.rotY = Math.atan2(targetPlayer.x - p.x, targetPlayer.z - p.z);
+              if (wStats.ammoItemIdToConsume === '__equipped_ammo__') {
+                const curAmmoId = p.char.equipment.ammo;
+                const nextAmmoCount = Math.max(0, (p.char.ammoCount ?? 1) - 1);
+                if (nextAmmoCount > 0) {
+                  p.char.ammoCount = nextAmmoCount;
+                } else if (curAmmoId && consumeItemFromBackpack(p.char, curAmmoId, 1)) {
+                  p.char.ammoCount = 1;
+                } else {
+                  delete p.char.equipment.ammo;
+                  p.char.ammoCount = 0;
+                  const equipUids = getOrInitEquipUids(p.id, p.char);
+                  delete equipUids.ammo;
+                }
+              } else if (wStats.ammoItemIdToConsume) {
+                consumeItemFromBackpack(p.char, wStats.ammoItemIdToConsume, 1);
+              }
+              if (!p.char.equipment.weapon) {
+                const meta = getOrInitCharacterMeta(p.id);
+                const { next, leveledUp } = applySkillTries(meta.fist, 'sword', 1);
+                updateCharacterFistSkill(p.id, next);
+                if (leveledUp > 0) {
+                  pendingEffects.push({
+                    id: nextId('fx'),
+                    kind: 'skillup',
+                    floor: p.floor,
+                    fromX: p.x,
+                    fromZ: p.z,
+                    toX: p.x,
+                    toZ: p.z,
+                    element: 'holy',
+                    text: `FIST ${next.level}!`,
+                  });
+                  sendSystemMessage(p, `You advanced to Fist Fighting level ${next.level}!`, 'combat');
+                }
+              } else {
+                advanceSkill(p, wStats.skillKey, 1);
+              }
+              if (wStats.range > 3.5) {
+                pendingEffects.push({
+                  id: nextId('fx'),
+                  kind: 'projectile',
+                  floor: p.floor,
+                  fromX: p.x,
+                  fromZ: p.z,
+                  toX: targetPlayer.x,
+                  toZ: targetPlayer.z,
+                  element: wStats.element,
+                  targetId: targetPlayer.id,
+                  weaponCategory: wStats.weaponCategory,
+                });
+              }
+              applyDamageToPlayer(targetPlayer, baseDmg, p.char.name, wStats.element, p.x, p.z, {
+                attackerPlayer: p,
+                weaponCategory: wStats.weaponCategory,
+                isCrit,
+              });
+              p.dirtySync = true;
+            }
+          }
+        }
+      }
+    }
+
+    // C) Server-Authoritative Passive Quest Steps (go_to_location, enter_zone, collect_item)
+    checkPassiveQuestSteps(p);
+
+    if (p.dirtySync) {
+      syncSelfCharacter(p);
+    }
+  }
+
+  // 2. Monster AI & Respawn Loop (wall-aware A* navigation)
+  for (const m of monsters.values()) {
+    const tpl = MONSTER_TEMPLATES[m.templateId];
+    if (m.state === 'dead') {
+      if (now >= m.respawnAt) {
+        m.hp = m.maxHp;
+        m.x = m.spawnX;
+        m.z = m.spawnZ;
+        m.state = 'idle';
+        m.targetPlayerId = null;
+        m.chasePath = [];
+        m.burnUntil = 0;
+        m.poisonUntil = 0;
+        m.slowUntil = 0;
+        m.rootUntil = 0;
+      }
+      continue;
+    }
+
+    // Apply monster Burn / Poison DoT every 1000ms
+    if ((m.burnUntil && now < m.burnUntil) || (m.poisonUntil && now < m.poisonUntil)) {
+      if (!m.lastDotTickAt || now - m.lastDotTickAt >= 1000) {
+        m.lastDotTickAt = now;
+        if (m.burnUntil && now < m.burnUntil && m.burnDmg) {
+          const owner = m.burnOwnerId ? players.get(m.burnOwnerId) : undefined;
+          if (owner) {
+            applyDamageToMonster(m, owner, m.burnDmg, 'fire', 'hit', { spellId: 'exori_flam' });
+          } else {
+            m.hp = Math.max(1, m.hp - m.burnDmg);
+          }
+          if (m.hp <= 0) continue;
+        }
+        if (m.poisonUntil && now < m.poisonUntil && m.poisonDmg) {
+          const owner = m.poisonOwnerId ? players.get(m.poisonOwnerId) : undefined;
+          if (owner) {
+            applyDamageToMonster(m, owner, m.poisonDmg, 'earth', 'hit', { spellId: 'exevo_gran_mas_tera' });
+          } else {
+            m.hp = Math.max(1, m.hp - m.poisonDmg);
+          }
+          if (m.hp <= 0) continue;
+        }
+      }
+    }
+
+    // Validate current target (strict floor isolation)
+    let target: ServerPlayer | undefined = m.targetPlayerId ? players.get(m.targetPlayerId) : undefined;
+    if (target) {
+      const distFromSpawn = Math.hypot(m.x - m.spawnX, m.z - m.spawnZ);
+      const distToTarget = Math.hypot(target.x - m.x, target.z - m.z);
+      if (
+        target.floor !== m.floor ||
+        isInSafeZone(target.x, target.z, target.floor) ||
+        distFromSpawn > tpl.leashRadius ||
+        distToTarget > tpl.leashRadius + 6
+      ) {
+        target = undefined;
+        m.targetPlayerId = null;
+        m.chasePath = [];
+        m.state = 'idle';
+      }
+    }
+
+    // Acquire nearby aggro target on same floor (outside Safe Zone, without spawn protection, & with LOS)
+    if (!target) {
+      let bestDist = tpl.aggroRadius;
+      for (const pl of players.values()) {
+        if (pl.floor !== m.floor || isInSafeZone(pl.x, pl.z, pl.floor) || pl.respawnProtectedUntil > now) continue;
+        const d = Math.hypot(pl.x - m.x, pl.z - m.z);
+        if (d < bestDist && hasLineOfSight(m.x, m.z, pl.x, pl.z, m.floor)) {
+          bestDist = d;
+          target = pl;
+        }
+      }
+      if (target) {
+        m.targetPlayerId = target.id;
+        m.state = 'chase';
+      }
+    }
+
+    if (target) {
+      const dx = target.x - m.x;
+      const dz = target.z - m.z;
+      const dist = Math.hypot(dx, dz);
+      const los = hasLineOfSight(m.x, m.z, target.x, target.z, m.floor);
+      m.rotY = Math.atan2(dx, dz);
+
+      const isRooted = Boolean(m.rootUntil && now < m.rootUntil);
+      const isSlowed = Boolean(m.slowUntil && now < m.slowUntil);
+      const effectiveSpeed = isRooted ? 0 : isSlowed ? tpl.moveSpeed * 0.55 : tpl.moveSpeed;
+
+      if (dist > tpl.attackRange || !los) {
+        m.state = 'chase';
+        if (!isRooted) {
+          if (now - m.lastRepathAt >= 450 || m.chasePath.length === 0) {
+            m.lastRepathAt = now;
+            m.chasePath = findPathWorld(m.x, m.z, target.x, target.z, 260, m.floor);
+          }
+          advanceAlongPath(m, m.chasePath, effectiveSpeed * dt, true, m.floor);
+        } else {
+          m.chasePath = [];
+        }
+      } else {
+        m.state = 'attack';
+        m.chasePath = [];
+        if (now - m.lastAttackAt >= tpl.attackIntervalMs) {
+          m.lastAttackAt = now;
+          const dmg = randRange(tpl.attackMin, tpl.attackMax);
+          const elem =
+            m.templateId === 'dragon_hatchling' ||
+            m.templateId === 'shadow_demon' ||
+            m.templateId === 'elder_wyrm' ||
+            m.templateId === 'fire_imp' ||
+            m.templateId === 'magma_golem' ||
+            m.templateId === 'abyssal_fiend' ||
+            m.templateId === 'pyre_lord_ignaroth' ||
+            m.templateId === 'minotaur_mage' ||
+            m.templateId === 'orc_shaman'
+              ? 'fire'
+              : m.templateId === 'arcane_sentinel'
+              ? 'energy'
+              : m.templateId === 'frost_wolf' ||
+                m.templateId === 'ice_golem' ||
+                m.templateId === 'frost_drake' ||
+                m.templateId === 'frostpeak_king' ||
+                m.templateId === 'siren_tidecaller' ||
+                m.templateId === 'brine_golem' ||
+                m.templateId === 'abyssal_mermidon' ||
+                m.templateId === 'reef_hydra' ||
+                m.templateId === 'charybdis_kraken'
+              ? 'ice'
+              : m.templateId === 'swamp_slime' ||
+                m.templateId === 'marsh_stalker' ||
+                m.templateId === 'venom_hydra' ||
+                m.templateId === 'broodmother_vileweb' ||
+                m.templateId === 'rotworm' ||
+                m.templateId === 'giant_spider' ||
+                m.templateId === 'crypt_ghoul' ||
+                m.templateId === 'goblin_shaman' ||
+                m.templateId === 'reef_stalker'
+              ? 'earth'
+              : m.templateId === 'mummy_guardian' ||
+                m.templateId === 'necropolis_lich' ||
+                m.templateId === 'spectral_knight' ||
+                m.templateId === 'dread_executioner' ||
+                m.templateId === 'dread_lord_valthor' ||
+                m.templateId === 'vampire_spawn' ||
+                m.templateId === 'vampire_countess' ||
+                m.templateId === 'spellweaver_lich'
+              ? 'death'
+              : 'physical';
+          applyDamageToPlayer(target, dmg, tpl.name, elem, m.x, m.z, {
+            attackerTemplateId: m.templateId,
+            isCrit: dmg >= tpl.attackMax * 0.94,
+          });
+
+          // Boss cleave / burst to other nearby players on same floor
+          if (tpl.isBoss && Math.random() < 0.32) {
+            for (const other of players.values()) {
+              if (
+                other.id === target.id ||
+                other.floor !== m.floor ||
+                other.char.hp <= 0 ||
+                isInSafeZone(other.x, other.z, other.floor)
+              ) {
+                continue;
+              }
+              const d = Math.hypot(other.x - m.x, other.z - m.z);
+              if (d <= tpl.attackRange * 1.3) {
+                applyDamageToPlayer(other, Math.round(dmg * 0.65), tpl.name, elem, m.x, m.z, {
+                  attackerTemplateId: m.templateId,
+                  isCrit: false,
+                });
+              }
+            }
+          }
+        }
+      }
+    } else {
+      // Idle patrol near spawn anchor (walkable tiles on same floor only)
+      const distHome = Math.hypot(m.x - m.spawnX, m.z - m.spawnZ);
+      if (distHome > 6) {
+        if (now - m.lastRepathAt >= 600 || m.chasePath.length === 0) {
+          m.lastRepathAt = now;
+          m.chasePath = findPathWorld(m.x, m.z, m.spawnX, m.spawnZ, 200, m.floor);
+        }
+        advanceAlongPath(m, m.chasePath, tpl.moveSpeed * 0.65 * dt, true, m.floor);
+      } else {
+        if (now >= m.nextWanderAt) {
+          m.nextWanderAt = now + randInt(2500, 6000);
+          const angle = Math.random() * Math.PI * 2;
+          const r = randRange(1.5, 4.5);
+          const cx = m.spawnX + Math.cos(angle) * r;
+          const cz = m.spawnZ + Math.sin(angle) * r;
+          if (!isInSafeZone(cx, cz, m.floor) && canStepTransition(m.x, m.z, cx, cz, m.floor)) {
+            m.wanderTargetX = cx;
+            m.wanderTargetZ = cz;
+          }
+        }
+        const wdx = m.wanderTargetX - m.x;
+        const wdz = m.wanderTargetZ - m.z;
+        const wd = Math.hypot(wdx, wdz);
+        if (wd > 0.35) {
+          const step = Math.min(wd, tpl.moveSpeed * 0.45 * dt);
+          const nx = m.x + (wdx / wd) * step;
+          const nz = m.z + (wdz / wd) * step;
+          if (!isInSafeZone(nx, nz, m.floor) && canStepTransition(m.x, m.z, nx, nz, m.floor)) {
+            m.x = nx;
+            m.z = nz;
+            m.rotY = Math.atan2(wdx, wdz);
+          } else {
+            m.wanderTargetX = m.x;
+            m.wanderTargetZ = m.z;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Expire old loot bags
+  let expiredAnyBag = false;
+  for (const [bid, bag] of lootBags) {
+    if (now >= bag.expiresAt) {
+      lootBags.delete(bid);
+      broadcast({ type: 'loot_remove', bagId: bid });
+      expiredAnyBag = true;
+    }
+  }
+  if (expiredAnyBag) scheduleWorldPersist();
+
+  // 4. Broadcast authoritative world state snapshot to all connected clients
+  if (players.size > 0) {
+    const effects = pendingEffects.splice(0, pendingEffects.length);
+    broadcast({
+      type: 'world_tick',
+      players: Array.from(players.values()).map(toNetworkPlayer),
+      monsters: Array.from(monsters.values()).map(toNetworkMonster),
+      effects,
+      serverTime: now,
+    });
+  } else {
+    pendingEffects.length = 0;
+  }
+}
+
+function sanitizeSlotsStrict(raw: unknown, maxSlots: number): BackpackSlot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BackpackSlot[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= maxSlots) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const itemId = String(item.itemId || '').trim();
+    const def = ITEMS[itemId];
+    if (!def) continue;
+    const maxStack = getItemMaxStack(def);
+    const qtyNum = Number(item.qty);
+    const qty = Number.isFinite(qtyNum) ? Math.max(1, Math.min(maxStack, Math.floor(qtyNum))) : 1;
+    const rawUid = String(item.uid || '').trim().slice(0, 64);
+    const uid = rawUid && !seen.has(rawUid) ? rawUid : nextId('inst');
+    seen.add(uid);
+    out.push({ uid, itemId, qty });
+  }
+  return out;
+}
+
+function sanitizeCharacterInput(requestedId: string, incomingChar: Partial<CharacterData>): CharacterData {
+  const voc: VocationId =
+    incomingChar && incomingChar.vocation && VOCATIONS[incomingChar.vocation]
+      ? incomingChar.vocation
+      : 'knight';
+  const starter = createStarterCharacter(requestedId, incomingChar?.name || 'Adventurer', voc);
+
+  const sanitizedEquipment: CharacterData['equipment'] = {};
+  const rawEq = (incomingChar.equipment || starter.equipment) as Record<string, unknown>;
+  for (const slot of VALID_EQUIP_SLOTS) {
+    const val = rawEq?.[slot];
+    if (typeof val !== 'string') continue;
+    const def = ITEMS[val];
+    if (!def) continue;
+    if (def.slot === slot) {
+      sanitizedEquipment[slot] = val;
+    } else if (
+      slot === 'shield' &&
+      (def.subType === 'arrow' || def.subType === 'bolt') &&
+      !sanitizedEquipment.ammo
+    ) {
+      sanitizedEquipment.ammo = val;
+    }
+  }
+  // Preserve default starter backpack for legacy saves created before backpacks existed
+  if (!sanitizedEquipment.backpack && (!incomingChar.equipment || !('backpack' in incomingChar.equipment))) {
+    sanitizedEquipment.backpack = 'leather_backpack';
+  }
+
+  const maxSlots = getMaxBackpackSlots({ equipment: sanitizedEquipment });
+  const level =
+    typeof incomingChar.level === 'number' && Number.isFinite(incomingChar.level)
+      ? Math.max(1, Math.min(500, Math.floor(incomingChar.level)))
+      : starter.level;
+  const xp =
+    typeof incomingChar.xp === 'number' && Number.isFinite(incomingChar.xp)
+      ? Math.max(0, Math.min(999999999, Math.floor(incomingChar.xp)))
+      : starter.xp;
+  const vocCfg = VOCATIONS[voc];
+  const expectedMaxHp = vocCfg.baseHp + (level - 1) * vocCfg.hpPerLevel;
+  const expectedMaxMp = vocCfg.baseMp + (level - 1) * vocCfg.mpPerLevel;
+  const maxSoul =
+    typeof incomingChar.maxSoul === 'number' && Number.isFinite(incomingChar.maxSoul) && incomingChar.maxSoul > 0
+      ? Math.max(100, Math.min(200, Math.floor(incomingChar.maxSoul)))
+      : 100;
+  const soul =
+    typeof incomingChar.soul === 'number' && Number.isFinite(incomingChar.soul) && incomingChar.soul >= 0
+      ? Math.min(maxSoul, Math.floor(incomingChar.soul))
+      : maxSoul;
+  const ammoCount = sanitizedEquipment.ammo
+    ? typeof incomingChar.ammoCount === 'number' && Number.isFinite(incomingChar.ammoCount) && incomingChar.ammoCount > 0
+      ? Math.min(100, Math.floor(incomingChar.ammoCount))
+      : 1
+    : 0;
+
+  const incomingGold =
+    typeof incomingChar.gold === 'number' && Number.isFinite(incomingChar.gold)
+      ? Math.max(0, Math.min(999999999, Math.floor(incomingChar.gold)))
+      : starter.gold;
+  const hasIncomingInventory =
+    Array.isArray(incomingChar.backpack) || Array.isArray(incomingChar.depot);
+  const migState = {
+    gold: incomingGold,
+    backpack: Array.isArray(incomingChar.backpack) ? [...incomingChar.backpack] : [],
+    depot: Array.isArray(incomingChar.depot) ? [...incomingChar.depot] : [],
+    runeMigrationVersion: incomingChar.runeMigrationVersion,
+    runeCompensationNotice: incomingChar.runeCompensationNotice,
+  };
+  if (hasIncomingInventory) {
+    migrateLegacyRunes(migState);
+  } else {
+    migState.runeMigrationVersion = CURRENT_RUNE_MIGRATION_VERSION;
+    migState.runeCompensationNotice = null;
+  }
+
+  return {
+    ...starter,
+    ...incomingChar,
+    id: requestedId,
+    ownerUid: incomingChar.ownerUid || requestedId,
+    name: String(incomingChar.name || starter.name).replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 24) || 'Adventurer',
+    vocation: voc,
+    level,
+    xp,
+    maxHp: expectedMaxHp,
+    maxMp: expectedMaxMp,
+    hp:
+      typeof incomingChar.hp === 'number' && Number.isFinite(incomingChar.hp)
+        ? Math.max(1, Math.min(expectedMaxHp, Math.floor(incomingChar.hp)))
+        : expectedMaxHp,
+    mp:
+      typeof incomingChar.mp === 'number' && Number.isFinite(incomingChar.mp)
+        ? Math.max(0, Math.min(expectedMaxMp, Math.floor(incomingChar.mp)))
+        : expectedMaxMp,
+    soul,
+    maxSoul,
+    gold: migState.gold,
+    bankGold:
+      typeof incomingChar.bankGold === 'number' && Number.isFinite(incomingChar.bankGold)
+        ? Math.max(0, Math.min(999999999, Math.floor(incomingChar.bankGold)))
+        : 0,
+    blessings:
+      typeof incomingChar.blessings === 'number' && Number.isFinite(incomingChar.blessings)
+        ? Math.max(0, Math.min(5, Math.floor(incomingChar.blessings)))
+        : 0,
+    skills: (['magic', 'sword', 'axe', 'club', 'distance', 'shielding', 'fishing'] as SkillKey[]).reduce(
+      (acc, k) => {
+        const raw = incomingChar.skills?.[k];
+        const fallback = starter.skills[k];
+        acc[k] =
+          raw && typeof raw === 'object' && Number.isFinite(Number(raw.level))
+            ? {
+                level: Math.max(1, Math.min(200, Math.floor(Number(raw.level)))),
+                progress: Math.max(0, Math.min(99.99, Number(raw.progress) || 0)),
+              }
+            : { ...fallback };
+        return acc;
+      },
+      {} as CharacterData['skills']
+    ),
+    equipment: sanitizedEquipment,
+    ammoCount,
+    backpack: Array.isArray(incomingChar.backpack)
+      ? sanitizeSlotsStrict(migState.backpack, Math.max(maxSlots, 24))
+      : sanitizeSlotsStrict(starter.backpack, maxSlots),
+    depot: Array.isArray(incomingChar.depot) ? sanitizeSlotsStrict(migState.depot, 40) : [],
+    quests: { ...starter.quests, ...(incomingChar.quests || {}) },
+    floor: normalizeFloor(incomingChar.floor),
+    appearance: sanitizeAppearance(incomingChar.appearance, voc),
+    saveSeq:
+      typeof incomingChar.saveSeq === 'number' && Number.isFinite(incomingChar.saveSeq)
+        ? Math.max(0, Math.floor(incomingChar.saveSeq))
+        : 0,
+    dailyStreak:
+      typeof incomingChar.dailyStreak === 'number' && Number.isFinite(incomingChar.dailyStreak)
+        ? Math.max(0, Math.min(10000, Math.floor(incomingChar.dailyStreak)))
+        : 0,
+    lastDailyClaimDate: sanitizeDailyClaimDate(incomingChar.lastDailyClaimDate),
+    unjustifiedKills: pruneUnjustifiedKills(incomingChar.unjustifiedKills),
+    skull:
+      incomingChar.skull === 'white' || incomingChar.skull === 'red' || incomingChar.skull === 'black'
+        ? incomingChar.skull
+        : 'none',
+    skullUntil:
+      typeof incomingChar.skullUntil === 'number' && Number.isFinite(incomingChar.skullUntil)
+        ? Math.max(0, Math.floor(incomingChar.skullUntil))
+        : 0,
+    runeMigrationVersion:
+      typeof migState.runeMigrationVersion === 'number'
+        ? migState.runeMigrationVersion
+        : CURRENT_RUNE_MIGRATION_VERSION,
+    runeCompensationNotice: sanitizeRuneCompensationNotice(migState.runeCompensationNotice),
+  };
+}
+
+async function startServer() {
+  initMonsters();
+  loadWorldStateSync();
+  loadPortalStateSync();
+
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    const cfg = getWorldConfig();
+    res.json({
+      status: 'ok',
+      worldName: cfg.worldName,
+      playersOnline: players.size,
+      activeMonsters: Array.from(monsters.values()).filter((m) => m.state !== 'dead').length,
+      worldLootBags: lootBags.size,
+      persistedSessions: savedSessions.size,
+      tradeHistoryCount: tradeHistory.length,
+      serverTime: Date.now(),
+    });
+  });
+
+  app.use(
+    '/api',
+    createPortalRouter({
+      players,
+      savedSessions,
+      monsters,
+      lootBags,
+      tradeHistory,
+      spawnDefinitions: SPAWN_DEFINITIONS,
+      sanitizeCharacterInput,
+      scheduleWorldPersist,
+      flushWorldPersist: () => flushWorldStateSync(true),
+      onKickPlayer: (charId, reason) => {
+        const live = players.get(charId);
+        if (live) {
+          sendJson(live.ws, { type: 'kicked', reason });
+          try {
+            live.ws.close();
+          } catch {
+            // ignore close error
+          }
+          players.delete(charId);
+        }
+      },
+      onGuildSynced: (charId, guildId, guildTag) => {
+        const saved = savedSessions.get(charId);
+        if (saved) {
+          saved.guildId = guildId;
+          saved.guildTag = guildTag;
+        }
+        const live = players.get(charId);
+        if (live) {
+          live.char.guildId = guildId;
+          live.char.guildTag = guildTag;
+          live.dirtySync = true;
+        }
+        scheduleWorldPersist();
+      },
+    })
+  );
+
+  // Never let /api/* fall through to SPA HTML fallback or default HTML error pages
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? ((err as { status: number }).status)
+          : 500;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Internal server error.';
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  );
+
+  const server = http.createServer(app);
+
+  if (IS_PROD) {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    // Cloud Run only exposes port 3000 over HTTPS; disable Vite HMR WebSocket (port 24678)
+    // so @vite/client never triggers "WebSocket closed without opened" in preview/dev iframes.
+    process.env.DISABLE_HMR = 'true';
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
+      appType: 'spa',
+    });
+
+    // Vite 8 still injects /@vite/client in middlewareMode even with hmr:false & ws:false,
+    // which otherwise opens a failing WebSocket to port 24678 behind Cloud Run HTTPS.
+    // Serve a clean no-WebSocket client preserving updateStyle/removeStyle/createHotContext.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url.startsWith('.') && !url.startsWith('/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.local');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay {}
+`);
+    });
+
+    app.use(vite.middlewares);
+  }
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '').split('?')[0];
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  });
+
+  wss.on('connection', (ws, req) => {
+    let playerId: string | null = null;
+    const wsCookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, any>;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'join') {
+        const incomingChar = msg.character as CharacterData | undefined;
+        const requestedId = typeof msg.playerId === 'string' && msg.playerId.length > 0 ? msg.playerId : nextId('pl');
+        const suppliedToken = typeof msg.authToken === 'string' && msg.authToken.trim() ? msg.authToken.trim() : wsCookieToken;
+        const authAccount = verifyAuthToken(suppliedToken);
+        const worldCfg = getWorldConfig();
+        if (worldCfg.maintenanceMode && authAccount?.role !== 'admin') {
+          sendJson(ws, { type: 'kicked', reason: 'Eldoria is currently in maintenance mode.' });
+          ws.close();
+          return;
+        }
+        const banCheck = isCharacterBanned(requestedId);
+        if (banCheck.banned) {
+          sendJson(ws, { type: 'kicked', reason: banCheck.reason || 'Character is suspended.' });
+          ws.close();
+          return;
+        }
+        const charMeta = getOrInitCharacterMeta(requestedId);
+        if (charMeta.accountId && (!authAccount || authAccount.id !== charMeta.accountId)) {
+          appendAuditLog(
+            'ws_auth_mismatch',
+            requestedId,
+            `Rejected WS join for account-owned character (tokenAcct=${authAccount?.id || 'none'}, ownerAcct=${charMeta.accountId})`,
+            'security'
+          );
+          sendJson(ws, {
+            type: 'kicked',
+            reason: 'Account authentication mismatch for this character. Please log in again.',
+          });
+          ws.close();
+          return;
+        }
+        const voc: VocationId =
+          incomingChar && incomingChar.vocation && VOCATIONS[incomingChar.vocation]
+            ? incomingChar.vocation
+            : 'knight';
+        const cleanJoinName =
+          String(incomingChar?.name || 'Adventurer')
+            .replace(/[^a-zA-Z0-9 _-]/g, '')
+            .trim()
+            .slice(0, 24) || 'Adventurer';
+        const starter = createStarterCharacter(requestedId, cleanJoinName, voc);
+        starter.appearance = sanitizeAppearance(incomingChar?.appearance, voc);
+
+        const allowReset = Boolean(msg.resetCharacter) && !charMeta.accountId;
+        if (msg.resetCharacter && charMeta.accountId) {
+          appendAuditLog(
+            'ws_cheat_rejected',
+            requestedId,
+            `Rejected resetCharacter attempt on account-owned character (${charMeta.accountId})`,
+            'security'
+          );
+        }
+        const existingAuth = !allowReset ? savedSessions.get(requestedId) : undefined;
+        if (incomingChar) {
+          const rawJoinFindings = inspectRawJoinCharacterPayload(incomingChar);
+          if (rawJoinFindings.length > 0) {
+            appendAuditLog(
+              'ws_join_sanitized',
+              requestedId,
+              `Sanitized forged/impossible fields in WS join payload: ${rawJoinFindings.join(' | ')}`,
+              'security'
+            );
+          }
+          if (
+            !existingAuth &&
+            ((typeof incomingChar.level === 'number' && incomingChar.level > 1) ||
+              (typeof incomingChar.xp === 'number' && incomingChar.xp > 0) ||
+              (typeof incomingChar.gold === 'number' && incomingChar.gold > 150))
+          ) {
+            appendAuditLog(
+              'ws_cheat_rejected',
+              requestedId,
+              `Rejected client-forged stats on WS join (lv=${incomingChar.level}, xp=${incomingChar.xp}, gold=${incomingChar.gold})`,
+              'security'
+            );
+          }
+        }
+        const mergedChar: CharacterData = existingAuth
+          ? cloneCharacterData(existingAuth)
+          : starter;
+        migrateLegacyEquipment(mergedChar);
+        if (existingAuth) {
+          migrateLegacyRunes(mergedChar);
+        } else {
+          mergedChar.runeMigrationVersion = CURRENT_RUNE_MIGRATION_VERSION;
+          mergedChar.runeCompensationNotice = null;
+        }
+        sanitizeCharacterOnJoin({
+          char: mergedChar,
+          playerId: requestedId,
+          onAudit: appendAuditLog,
+        });
+        if (!mergedChar.appearance) {
+          mergedChar.appearance = sanitizeAppearance(incomingChar?.appearance, mergedChar.vocation);
+        }
+
+        const portalGuild = findGuildForCharacter(requestedId);
+        if (portalGuild) {
+          mergedChar.guildId = portalGuild.guild.id;
+          mergedChar.guildTag = portalGuild.guild.tag;
+        }
+
+        if (msg.resetCharacter) {
+          savedEquipUids.delete(requestedId);
+        }
+        getOrInitEquipUids(requestedId, mergedChar);
+
+        ensureNormalizedQuests(mergedChar);
+
+        const startFloor = normalizeFloor(mergedChar.floor);
+        const rawStartX =
+          typeof mergedChar.posX === 'number' &&
+          mergedChar.posX >= WORLD_MIN_X + 2 &&
+          mergedChar.posX <= WORLD_MAX_X - 2
+            ? mergedChar.posX
+            : 3;
+        const rawStartZ =
+          typeof mergedChar.posZ === 'number' &&
+          mergedChar.posZ >= WORLD_MIN_Z + 2 &&
+          mergedChar.posZ <= WORLD_MAX_Z - 2
+            ? mergedChar.posZ
+            : 5;
+        const safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
+        mergedChar.posX = safeStart.x;
+        mergedChar.posZ = safeStart.z;
+        mergedChar.floor = startFloor;
+        mergedChar.zone = getZoneAt(safeStart.x, safeStart.z, startFloor);
+
+        // Reconnect / handoff cleanly if the same character is still in the world (active tab OR 30s disconnect linger)
+        const nowJoin = Date.now();
+        const prevConn = players.get(requestedId);
+        let sp: ServerPlayer;
+        let dailyReward: DailyLoginRewardPacket | null = null;
+        let pendingRuneNotice = null as ReturnType<typeof sanitizeRuneCompensationNotice>;
+
+        if (prevConn && !allowReset) {
+          if (prevConn.ws !== ws && prevConn.ws.readyState === WebSocket.OPEN) {
+            sendJson(prevConn.ws, {
+              type: 'kicked',
+              reason: 'Signed in from another browser tab or reconnected.',
+            });
+            try {
+              prevConn.ws.close();
+            } catch {
+              // ignore close error
+            }
+          }
+          const wasDisconnectedBody = prevConn.disconnectedUntil !== null;
+          prevConn.ws = ws;
+          prevConn.disconnectedAt = null;
+          prevConn.disconnectedUntil = null;
+          prevConn.logoutRequested = false;
+          prevConn.chaseMode = msg.chaseMode === 'stand' ? 'stand' : prevConn.chaseMode;
+          prevConn.autoTargetNext =
+            typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : prevConn.autoTargetNext;
+          refreshEffectiveSkull(prevConn, nowJoin);
+          // Only grant login protection on reconnect if NOT disconnected during active combat-lock
+          if (!wasDisconnectedBody && prevConn.combatLockUntil <= nowJoin) {
+            prevConn.respawnProtectedUntil = Math.max(
+              prevConn.respawnProtectedUntil,
+              nowJoin + PVP_CONFIG.respawnProtectionMs
+            );
+          }
+          playerId = requestedId;
+          updateCharacterLoginTimestamp(requestedId);
+          migrateLegacyEquipment(prevConn.char);
+          migrateLegacyRunes(prevConn.char);
+          sanitizeCharacterOnJoin({
+            char: prevConn.char,
+            playerId: requestedId,
+            onAudit: appendAuditLog,
+          });
+          pendingRuneNotice = sanitizeRuneCompensationNotice(prevConn.char.runeCompensationNotice);
+          prevConn.char.runeCompensationNotice = null;
+          dailyReward = applyDailyLoginReward(prevConn.char, nowJoin);
+          sp = prevConn;
+          savedSessions.set(requestedId, cloneCharacterData(sp.char));
+          flushWorldStateSync(true);
+        } else {
+          playerId = requestedId;
+          updateCharacterLoginTimestamp(requestedId);
+          pendingRuneNotice = sanitizeRuneCompensationNotice(mergedChar.runeCompensationNotice);
+          mergedChar.runeCompensationNotice = null;
+          dailyReward = applyDailyLoginReward(mergedChar, nowJoin);
+          const restoredKills = pruneUnjustifiedKills(mergedChar.unjustifiedKills, nowJoin);
+          const restoredSkullUntil =
+            typeof mergedChar.skullUntil === 'number' && mergedChar.skullUntil > nowJoin
+              ? mergedChar.skullUntil
+              : 0;
+          const restoredSkull: SkullTier =
+            restoredSkullUntil > nowJoin &&
+            (mergedChar.skull === 'white' || mergedChar.skull === 'red' || mergedChar.skull === 'black')
+              ? mergedChar.skull
+              : 'none';
+
+          sp = {
+            id: requestedId,
+            ws,
+            char: mergedChar,
+            x: mergedChar.posX,
+            z: mergedChar.posZ,
+            floor: startFloor,
+            rotY: Math.PI,
+            moving: false,
+            targetId: null,
+            targetKind: null,
+            autoAttack: false,
+            chaseMode: msg.chaseMode === 'stand' ? 'stand' : 'follow',
+            followSuspended: false,
+            autoTargetNext: typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : true,
+            attackSpeedMult: 1.0,
+            manualMovePauseUntil: 0,
+            clickPath: [],
+            stopBeforeCombat: false,
+            chasePath: [],
+            lastRepathAt: 0,
+            pvpEnabled: true,
+            skull: restoredSkull,
+            skullUntil: restoredSkullUntil,
+            unjustifiedKills: restoredKills,
+            attackedPlayers: new Map(),
+            respawnProtectedUntil: nowJoin + PVP_CONFIG.respawnProtectionMs,
+            combatLockUntil: 0,
+            lastDamageAttackerId: null,
+            lastDamageAt: 0,
+            disconnectedAt: null,
+            disconnectedUntil: null,
+            logoutRequested: false,
+            partyId: null,
+            lastAttackAt: 0,
+            spellCooldowns: {},
+            groupCooldowns: { attack: 0, healing: 0, support: 0 },
+            hasteUntil: 0,
+            manaShieldUntil: 0,
+            ironStanceUntil: 0,
+            sacredWardUntil: 0,
+            conditions: new Map(),
+            lastConditionTickAt: nowJoin,
+            lastFishAt: 0,
+            lastPotionAt: 0,
+            lastStairAt: 0,
+            lastRegenAt: nowJoin,
+            lastSoulRegenAt: nowJoin,
+            lastMoveAt: nowJoin,
+            clickMoveTimestamps: [],
+            dirtySync: false,
+          };
+          refreshEffectiveSkull(sp, nowJoin);
+          players.set(requestedId, sp);
+          savedSessions.set(requestedId, cloneCharacterData(sp.char));
+          flushWorldStateSync(true);
+        }
+
+        const frags24h = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.redSkullWindowMs).length;
+        const frags7d = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.blackSkullWindowMs).length;
+
+        sendJson(ws, {
+          type: 'init',
+          playerId: requestedId,
+          character: sp.char,
+          players: Array.from(players.values()).map(toNetworkPlayer),
+          monsters: Array.from(monsters.values()).map(toNetworkMonster),
+          lootBags: Array.from(lootBags.values()),
+          chaseMode: sp.chaseMode,
+          autoTargetNext: sp.autoTargetNext,
+          pvpEnabled: true,
+          skull: sp.skull,
+          skullUntil: sp.skullUntil,
+          pvpFrags: { last24h: frags24h, last7d: frags7d },
+          respawnProtectedUntil: sp.respawnProtectedUntil,
+          combatLockUntil: sp.combatLockUntil,
+          conditions: getActiveConditions(sp, nowJoin),
+          serverTime: nowJoin,
+          cooldowns: { spells: sp.spellCooldowns, groups: sp.groupCooldowns },
+          shipTravelFee: getWorldConfig().shipTravelFee,
+          dailyReward,
+          runeMigrationNotice: pendingRuneNotice,
+        });
+
+        if (pendingRuneNotice) {
+          sendSystemMessage(sp, formatRuneCompensationMessage(pendingRuneNotice), 'system');
+        }
+        if (dailyReward) {
+          const itemSummary = dailyReward.items.map((it) => `${it.qty}x ${it.name}`).join(', ');
+          sendSystemMessage(
+            sp,
+            `Daily Login Reward (Day ${dailyReward.streak} Streak): +${dailyReward.gold} gp${
+              itemSummary ? ` and ${itemSummary}` : ''
+            }!`,
+            'system'
+          );
+        }
+        sendSystemMessage(
+          sp,
+          `Open PvP active in Eldoria. You have ${Math.round(PVP_CONFIG.respawnProtectionMs / 1000)}s login protection unless you attack another player.`,
+          'combat'
+        );
+
+        broadcast({
+          type: 'chat',
+          message: {
+            id: nextId('msg'),
+            channel: 'system',
+            sender: 'Realm',
+            text: `${sp.char.name} (${VOCATIONS[sp.char.vocation].name} Lv.${sp.char.level}) entered Eldoria.`,
+            timestamp: nowJoin,
+          },
+        });
+        return;
+      }
+
+      if (!playerId) return;
+      const p = players.get(playerId);
+      if (!p) return;
+
+      switch (msg.type) {
+        case 'move': {
+          const tx = Number(msg.x);
+          const tz = Number(msg.z);
+          const rotY = Number(msg.rotY);
+          const isManualMoving = Boolean(msg.moving);
+          if (!Number.isFinite(tx) || !Number.isFinite(tz)) return;
+
+          // Only override server A* paths when player actively moves manually
+          if (isManualMoving) {
+            const now = Date.now();
+            if (p.clickPath.length > 0) {
+              p.clickPath = [];
+              p.stopBeforeCombat = false;
+              sendJson(p.ws, { type: 'path_preview', path: [] });
+            }
+            p.chasePath = [];
+            p.manualMovePauseUntil = now + 500; // Pause auto-attack 0.5s during manual movement
+
+            const elapsedSec = Math.min(0.35, Math.max(0.05, (now - p.lastMoveAt) / 1000));
+            p.lastMoveAt = now;
+            const hasHaste = p.hasteUntil > now || p.char.equipment.boots === 'boots_of_haste';
+            const slowCond = p.conditions.get('slow');
+            const isSlowed = Boolean(slowCond && slowCond.expiresAt > now);
+            const baseMove = hasHaste ? 10.6 : 7.8;
+            const moveSpeed = isSlowed ? baseMove * 0.7 : baseMove;
+            const dist = Math.hypot(tx - p.x, tz - p.z);
+            const maxStep = moveSpeed * elapsedSec * 1.25;
+            let candX = tx;
+            let candZ = tz;
+            if (dist > maxStep && dist > 0.0001) {
+              const ratio = maxStep / dist;
+              candX = p.x + (tx - p.x) * ratio;
+              candZ = p.z + (tz - p.z) * ratio;
+            }
+            candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, candX));
+            candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, candZ));
+
+            // Server-authoritative grid collision with smooth axis-sliding
+            if (canStepTransition(p.x, p.z, candX, candZ, p.floor)) {
+              p.x = candX;
+              p.z = candZ;
+            } else if (canStepTransition(p.x, p.z, candX, p.z, p.floor)) {
+              p.x = candX;
+            } else if (canStepTransition(p.x, p.z, p.x, candZ, p.floor)) {
+              p.z = candZ;
+            }
+            if (Number.isFinite(rotY)) p.rotY = rotY;
+            p.moving = true;
+            p.char.floor = p.floor;
+            p.char.zone = getZoneAt(p.x, p.z, p.floor);
+            p.char.posX = Number(p.x.toFixed(2));
+            p.char.posZ = Number(p.z.toFixed(2));
+            tryTriggerStairs(p, now);
+          } else if (p.clickPath.length === 0 && !(p.autoAttack && p.chaseMode === 'follow' && !p.followSuspended)) {
+            p.moving = false;
+          }
+          break;
+        }
+
+        case 'click_move': {
+          const now = Date.now();
+          const tx = Number(msg.x);
+          const tz = Number(msg.z);
+          if (!Number.isFinite(tx) || !Number.isFinite(tz)) {
+            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'invalid_coords' });
+            return;
+          }
+
+          // 1. Strict map bounds validation (reject out-of-bounds payloads instead of silently accepting)
+          if (tx < WORLD_MIN_X + 1 || tx > WORLD_MAX_X - 1 || tz < WORLD_MIN_Z + 1 || tz > WORLD_MAX_Z - 1) {
+            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'out_of_bounds' });
+            return;
+          }
+
+          // 2. Strict walkability validation on destination tile on active floor
+          if (!isWalkableWorld(tx, tz, p.floor)) {
+            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'blocked_tile' });
+            return;
+          }
+
+          // 3. Per-player sliding-window rate limit (max 2 click_move requests / 1000ms)
+          p.clickMoveTimestamps = p.clickMoveTimestamps.filter((ts) => now - ts < CLICK_MOVE_WINDOW_MS);
+          if (p.clickMoveTimestamps.length >= CLICK_MOVE_RATE_LIMIT) {
+            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'rate_limited' });
+            return;
+          }
+          p.clickMoveTimestamps.push(now);
+
+          // 4. Bounded A* search cost (MAX_CLICK_MOVE_ASTAR_NODES = 2400) & verified walkable route
+          p.chasePath = [];
+          p.followSuspended = true;
+          p.manualMovePauseUntil = now + 500;
+          const computed = findPathWorld(p.x, p.z, tx, tz, MAX_CLICK_MOVE_ASTAR_NODES, p.floor);
+          const verifiedPath = computed.filter((wp) => isWalkableWorld(wp.x, wp.z, p.floor));
+          p.clickPath = verifiedPath;
+          p.stopBeforeCombat = Boolean(msg.stopBeforeCombat);
+          p.moving = p.clickPath.length > 0;
+          sendJson(p.ws, { type: 'path_preview', path: p.clickPath });
+          break;
+        }
+
+        case 'cancel_move': {
+          p.clickPath = [];
+          p.stopBeforeCombat = false;
+          p.moving = false;
+          sendJson(p.ws, { type: 'path_preview', path: [] });
+          break;
+        }
+
+        case 'clear_target': {
+          p.targetId = null;
+          p.targetKind = null;
+          p.autoAttack = false;
+          p.chasePath = [];
+          p.followSuspended = false;
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'set_combat_options': {
+          if (msg.chaseMode === 'follow' || msg.chaseMode === 'stand') {
+            p.chaseMode = msg.chaseMode;
+            if (msg.chaseMode === 'follow') {
+              p.followSuspended = false;
+              p.clickPath = [];
+            } else {
+              p.chasePath = [];
+            }
+          }
+          if (typeof msg.autoTargetNext === 'boolean') {
+            p.autoTargetNext = msg.autoTargetNext;
+          }
+          if (typeof msg.attackSpeedMult === 'number' && Number.isFinite(msg.attackSpeedMult)) {
+            p.attackSpeedMult = Math.max(0.5, Math.min(2.0, msg.attackSpeedMult));
+          }
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'target': {
+          const tid = typeof msg.targetId === 'string' ? msg.targetId : null;
+          const kind = msg.targetKind === 'player' ? 'player' : msg.targetKind === 'monster' ? 'monster' : null;
+          const changedTarget = p.targetId !== tid;
+          p.targetId = tid;
+          p.targetKind = tid ? kind : null;
+          p.chasePath = [];
+          if (typeof msg.autoAttack === 'boolean') {
+            p.autoAttack = Boolean(tid && msg.autoAttack);
+            if (p.autoAttack) {
+              p.followSuspended = false;
+              p.clickPath = [];
+            }
+          } else if (!tid) {
+            p.autoAttack = false;
+          } else if (changedTarget) {
+            // Left-clicking another monster switches target cleanly without forcing attack unless already requested
+            p.autoAttack = false;
+          }
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'toggle_attack': {
+          if (!p.targetId) {
+            // Auto-select nearest living monster within 18m on same floor
+            let best: ServerMonster | null = null;
+            let bestD = 18;
+            for (const m of monsters.values()) {
+              if (m.state === 'dead' || m.floor !== p.floor) continue;
+              const d = Math.hypot(m.x - p.x, m.z - p.z);
+              if (d < bestD) {
+                bestD = d;
+                best = m;
+              }
+            }
+            if (best) {
+              p.targetId = best.id;
+              p.targetKind = 'monster';
+              p.autoAttack = true;
+              p.followSuspended = false;
+              p.clickPath = [];
+            } else {
+              sendSystemMessage(p, 'No monster nearby to target.', 'combat');
+            }
+          } else {
+            p.autoAttack = !p.autoAttack;
+            if (p.autoAttack) {
+              p.followSuspended = false;
+              p.clickPath = [];
+            } else {
+              p.chasePath = [];
+            }
+          }
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'use_stairs': {
+          const nowStair = Date.now();
+          const portal = findStairPortalNear(p.x, p.z, p.floor, 2.8);
+          if (!portal) {
+            sendSystemMessage(p, 'Stand beside a staircase or cave ladder to change floors.', 'system');
+            return;
+          }
+          if (nowStair - p.lastStairAt < 400) return;
+          p.lastStairAt = nowStair;
+          p.floor = portal.toFloor;
+          const landing = isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor)
+            ? { x: portal.exitX, z: portal.exitZ }
+            : { x: portal.toX, z: portal.toZ };
+          p.x = landing.x;
+          p.z = landing.z;
+          p.moving = false;
+          p.clickPath = [];
+          p.chasePath = [];
+          p.autoAttack = false;
+          p.targetId = null;
+          p.targetKind = null;
+          p.char.floor = p.floor;
+          p.char.posX = round2(p.x);
+          p.char.posZ = round2(p.z);
+          p.char.zone = getZoneAt(p.x, p.z, p.floor);
+          p.dirtySync = true;
+          sendJson(p.ws, { type: 'path_preview', path: [] });
+          sendJson(p.ws, {
+            type: 'floor_changed',
+            floor: p.floor,
+            x: p.char.posX,
+            z: p.char.posZ,
+            zone: p.char.zone,
+            label: portal.label,
+          });
+          sendSystemMessage(
+            p,
+            portal.toFloor < 0
+              ? `Descended stairs into ${portal.caveNetwork} (Floor ${portal.toFloor}).`
+              : `Ascended stairs to ${portal.label} (Surface).`,
+            'system'
+          );
+          syncSelfCharacter(p);
+          break;
+        }
+
+        case 'ship_travel': {
+          const nowShip = Date.now();
+          if (p.floor !== 0) {
+            sendSystemMessage(p, 'Return to the surface harbor before boarding a ship.', 'system');
+            return;
+          }
+          const eldoriaCap = resolveNpcById('npc-captain-eldoria');
+          const solisCap = resolveNpcById('npc-captain-solis');
+          const aetherCap = resolveNpcById('npc-captain-aetherport');
+          const nearEldoriaCap = eldoriaCap && Math.hypot(eldoriaCap.x - p.x, eldoriaCap.z - p.z) <= 7.5;
+          const nearSolisCap = solisCap && Math.hypot(solisCap.x - p.x, solisCap.z - p.z) <= 7.5;
+          const nearAetherCap = aetherCap && Math.hypot(aetherCap.x - p.x, aetherCap.z - p.z) <= 7.5;
+          if (!nearEldoriaCap && !nearSolisCap && !nearAetherCap) {
+            sendSystemMessage(
+              p,
+              'Speak with Captain Aldemar (Eldoria), Captain Mirella (Port Solis), or Admiral Vane (Aetherport) to board a galleon.',
+              'system'
+            );
+            return;
+          }
+          if (p.combatLockUntil > nowShip) {
+            const rem = Math.max(1, Math.ceil((p.combatLockUntil - nowShip) / 1000));
+            sendSystemMessage(p, `Cannot board ship while in combat! Wait ${rem}s.`, 'combat');
+            return;
+          }
+          const fee = Math.max(0, Math.round(getWorldConfig().shipTravelFee ?? 100));
+          if (p.char.gold < fee) {
+            sendSystemMessage(p, `Not enough carried gold for passage (need ${fee} gp).`, 'system');
+            return;
+          }
+          const requestedDest = typeof msg.destination === 'string' ? msg.destination : '';
+          const defaultDest = nearEldoriaCap
+            ? 'port_solis'
+            : nearSolisCap
+            ? 'eldoria_harbor'
+            : 'port_solis';
+          const resolvedDest =
+            requestedDest === 'eldoria_harbor' || requestedDest === 'port_solis' || requestedDest === 'aetherport'
+              ? requestedDest
+              : defaultDest;
+          const destAnchor =
+            resolvedDest === 'aetherport'
+              ? { x: 344, z: 1, destName: 'Aetherport Grand Harbor' }
+              : resolvedDest === 'port_solis'
+              ? { x: 147, z: 1, destName: 'Port Solis Harbor' }
+              : { x: -117, z: -41, destName: 'Eldoria West Harbor' };
+          const landing = snapToWalkable(destAnchor.x, destAnchor.z, 0);
+          p.char.gold -= fee;
+          p.floor = 0;
+          p.x = landing.x;
+          p.z = landing.z;
+          p.moving = false;
+          p.clickPath = [];
+          p.chasePath = [];
+          p.autoAttack = false;
+          p.targetId = null;
+          p.targetKind = null;
+          p.char.floor = 0;
+          p.char.posX = round2(p.x);
+          p.char.posZ = round2(p.z);
+          p.char.zone = getZoneAt(p.x, p.z, 0);
+          checkPassiveQuestSteps(p);
+          p.dirtySync = true;
+          sendJson(p.ws, { type: 'path_preview', path: [] });
+          sendJson(p.ws, {
+            type: 'ship_traveled',
+            destination: destAnchor.destName,
+            fee,
+            x: p.char.posX,
+            z: p.char.posZ,
+            floor: 0,
+            zone: p.char.zone,
+          });
+          sendJson(p.ws, {
+            type: 'floor_changed',
+            floor: 0,
+            x: p.char.posX,
+            z: p.char.posZ,
+            zone: p.char.zone,
+            label: destAnchor.destName,
+          });
+          sendSystemMessage(
+            p,
+            `Sailed across the ocean to ${destAnchor.destName}${fee > 0 ? ` (${fee} gp fare)` : ' (Free Passage)'}!`,
+            'system'
+          );
+          syncSelfCharacter(p);
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'cast_spell': {
+          if (typeof msg.spellId === 'string') {
+            executeCastSpell(p, msg.spellId);
+            if (p.dirtySync) syncSelfCharacter(p);
+          }
+          break;
+        }
+
+        case 'corpse_open': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor) {
+            sendJson(p.ws, { type: 'corpse_contents', bag: null });
+            return;
+          }
+          if (Math.hypot(bag.x - p.x, bag.z - p.z) > 6.8) {
+            sendSystemMessage(p, `Move closer to open ${bag.monsterName}'s corpse.`, 'combat');
+            return;
+          }
+          sendJson(p.ws, { type: 'corpse_contents', bag });
+          break;
+        }
+
+        case 'corpse_take_gold': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor || Math.hypot(bag.x - p.x, bag.z - p.z) > 6.8) return;
+          if (bag.gold > 0) {
+            const g = bag.gold;
+            p.char.gold += g;
+            bag.gold = 0;
+            sendSystemMessage(p, `Collected ${g} gp from ${bag.monsterName}.`, 'combat');
+            p.dirtySync = true;
+          }
+          if (bag.gold <= 0 && bag.items.length === 0) {
+            lootBags.delete(bagId);
+            broadcast({ type: 'loot_remove', bagId });
+            sendJson(p.ws, { type: 'corpse_contents', bag: null });
+          } else {
+            broadcast({ type: 'loot_update', bag });
+            sendJson(p.ws, { type: 'corpse_contents', bag });
+          }
+          scheduleWorldPersist();
+          break;
+        }
+
+        case 'corpse_take_item': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const index = Number(msg.index);
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor || Math.hypot(bag.x - p.x, bag.z - p.z) > 6.8) return;
+          if (!Number.isInteger(index) || index < 0 || index >= bag.items.length) return;
+          const it = bag.items[index];
+          if (!canCarryAdditionalWeight(p.char, it.itemId, it.qty)) {
+            sendSystemMessage(p, `Too heavy! Not enough Capacity for ${ITEMS[it.itemId]?.name || it.itemId}.`, 'combat');
+            return;
+          }
+          // Atomic remove before insert so simultaneous multi-client clicks cannot duplicate
+          bag.items.splice(index, 1);
+          if (!addItemToBackpack(p.char, it.itemId, it.qty, false, it.uid)) {
+            bag.items.splice(index, 0, it);
+            sendSystemMessage(p, 'Backpack is full!', 'combat');
+            return;
+          }
+          bag.hasRare = bag.items.some((x) => isHighRarity(ITEMS[x.itemId]?.rarity));
+          sendSystemMessage(p, `Looted ${it.qty}x ${ITEMS[it.itemId]?.name || it.itemId}.`, 'combat');
+          checkPassiveQuestSteps(p);
+          p.dirtySync = true;
+          if (bag.gold <= 0 && bag.items.length === 0) {
+            lootBags.delete(bagId);
+            broadcast({ type: 'loot_remove', bagId });
+            sendJson(p.ws, { type: 'corpse_contents', bag: null });
+          } else {
+            broadcast({ type: 'loot_update', bag });
+            sendJson(p.ws, { type: 'corpse_contents', bag });
+          }
+          scheduleWorldPersist();
+          break;
+        }
+
+        case 'corpse_take_all':
+        case 'loot_pickup': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor) return;
+          if (Math.hypot(bag.x - p.x, bag.z - p.z) > 6.8) {
+            sendSystemMessage(p, 'Move closer to pick that up.', 'combat');
+            return;
+          }
+          const originalItems = bag.items.splice(0, bag.items.length);
+          const collectedNames: string[] = [];
+          if (bag.gold > 0) {
+            p.char.gold += bag.gold;
+            collectedNames.push(`${bag.gold} gp`);
+            bag.gold = 0;
+          }
+          const remaining: WorldLootItem[] = [];
+          let capBlocked = false;
+          for (const it of originalItems) {
+            if (!canCarryAdditionalWeight(p.char, it.itemId, it.qty)) {
+              capBlocked = true;
+              remaining.push(it);
+              continue;
+            }
+            if (addItemToBackpack(p.char, it.itemId, it.qty, false, it.uid)) {
+              const label = ITEMS[it.itemId]?.name || it.itemId;
+              collectedNames.push(it.qty > 1 ? `${it.qty}x ${label}` : label);
+            } else {
+              remaining.push(it);
+            }
+          }
+          bag.items = remaining;
+          bag.hasRare = bag.items.some((x) => isHighRarity(ITEMS[x.itemId]?.rarity));
+
+          if (bag.gold <= 0 && bag.items.length === 0) {
+            lootBags.delete(bagId);
+            broadcast({ type: 'loot_remove', bagId });
+            sendJson(p.ws, { type: 'corpse_contents', bag: null });
+          } else {
+            broadcast({ type: 'loot_update', bag });
+            sendJson(p.ws, { type: 'corpse_contents', bag });
+          }
+          const verb = bag.isDroppedItem ? 'Picked up' : `Looted ${bag.monsterName}:`;
+          sendSystemMessage(
+            p,
+            `${verb} ${collectedNames.join(', ') || 'nothing'}.${capBlocked ? ' Some items left behind (Capacity limit).' : ''}`,
+            'combat'
+          );
+          checkPassiveQuestSteps(p);
+          p.dirtySync = true;
+          scheduleWorldPersist();
+          break;
+        }
+
+        case 'equip_item':
+        case 'use_item': {
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          if (isItemTradeLocked(p.id, uid)) {
+            sendSystemMessage(p, 'Cannot use or equip an item locked in an active trade.', 'system');
+            return;
+          }
+          const idx = p.char.backpack.findIndex((s) => s.uid === uid);
+          if (idx === -1) return;
+          const slot = p.char.backpack[idx];
+          const def = ITEMS[slot.itemId];
+          if (!def) return;
+
+          if (msg.type === 'use_item' && def.id === 'fishing_rod') {
+            const now = Date.now();
+            if (now - p.lastFishAt < 2200) return;
+            let nearWater = false;
+            for (let dx = -6; dx <= 6 && !nearWater; dx += 2) {
+              for (let dz = -6; dz <= 6; dz += 2) {
+                if (Math.hypot(dx, dz) <= 6.5 && getTileAtWorld(p.x + dx, p.z + dz, p.floor).kind === 'water') {
+                  nearWater = true;
+                  break;
+                }
+              }
+            }
+            if (!nearWater) {
+              sendSystemMessage(p, 'Move closer to a river, sea pier, moat, or fountain to fish.', 'system');
+              return;
+            }
+            p.lastFishAt = now;
+            advanceSkill(p, 'fishing', 1);
+            const fishLvl = p.char.skills.fishing?.level ?? 10;
+            const catchChance = Math.min(0.88, 0.42 + (fishLvl - 10) * 0.015);
+            if (Math.random() <= catchChance) {
+              const catchId = fishLvl >= 13 && Math.random() < 0.1 ? 'golden_fish' : 'fish';
+              if (addItemToBackpack(p.char, catchId, 1)) {
+                sendSystemMessage(p, `You reeled in a ${ITEMS[catchId].name}!`, 'system');
+              } else {
+                sendSystemMessage(p, `You hooked a ${ITEMS[catchId].name}, but lacked Capacity/Backpack space.`, 'system');
+              }
+            } else {
+              sendSystemMessage(p, 'You cast your line into the water... a nibble, but nothing bit.', 'system');
+            }
+            p.dirtySync = true;
+            break;
+          }
+
+          if (msg.type === 'use_item' && def.category === 'potion') {
+            const now = Date.now();
+            if (now - p.lastPotionAt < 900) {
+              return;
+            }
+            p.lastPotionAt = now;
+            if (def.healHp) {
+              p.char.hp = Math.min(p.char.maxHp, p.char.hp + def.healHp);
+              pendingEffects.push({
+                id: nextId('fx'),
+                kind: 'heal',
+                floor: p.floor,
+                fromX: p.x,
+                fromZ: p.z,
+                toX: p.x,
+                toZ: p.z,
+                element: 'heal',
+                amount: def.healHp,
+                text: `+${def.healHp} HP`,
+                targetId: p.id,
+              });
+            }
+            if (def.healMp) {
+              p.char.mp = Math.min(p.char.maxMp, p.char.mp + def.healMp);
+              pendingEffects.push({
+                id: nextId('fx'),
+                kind: 'heal',
+                floor: p.floor,
+                fromX: p.x,
+                fromZ: p.z,
+                toX: p.x,
+                toZ: p.z,
+                element: 'energy',
+                amount: def.healMp,
+                text: `+${def.healMp} MP`,
+                targetId: p.id,
+              });
+            }
+            slot.qty -= 1;
+            if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+            for (const qDef of QUESTS) {
+              const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+              p.char.quests[qDef.id] = prog;
+              if (prog.status !== 'in_progress' || prog.claimed) continue;
+              const step = qDef.steps[prog.stepIndex];
+              if (step && step.type === 'use_item' && step.targetItemId === def.id) {
+                advanceActiveQuestStep(p, qDef, 1);
+              }
+            }
+            p.dirtySync = true;
+          } else if (def.slot) {
+            const check = canEquipItem(p.char, def);
+            if (!check.ok) {
+              sendSystemMessage(p, check.reason || `Cannot equip ${def.name}.`, 'system');
+              return;
+            }
+            const targetSlot = def.slot;
+            const equipUids = getOrInitEquipUids(p.id, p.char);
+            const prevItemId = p.char.equipment[targetSlot];
+            const prevItemUid = equipUids[targetSlot];
+            const prevAmmoCount = Math.max(1, p.char.ammoCount || 1);
+
+            if (targetSlot === 'ammo' && def.stackable) {
+              const maxStack = getItemMaxStack(def);
+              if (prevItemId === def.id) {
+                const room = maxStack - prevAmmoCount;
+                if (room <= 0) {
+                  sendSystemMessage(p, `${def.name} stack in Ammunition slot is already full (${maxStack}).`, 'system');
+                  return;
+                }
+                const moved = Math.min(room, slot.qty);
+                p.char.ammoCount = prevAmmoCount + moved;
+                slot.qty -= moved;
+                if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+                sendSystemMessage(p, `Loaded +${moved} ${def.name} (${p.char.ammoCount} equipped).`, 'system');
+                p.dirtySync = true;
+                return;
+              }
+
+              const moveQty = Math.min(maxStack, slot.qty);
+              const freeingSlot = slot.qty <= moveQty ? 1 : 0;
+              const projectedAfter = p.char.backpack.length - freeingSlot;
+              if (
+                prevItemId &&
+                !canFitItemsInList(
+                  p.char.backpack.filter((_, bIdx) => !(freeingSlot === 1 && bIdx === idx)),
+                  getMaxBackpackSlots(p.char),
+                  prevItemId,
+                  prevAmmoCount
+                )
+              ) {
+                sendSystemMessage(p, 'Not enough Backpack space to swap ammunition.', 'system');
+                return;
+              }
+              if (projectedAfter < 0) return;
+
+              const equippedInstanceUid = slot.qty === moveQty ? slot.uid : nextId('inst');
+              p.char.equipment.ammo = def.id;
+              p.char.ammoCount = moveQty;
+              equipUids.ammo = equippedInstanceUid;
+              slot.qty -= moveQty;
+              if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+
+              if (prevItemId) {
+                addItemToBackpack(p.char, prevItemId, prevAmmoCount, true, prevItemUid);
+              }
+              sendSystemMessage(p, `Equipped ${moveQty}x ${def.name} in Ammunition slot.`, 'system');
+              p.dirtySync = true;
+              return;
+            }
+
+            const currentWeaponId = p.char.equipment.weapon;
+            const currentWeapon = currentWeaponId ? ITEMS[currentWeaponId] : undefined;
+            const currentShieldId = p.char.equipment.shield;
+            const currentShield = currentShieldId ? ITEMS[currentShieldId] : undefined;
+            const currentShieldUid = equipUids.shield;
+            const currentWeaponUid = equipUids.weapon;
+
+            // Enforce Two-Handed Weapon <-> Physical Shield mutual exclusion
+            const shouldUnequipShield =
+              targetSlot === 'weapon' &&
+              Boolean(def.twoHanded) &&
+              Boolean(currentShieldId);
+            const shouldUnequipTwoHanded =
+              targetSlot === 'shield' &&
+              Boolean(currentWeapon?.twoHanded);
+
+            const freeingSlot = slot.qty === 1 ? 1 : 0;
+            let extraBackpackEntries = 0;
+            if (prevItemId && !(ITEMS[prevItemId]?.stackable && p.char.backpack.some((b) => b.itemId === prevItemId))) {
+              extraBackpackEntries += 1;
+            }
+            if (shouldUnequipShield && currentShieldId && !(ITEMS[currentShieldId]?.stackable && p.char.backpack.some((b) => b.itemId === currentShieldId))) {
+              extraBackpackEntries += 1;
+            }
+            if (shouldUnequipTwoHanded && currentWeaponId) {
+              extraBackpackEntries += 1;
+            }
+            const nextMaxSlots =
+              targetSlot === 'backpack'
+                ? Math.max(12, Math.min(24, def.bagSlots ?? 12))
+                : getMaxBackpackSlots(p.char);
+            const projectedCount = p.char.backpack.length - freeingSlot + extraBackpackEntries;
+            if (projectedCount > nextMaxSlots) {
+              sendSystemMessage(
+                p,
+                targetSlot === 'backpack'
+                  ? `Free ${projectedCount - nextMaxSlots} backpack slot(s) before switching to ${def.name}.`
+                  : 'Not enough Backpack space to swap equipment.',
+                'system'
+              );
+              return;
+            }
+
+            const equippedInstanceUid = slot.qty === 1 ? slot.uid : nextId('inst');
+            p.char.equipment[targetSlot] = def.id;
+            equipUids[targetSlot] = equippedInstanceUid;
+            slot.qty -= 1;
+            if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+
+            if (prevItemId) {
+              addItemToBackpack(p.char, prevItemId, 1, true, prevItemUid);
+            }
+            if (shouldUnequipShield && currentShieldId) {
+              delete p.char.equipment.shield;
+              delete equipUids.shield;
+              addItemToBackpack(p.char, currentShieldId, 1, true, currentShieldUid);
+              sendSystemMessage(p, `Unequipped ${currentShield?.name || currentShieldId} to wield ${def.name}.`, 'system');
+            }
+            if (shouldUnequipTwoHanded && currentWeaponId) {
+              delete p.char.equipment.weapon;
+              delete equipUids.weapon;
+              addItemToBackpack(p.char, currentWeaponId, 1, true, currentWeaponUid);
+              sendSystemMessage(p, `Unequipped two-handed ${currentWeapon?.name || currentWeaponId} to equip ${def.name}.`, 'system');
+            }
+
+            sendSystemMessage(p, `Equipped ${def.name}.`, 'system');
+            p.dirtySync = true;
+          }
+          break;
+        }
+
+        case 'unequip_slot': {
+          const slotName = msg.slot as EquipSlot;
+          if (!VALID_EQUIP_SLOTS.includes(slotName)) return;
+          const itemId = p.char.equipment[slotName];
+          if (!itemId) return;
+          const equipUids = getOrInitEquipUids(p.id, p.char);
+          const itemUid = equipUids[slotName];
+          const qtyToReturn = slotName === 'ammo' ? Math.max(1, p.char.ammoCount || 1) : 1;
+          const nextMaxSlots = slotName === 'backpack' ? 12 : getMaxBackpackSlots(p.char);
+          if (!canFitItemsInList(p.char.backpack, nextMaxSlots, itemId, qtyToReturn)) {
+            sendSystemMessage(
+              p,
+              slotName === 'backpack'
+                ? `Store or drop items so at most 12 slots are used before removing your Backpack.`
+                : 'Backpack is full!',
+              'system'
+            );
+            return;
+          }
+          delete p.char.equipment[slotName];
+          delete equipUids[slotName];
+          if (slotName === 'ammo') p.char.ammoCount = 0;
+          addItemToBackpack(p.char, itemId, qtyToReturn, true, itemUid);
+          sendSystemMessage(
+            p,
+            qtyToReturn > 1
+              ? `Unequipped ${qtyToReturn}x ${ITEMS[itemId]?.name || itemId}.`
+              : `Unequipped ${ITEMS[itemId]?.name || itemId}.`,
+            'system'
+          );
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'split_stack': {
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          if (isItemTradeLocked(p.id, uid)) {
+            sendSystemMessage(p, 'Cannot split an item locked in an active trade.', 'system');
+            return;
+          }
+          const idx = p.char.backpack.findIndex((s) => s.uid === uid);
+          if (idx === -1) return;
+          const slot = p.char.backpack[idx];
+          const def = ITEMS[slot.itemId];
+          if (!def || !def.stackable || slot.qty < 2) {
+            sendSystemMessage(p, 'Need at least 2 stacked items to split.', 'system');
+            return;
+          }
+          const maxSlots = getMaxBackpackSlots(p.char);
+          if (p.char.backpack.length >= maxSlots) {
+            sendSystemMessage(p, `Backpack is full (${maxSlots} slots).`, 'system');
+            return;
+          }
+          const reqQty = Math.floor(Number(msg.qty));
+          const splitQty =
+            Number.isFinite(reqQty) && reqQty >= 1 && reqQty < slot.qty
+              ? reqQty
+              : Math.floor(slot.qty / 2);
+          if (splitQty < 1 || splitQty >= slot.qty) return;
+          slot.qty -= splitQty;
+          p.char.backpack.splice(idx + 1, 0, {
+            uid: nextId('inst'),
+            itemId: slot.itemId,
+            qty: splitQty,
+          });
+          sendSystemMessage(p, `Split ${splitQty}x ${def.name} into a separate stack.`, 'system');
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'move_backpack_slot': {
+          const fromUid = typeof msg.fromUid === 'string' ? msg.fromUid : '';
+          const toUid = typeof msg.toUid === 'string' ? msg.toUid : '';
+          const toIndexRaw = msg.toIndex !== undefined ? Math.floor(Number(msg.toIndex)) : -1;
+          if (!fromUid) return;
+          if (isItemTradeLocked(p.id, fromUid) || (toUid && isItemTradeLocked(p.id, toUid))) {
+            sendSystemMessage(p, 'Cannot move items locked in an active trade.', 'system');
+            return;
+          }
+          const fromIdx = p.char.backpack.findIndex((s) => s.uid === fromUid);
+          if (fromIdx === -1) return;
+          const toIdx = toUid
+            ? p.char.backpack.findIndex((s) => s.uid === toUid)
+            : toIndexRaw >= 0 && toIndexRaw < p.char.backpack.length
+            ? toIndexRaw
+            : -1;
+          if (toIdx === -1 || toIdx === fromIdx) return;
+
+          const fromSlot = p.char.backpack[fromIdx];
+          const toSlot = p.char.backpack[toIdx];
+          const def = ITEMS[fromSlot.itemId];
+          // Merge stackables when dragging onto same itemId
+          if (def?.stackable && fromSlot.itemId === toSlot.itemId) {
+            const maxStack = getItemMaxStack(def);
+            const room = maxStack - toSlot.qty;
+            if (room > 0) {
+              const moved = Math.min(room, fromSlot.qty);
+              toSlot.qty += moved;
+              fromSlot.qty -= moved;
+              if (fromSlot.qty <= 0) {
+                p.char.backpack.splice(fromIdx, 1);
+              }
+              p.dirtySync = true;
+              break;
+            }
+          }
+          // Swap slots cleanly
+          p.char.backpack[fromIdx] = toSlot;
+          p.char.backpack[toIdx] = fromSlot;
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'drop_item': {
+          const source = msg.source === 'equip' ? 'equip' : 'backpack';
+          let dropItemId = '';
+          let dropQty = 1;
+          let instanceUid = '';
+
+          if (source === 'equip') {
+            const slotName = msg.slot as EquipSlot;
+            if (!VALID_EQUIP_SLOTS.includes(slotName)) return;
+            const eqId = p.char.equipment[slotName];
+            if (!eqId) return;
+            const def = ITEMS[eqId];
+            if (!def) return;
+            if (def.droppable === false) {
+              sendSystemMessage(p, `${def.name} cannot be dropped.`, 'system');
+              return;
+            }
+            if (slotName === 'backpack' && p.char.backpack.length > 12) {
+              sendSystemMessage(p, 'Store or drop items so 12 or fewer slots are used before dropping your Backpack.', 'system');
+              return;
+            }
+            const equipUids = getOrInitEquipUids(p.id, p.char);
+            instanceUid = equipUids[slotName] || nextId('inst');
+            dropItemId = def.id;
+            dropQty = slotName === 'ammo' ? Math.max(1, p.char.ammoCount || 1) : 1;
+            delete p.char.equipment[slotName];
+            delete equipUids[slotName];
+            if (slotName === 'ammo') p.char.ammoCount = 0;
+          } else {
+            const uid = typeof msg.uid === 'string' ? msg.uid : '';
+            if (isItemTradeLocked(p.id, uid)) {
+              sendSystemMessage(p, 'Cannot drop an item locked in an active trade.', 'system');
+              return;
+            }
+            const idx = p.char.backpack.findIndex((s) => s.uid === uid);
+            if (idx === -1) return;
+            const slot = p.char.backpack[idx];
+            const def = ITEMS[slot.itemId];
+            if (!def) return;
+            if (def.droppable === false) {
+              sendSystemMessage(p, `${def.name} cannot be dropped.`, 'system');
+              return;
+            }
+            const reqQty = msg.qty !== undefined ? Math.floor(Number(msg.qty)) : 1;
+            dropQty = Math.max(1, Math.min(slot.qty, Number.isFinite(reqQty) ? reqQty : 1));
+            instanceUid = dropQty === slot.qty ? slot.uid : nextId('inst');
+            slot.qty -= dropQty;
+            if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+            dropItemId = def.id;
+          }
+
+          const def = ITEMS[dropItemId];
+          if (!def) return;
+          const dropPos = snapToWalkable(
+            p.x + (Math.random() - 0.5) * 0.9,
+            p.z + (Math.random() - 0.5) * 0.9,
+            p.floor
+          );
+          const now = Date.now();
+          const highRarity = isHighRarity(def.rarity);
+          const ttlMs =
+            def.rarity === 'legendary' || def.rarity === 'epic'
+              ? 1_800_000
+              : def.rarity === 'rare'
+              ? 900_000
+              : 300_000;
+          const dropBag: WorldLootBag = {
+            id: nextId('drop'),
+            x: Number(dropPos.x.toFixed(2)),
+            z: Number(dropPos.z.toFixed(2)),
+            floor: p.floor,
+            gold: 0,
+            items: [{ uid: instanceUid, itemId: def.id, qty: dropQty }],
+            monsterName: def.name,
+            ownerId: null,
+            createdAt: now,
+            expiresAt: now + ttlMs,
+            hasRare: highRarity,
+            isDroppedItem: true,
+            droppedItemId: def.id,
+            droppedByName: p.char.name,
+            persistenceState: highRarity ? 'persistent' : 'ephemeral',
+          };
+          lootBags.set(dropBag.id, dropBag);
+          scheduleWorldPersist();
+          broadcast({ type: 'loot_spawn', bag: dropBag });
+          sendSystemMessage(p, `Dropped ${dropQty}x ${def.name} onto the ground.`, 'system');
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'shop_buy': {
+          const itemId = typeof msg.itemId === 'string' ? msg.itemId : '';
+          const def = ITEMS[itemId];
+          if (!def) return;
+          const maxBatch = def.stackable ? 100 : 10;
+          const qty = Math.max(1, Math.min(maxBatch, Math.floor(Number(msg.qty) || 1)));
+          const cost = def.price * qty;
+          if (p.char.gold < cost) {
+            sendSystemMessage(p, `Not enough gold (need ${cost} gp).`, 'system');
+            return;
+          }
+          if (!canCarryAdditionalWeight(p.char, itemId, qty)) {
+            sendSystemMessage(p, `Too heavy! ${def.name} exceeds your Capacity (${getMaxCapacity(p.char.vocation, p.char.level)} oz).`, 'system');
+            return;
+          }
+          if (!addItemToBackpack(p.char, itemId, qty)) {
+            sendSystemMessage(p, `Backpack is full (${getMaxBackpackSlots(p.char)} slots)!`, 'system');
+            return;
+          }
+          p.char.gold -= cost;
+          sendSystemMessage(p, `Purchased ${qty}x ${def.name} for ${cost} gp.`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'shop_sell': {
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          if (isItemTradeLocked(p.id, uid)) {
+            sendSystemMessage(p, 'Cannot sell an item locked in an active trade.', 'system');
+            return;
+          }
+          const idx = p.char.backpack.findIndex((s) => s.uid === uid);
+          if (idx === -1) return;
+          const slot = p.char.backpack[idx];
+          const def = ITEMS[slot.itemId];
+          if (!def) return;
+          const sellPrice = getItemSellValue(def);
+          p.char.gold += sellPrice;
+          slot.qty -= 1;
+          if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+          sendSystemMessage(p, `Sold ${def.name} for ${sellPrice} gp.`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'accept_quest': {
+          const qid = typeof msg.questId === 'string' ? msg.questId : '';
+          const qDef = QUESTS.find((q) => q.id === qid);
+          if (!qDef) {
+            sendJson(p.ws, { type: 'quest_error', reason: 'unknown_quest', questId: qid });
+            return;
+          }
+          const prog = normalizeQuestProgress(qDef, p.char.quests[qid]);
+          p.char.quests[qid] = prog;
+          if (prog.status !== 'available' || prog.claimed) {
+            sendJson(p.ws, { type: 'quest_error', reason: 'already_started_or_completed', questId: qid });
+            return;
+          }
+          if (p.char.level < qDef.minLevel) {
+            sendJson(p.ws, { type: 'quest_error', reason: 'level_too_low', questId: qid, minLevel: qDef.minLevel });
+            sendSystemMessage(p, `Requires Level ${qDef.minLevel} to start ${qDef.title}.`, 'system');
+            return;
+          }
+          prog.status = 'in_progress';
+          prog.stepIndex = 0;
+          prog.stepProgress = 0;
+          const firstStep = qDef.steps[0];
+          sendSystemMessage(p, `Quest started: ${qDef.title} — ${firstStep.instruction}`, 'system');
+          // If player is already standing right beside the giver NPC, auto-complete opening talk step
+          if (firstStep && firstStep.type === 'talk_to_npc' && firstStep.targetNpcId) {
+            const npc = resolveNpcById(firstStep.targetNpcId);
+            if (npc && npc.floor === p.floor && Math.hypot(npc.x - p.x, npc.z - p.z) <= 6.8) {
+              advanceActiveQuestStep(p, qDef, 1);
+            }
+          }
+          checkPassiveQuestSteps(p);
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'npc_interact': {
+          const rawNpcId = typeof msg.npcId === 'string' ? msg.npcId : '';
+          handleNpcInteract(p, rawNpcId);
+          break;
+        }
+
+        case 'npc_dialogue': {
+          const rawNpcId = typeof msg.npcId === 'string' ? msg.npcId : '';
+          const kw = String(msg.keyword || 'hi').trim().toLowerCase();
+          const npc = resolveNpcById(rawNpcId);
+          if (!npc) return;
+          if (npc.floor !== p.floor) {
+            sendSystemMessage(p, `${npc.name} is on another floor.`, 'system');
+            return;
+          }
+          const dist = Math.hypot(npc.x - p.x, npc.z - p.z);
+          if (dist > 7.2) {
+            sendSystemMessage(p, `Walk closer to ${npc.name} (${Math.round(dist)}m away).`, 'system');
+            return;
+          }
+
+          if (
+            kw === 'hi' ||
+            kw === 'hello' ||
+            kw === 'quests' ||
+            kw === 'quest' ||
+            kw === 'mission' ||
+            kw === 'sail' ||
+            kw === 'ship'
+          ) {
+            handleNpcInteract(p, npc.id);
+          }
+
+          const blessingCost = 150 + (p.char.blessings || 0) * 150;
+          const shipFee = Math.max(0, Math.round(getWorldConfig().shipTravelFee ?? 100));
+          let reply = '';
+          let keywords: string[] = [];
+          let actionHint: NpcDialoguePacket['actionHint'];
+          let isShipCaptain = false;
+          let shipDestination: string | undefined;
+          let shipDestinationName: string | undefined;
+          let shipDestinations: NpcDialoguePacket['shipDestinations'];
+
+          if (npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest') {
+            keywords = ['hi', 'quests', 'heal', 'blessings', 'bye'];
+            if (kw.includes('heal') || kw.includes('cure')) {
+              p.char.hp = p.char.maxHp;
+              p.char.mp = p.char.maxMp;
+              clearHarmfulConditions(p);
+              p.dirtySync = true;
+              reply =
+                npc.id === 'npc-aether-quest'
+                  ? `Radiant Aether restores your spirit, ${p.char.name}. Your wounds are mended and curses lifted.`
+                  : npc.id === 'npc-solis-quest'
+                  ? `Tides of Solis restore your vigor, ${p.char.name}. Your wounds are mended and ailments washed clean.`
+                  : `Light of Eldoria mend you, ${p.char.name}. Your wounds are healed and ailments cleansed.`;
+            } else if (kw.includes('bless')) {
+              if ((p.char.blessings || 0) >= 5) {
+                reply = 'You already bear all 5 Sacred Blessings (0% item drop on death).';
+              } else {
+                reply = `You currently hold ${p.char.blessings || 0}/5 Sacred Blessings. Each blessing lowers XP, skill, and item loss upon death. Acquire the next blessing for ${blessingCost} gp?`;
+              }
+            } else if (kw === 'bye') {
+              reply =
+                npc.id === 'npc-aether-quest'
+                  ? 'May the Aether Beacon light your road beyond Darkwood.'
+                  : npc.id === 'npc-solis-quest'
+                  ? 'Fair winds and calm seas guide your blades, traveler.'
+                  : 'May steel and light keep watch over your travels, adventurer.';
+            } else if (kw.includes('quest') || kw.includes('mission')) {
+              reply =
+                npc.id === 'npc-aether-quest'
+                  ? 'Beyond Aetherport\'s eastern gate lies Darkwood Forest, Stalker Shadow Wolves, Undead Knights at Oathbreaker Bastion, and the Ironcrown Warlord!'
+                  : npc.id === 'npc-solis-quest'
+                  ? 'Port Solis needs brave hunters against the Sand Crabs, Corsairs, and the Kraken of Solis Abyss. Check your Quest Log!'
+                  : 'Check your Quest Log for active Eldoria assignments. Speak with me whenever a step directs you to Eldoria Temple.';
+            } else {
+              reply =
+                npc.id === 'npc-aether-quest'
+                  ? `Welcome to Aetherport Grand Cathedral, ${p.char.name}. I am Archon Lyraen. Ask about Darkwood, healing, or sacred blessings.`
+                  : npc.id === 'npc-solis-quest'
+                  ? `Welcome to Port Solis Sanctuary, ${p.char.name}! I am Harbormaster Cassian. Ask about quests, healing, or sacred blessings.`
+                  : `Greetings, ${p.char.name}! I tend Eldoria Temple. Ask me about quests, healing, or blessings to shield your soul from death.`;
+            }
+          } else if (npc.id === 'npc-merchant' || npc.id === 'npc-solis-merchant' || npc.id === 'npc-aether-merchant') {
+            keywords = ['hi', 'trade', 'fishing', 'quests', 'bye'];
+            if (kw.includes('trade') || kw.includes('buy') || kw.includes('sell') || kw.includes('shop')) {
+              actionHint = 'open_shop';
+              reply =
+                npc.id === 'npc-aether-merchant'
+                  ? 'Finest Aetherport armaments, supplies, and rare Darkwood wares! Opening the Grand Market stall.'
+                  : npc.id === 'npc-solis-merchant'
+                  ? 'Fine coastal staves, hunter bows, potions, and sea supplies! Opening Solis Bazaar wares for you.'
+                  : 'Finest blades, potions, and fishing rods in Eldoria! Opening Armory wares for you.';
+            } else if (kw.includes('fish')) {
+              reply =
+                npc.id === 'npc-aether-merchant'
+                  ? 'Aetherport\'s grand harbor piers and Grand Canal bridge teem with coastal catch — bring your Willow Fishing Rod!'
+                  : npc.id === 'npc-solis-merchant'
+                  ? 'Cast a Willow Fishing Rod off Port Solis Pier into the Azure Sea for Golden Fish and fresh trout!'
+                  : 'Take a Willow Fishing Rod to the Central Fountain, Bastion Moat, or Ember River! Fresh trout restore HP and Mana.';
+            } else if (kw === 'bye') {
+              reply = 'Coin well spent saves lives on the hunt!';
+            } else {
+              reply =
+                npc.id === 'npc-aether-merchant'
+                  ? `Welcome to Aetherport Grand Market, ${p.char.name}! Say trade to browse gear and potions before venturing into Darkwood.`
+                  : npc.id === 'npc-solis-merchant'
+                  ? `Welcome to Port Solis Bazaar, ${p.char.name}! Want to trade gear, ask about fishing, or check port supplies?`
+                  : `Welcome to Eldoria Armory, ${p.char.name}. Want to trade gear, ask about fishing, or turn in a delivery?`;
+            }
+          } else if (npc.id === 'npc-banker' || npc.id === 'npc-solis-banker' || npc.id === 'npc-aether-banker') {
+            keywords = ['hi', 'bank', 'balance', 'deposit', 'withdraw', 'bye'];
+            if (kw.includes('bank') || kw.includes('deposit') || kw.includes('withdraw')) {
+              actionHint = 'open_bank';
+              reply = `Your Royal Treasury ledger holds ${(p.char.bankGold || 0).toLocaleString()} gp safely off your person. Carried coin: ${p.char.gold.toLocaleString()} gp.`;
+            } else if (kw.includes('balance')) {
+              reply = `Royal Treasury Balance: ${(p.char.bankGold || 0).toLocaleString()} gp.`;
+            } else if (kw === 'bye') {
+              reply = 'Your coin stays sealed under royal ledger protection.';
+            } else {
+              reply = `Good day, ${p.char.name}. I am ${npc.name}. Ask about your bank balance, deposit, or withdraw.`;
+            }
+          } else if (npc.id === 'npc-depot' || npc.id === 'npc-solis-depot' || npc.id === 'npc-aether-depot') {
+            keywords = ['hi', 'depot', 'vault', 'capacity', 'bye'];
+            if (kw.includes('depot') || kw.includes('vault')) {
+              actionHint = 'open_depot';
+              reply = `Your personal Vault Locker currently stores ${p.char.depot?.length || 0}/40 stacks (linked across Eldoria, Port Solis & Aetherport).`;
+            } else if (kw.includes('cap')) {
+              const used = computeCarriedWeight(p.char);
+              const maxCap = getMaxCapacity(p.char.vocation, p.char.level);
+              reply = `You are carrying ${used.toFixed(1)} / ${maxCap} oz. Store heavy armor or loot inside your Vault!`;
+            } else if (kw === 'bye') {
+              reply = 'Your lockbox seals tight until your return.';
+            } else {
+              reply = `Hail, ${p.char.name}. ${npc.name} at your service — say depot to open your cross-continental Vault Locker.`;
+            }
+          } else if (
+            npc.id === 'npc-captain-eldoria' ||
+            npc.id === 'npc-captain-solis' ||
+            npc.id === 'npc-captain-aetherport'
+          ) {
+            isShipCaptain = true;
+            const allPorts: {
+              id: 'eldoria_harbor' | 'port_solis' | 'aetherport';
+              name: string;
+              subtitle: string;
+              fee: number;
+            }[] = [
+              { id: 'eldoria_harbor', name: 'Eldoria West Harbor', subtitle: 'Citadel Capital · Lv 1+', fee: shipFee },
+              { id: 'port_solis', name: 'Port Solis Harbor', subtitle: 'Coral Shores & Kraken · Lv 18+', fee: shipFee },
+              { id: 'aetherport', name: 'Aetherport Grand Harbor', subtitle: 'Darkwood Forest · Lv 50+', fee: shipFee },
+            ];
+            const currentPort =
+              npc.id === 'npc-captain-eldoria'
+                ? 'eldoria_harbor'
+                : npc.id === 'npc-captain-solis'
+                ? 'port_solis'
+                : 'aetherport';
+            const filteredPorts = allPorts.filter((pt) => pt.id !== currentPort);
+            shipDestinations = filteredPorts;
+            shipDestination = filteredPorts[0].id;
+            shipDestinationName = filteredPorts[0].name;
+            actionHint = 'ship_travel';
+            keywords = ['hi', 'sail', 'passage', 'fee', 'bye'];
+            if (kw.includes('fee') || kw.includes('cost') || kw.includes('price')) {
+              reply =
+                shipFee > 0
+                  ? `Crossing the sea costs ${shipFee} gp per voyage. Choose your harbor below and our royal flagship sets sail immediately!`
+                  : `Royal decree has waived harbor tolls — passage to any harbor is currently FREE!`;
+            } else if (kw === 'bye') {
+              reply = 'Step onto the gangplank whenever you are ready to set sail!';
+            } else {
+              reply = `Ahoy, ${p.char.name}! Our flagship is rigged for ${filteredPorts
+                .map((d) => d.name)
+                .join(' or ')}. Passage is ${shipFee > 0 ? `${shipFee} gp` : 'Free'}. Pick a destination to embark!`;
+            }
+          } else if (npc.id === 'npc-solis-trainer' || npc.id === 'npc-aether-trainer') {
+            keywords = ['hi', 'training', 'vocations', npc.id === 'npc-aether-trainer' ? 'warlord' : 'kraken', 'bye'];
+            if (npc.id === 'npc-aether-trainer' && (kw.includes('warlord') || kw.includes('darkwood'))) {
+              reply =
+                'Ironcrown Warlord commands his bastion in southeastern Darkwood Forest (Lv 50+). Watch for Shadow Wolves in the northern glade and Undead Knights inside Oathbreaker Bastion!';
+            } else if (kw.includes('kraken') || kw.includes('abyss')) {
+              reply =
+                'Charybdis Kraken lurks at the bottom of Solis Abyss to the east. Bring heavy potions, stay out of its frost surges, and strike from max range!';
+            } else if (kw.includes('voc')) {
+              reply =
+                'Knights command the vanguard with steel; Mages and Druids weave elemental waves at 6.5–7m; Paladins strike farthest with bows, crossbows, and spears up to 8.4m!';
+            } else if (kw === 'bye') {
+              reply = 'Keep your stance sharp and your backpack stocked!';
+            } else {
+              reply =
+                npc.id === 'npc-aether-trainer'
+                  ? `Hail, ${p.char.name}! I am Marshal Vaelen of the Aetherport Vanguard. Ask about training, vocations, or the Darkwood warlord.`
+                  : `Hail, ${p.char.name}! I am Drillmaster Korr of Port Solis Training Yard. Ask about training, vocations, or the Kraken.`;
+            }
+          }
+
+          sendJson(p.ws, {
+            type: 'npc_dialogue',
+            dialogue: {
+              npcId: npc.id,
+              npcName: npc.name,
+              npcRole: npc.role,
+              npcZone: getZoneAt(npc.x, npc.z, npc.floor),
+              reply,
+              keywords,
+              actionHint,
+              isShipCaptain,
+              shipDestination,
+              shipDestinationName,
+              shipDestinations,
+              shipTravelFee: isShipCaptain ? shipFee : undefined,
+              blessingCost:
+                npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest'
+                  ? blessingCost
+                  : undefined,
+              currentBlessings:
+                npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest'
+                  ? p.char.blessings || 0
+                  : undefined,
+            } satisfies NpcDialoguePacket,
+          });
+          break;
+        }
+
+        case 'buy_blessing': {
+          const eldTemple = resolveNpcById('npc-quest');
+          const solisSanctuary = resolveNpcById('npc-solis-quest');
+          const aetherCathedral = resolveNpcById('npc-aether-quest');
+          const nearTemple =
+            (eldTemple && eldTemple.floor === p.floor && Math.hypot(eldTemple.x - p.x, eldTemple.z - p.z) <= 7.2) ||
+            (solisSanctuary && solisSanctuary.floor === p.floor && Math.hypot(solisSanctuary.x - p.x, solisSanctuary.z - p.z) <= 7.2) ||
+            (aetherCathedral && aetherCathedral.floor === p.floor && Math.hypot(aetherCathedral.x - p.x, aetherCathedral.z - p.z) <= 7.2);
+          if (!nearTemple) {
+            sendSystemMessage(
+              p,
+              'Speak with Master Aldric (Eldoria), Harbormaster Cassian (Port Solis), or Archon Lyraen (Aetherport) to acquire a Blessing.',
+              'system'
+            );
+            return;
+          }
+          const cur = Math.max(0, Math.min(5, p.char.blessings || 0));
+          if (cur >= 5) {
+            sendSystemMessage(p, 'You already possess all 5 Sacred Blessings.', 'system');
+            return;
+          }
+          const cost = 150 + cur * 150;
+          if (p.char.gold < cost) {
+            sendSystemMessage(p, `Need ${cost} gp to receive Blessing ${cur + 1}/5.`, 'system');
+            return;
+          }
+          p.char.gold -= cost;
+          p.char.blessings = cur + 1;
+          pendingEffects.push({
+            id: nextId('fx'),
+            kind: 'heal',
+            floor: p.floor,
+            fromX: p.x,
+            fromZ: p.z,
+            toX: p.x,
+            toZ: p.z,
+            element: 'holy',
+            text: `BLESSED (${p.char.blessings}/5)`,
+            targetId: p.id,
+          });
+          sendSystemMessage(
+            p,
+            `Received Sacred Blessing ${p.char.blessings}/5 for ${cost} gp! Death penalties further reduced.`,
+            'system'
+          );
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'bank_deposit': {
+          const banker = resolveNpcById('npc-banker');
+          const solisBanker = resolveNpcById('npc-solis-banker');
+          const aetherBanker = resolveNpcById('npc-aether-banker');
+          const nearBanker =
+            (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
+            (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
+            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5);
+          if (!nearBanker) {
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, or Aetherport) to deposit gold.', 'system');
+            return;
+          }
+          const amt = Math.floor(Number(msg.amount) || 0);
+          if (amt <= 0 || amt > p.char.gold) {
+            sendSystemMessage(p, 'Invalid deposit amount.', 'system');
+            return;
+          }
+          p.char.gold -= amt;
+          p.char.bankGold = (p.char.bankGold || 0) + amt;
+          sendSystemMessage(p, `Deposited ${amt} gp into Royal Bank (Balance: ${p.char.bankGold} gp).`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'bank_withdraw': {
+          const banker = resolveNpcById('npc-banker');
+          const solisBanker = resolveNpcById('npc-solis-banker');
+          const aetherBanker = resolveNpcById('npc-aether-banker');
+          const nearBanker =
+            (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
+            (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
+            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5);
+          if (!nearBanker) {
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, or Aetherport) to withdraw gold.', 'system');
+            return;
+          }
+          const amt = Math.floor(Number(msg.amount) || 0);
+          const bal = p.char.bankGold || 0;
+          if (amt <= 0 || amt > bal) {
+            sendSystemMessage(p, 'Insufficient Royal Bank balance.', 'system');
+            return;
+          }
+          p.char.bankGold = bal - amt;
+          p.char.gold += amt;
+          sendSystemMessage(p, `Withdrew ${amt} gp from Royal Bank (Balance: ${p.char.bankGold} gp).`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'depot_deposit': {
+          const keeper = resolveNpcById('npc-depot');
+          const solisKeeper = resolveNpcById('npc-solis-depot');
+          const aetherKeeper = resolveNpcById('npc-aether-depot');
+          const nearKeeper =
+            (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
+            (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
+            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5);
+          if (!nearKeeper) {
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, or Aetherport) to store items.', 'system');
+            return;
+          }
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          if (isItemTradeLocked(p.id, uid)) {
+            sendSystemMessage(p, 'Cannot deposit an item locked in an active trade.', 'system');
+            return;
+          }
+          const idx = p.char.backpack.findIndex((s) => s.uid === uid);
+          if (idx === -1) return;
+          const slot = p.char.backpack[idx];
+          if (!Array.isArray(p.char.depot)) p.char.depot = [];
+          const moveQty = Math.max(1, Math.min(slot.qty, Math.floor(Number(msg.qty) || slot.qty)));
+          const preserveUid = moveQty === slot.qty ? slot.uid : undefined;
+          if (!addItemToList(p.char.depot, 40, slot.itemId, moveQty, preserveUid)) {
+            sendSystemMessage(p, 'Vault Locker is full (40 stacks max)!', 'system');
+            return;
+          }
+          slot.qty -= moveQty;
+          if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+          sendSystemMessage(p, `Stored ${moveQty}x ${ITEMS[slot.itemId]?.name || slot.itemId} in Depot.`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'depot_withdraw': {
+          const keeper = resolveNpcById('npc-depot');
+          const solisKeeper = resolveNpcById('npc-solis-depot');
+          const aetherKeeper = resolveNpcById('npc-aether-depot');
+          const nearKeeper =
+            (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
+            (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
+            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5);
+          if (!nearKeeper) {
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, or Aetherport) to withdraw items.', 'system');
+            return;
+          }
+          if (!Array.isArray(p.char.depot)) p.char.depot = [];
+          const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          const idx = p.char.depot.findIndex((s) => s.uid === uid);
+          if (idx === -1) return;
+          const slot = p.char.depot[idx];
+          const moveQty = Math.max(1, Math.min(slot.qty, Math.floor(Number(msg.qty) || slot.qty)));
+          const preserveUid = moveQty === slot.qty ? slot.uid : undefined;
+          if (!canCarryAdditionalWeight(p.char, slot.itemId, moveQty)) {
+            sendSystemMessage(p, 'Too heavy to carry from Vault! Free some Capacity first.', 'system');
+            return;
+          }
+          if (!addItemToBackpack(p.char, slot.itemId, moveQty, false, preserveUid)) {
+            sendSystemMessage(p, `Backpack is full (${getMaxBackpackSlots(p.char)} slots)!`, 'system');
+            return;
+          }
+          slot.qty -= moveQty;
+          if (slot.qty <= 0) p.char.depot.splice(idx, 1);
+          sendSystemMessage(p, `Withdrew ${moveQty}x ${ITEMS[slot.itemId]?.name || slot.itemId} from Depot.`, 'system');
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          break;
+        }
+
+        case 'cast_fish': {
+          const rodSlot = p.char.backpack.find((s) => s.itemId === 'fishing_rod');
+          if (!rodSlot) {
+            sendSystemMessage(p, 'You need a Willow Fishing Rod in your Backpack to fish.', 'system');
+            return;
+          }
+          const now = Date.now();
+          if (now - p.lastFishAt < 2200) return;
+          let nearWater = false;
+          for (let dx = -6; dx <= 6 && !nearWater; dx += 2) {
+            for (let dz = -6; dz <= 6; dz += 2) {
+              if (Math.hypot(dx, dz) <= 6.5 && getTileAtWorld(p.x + dx, p.z + dz, p.floor).kind === 'water') {
+                nearWater = true;
+                break;
+              }
+            }
+          }
+          if (!nearWater) {
+            sendSystemMessage(p, 'Stand near a river, sea pier, moat, or fountain to cast your line.', 'system');
+            return;
+          }
+          p.lastFishAt = now;
+          advanceSkill(p, 'fishing', 1);
+          const fishLvl = p.char.skills.fishing?.level ?? 10;
+          const catchChance = Math.min(0.88, 0.42 + (fishLvl - 10) * 0.015);
+          if (Math.random() <= catchChance) {
+            const catchId = fishLvl >= 13 && Math.random() < 0.1 ? 'golden_fish' : 'fish';
+            if (addItemToBackpack(p.char, catchId, 1)) {
+              sendSystemMessage(p, `You reeled in a ${ITEMS[catchId].name}!`, 'system');
+            } else {
+              sendSystemMessage(p, `Hooked a ${ITEMS[catchId].name}, but lacked Capacity/Backpack space.`, 'system');
+            }
+          } else {
+            sendSystemMessage(p, 'Cast your line into the water... a nibble, but nothing bit.', 'system');
+          }
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'claim_quest': {
+          const qid = typeof msg.questId === 'string' ? msg.questId : '';
+          const qDef = QUESTS.find((q) => q.id === qid);
+          if (!qDef) {
+            sendJson(p.ws, { type: 'quest_error', reason: 'unknown_quest', questId: qid });
+            return;
+          }
+          const prog = normalizeQuestProgress(qDef, p.char.quests[qid]);
+          p.char.quests[qid] = prog;
+          if (prog.claimed || prog.status === 'completed') {
+            sendJson(p.ws, { type: 'quest_error', reason: 'already_claimed', questId: qid });
+            return;
+          }
+          if (prog.status !== 'in_progress') {
+            sendJson(p.ws, { type: 'quest_error', reason: 'not_started', questId: qid });
+            return;
+          }
+          // Server strictly requires all steps complete, OR only final NPC turn-in step remaining while standing next to turn-in NPC
+          if (prog.stepIndex >= qDef.steps.length) {
+            completeQuestAtomically(p, qDef);
+            return;
+          }
+          const finalIdx = qDef.steps.length - 1;
+          const finalStep = qDef.steps[finalIdx];
+          if (
+            prog.stepIndex === finalIdx &&
+            finalStep &&
+            (finalStep.type === 'talk_to_npc' || finalStep.type === 'deliver_item') &&
+            finalStep.targetNpcId
+          ) {
+            handleNpcInteract(p, finalStep.targetNpcId);
+            return;
+          }
+          sendJson(p.ws, { type: 'quest_error', reason: 'requirements_not_met', questId: qid });
+          sendSystemMessage(p, `Complete all steps of "${qDef.title}" before claiming its reward.`, 'system');
+          break;
+        }
+
+        case 'complete_quest_step':
+        case 'skip_quest_step':
+        case 'set_quest_progress':
+        case 'grant_quest_reward': {
+          // Explicitly reject any client attempt to forge or skip server-authoritative quest state
+          appendAuditLog('ws_quest_cheat_rejected', p.char.name, `Rejected unauthorized ${msg.type}`, 'security');
+          sendJson(p.ws, { type: 'quest_error', reason: 'unauthorized_client_mutation', attemptedType: msg.type });
+          break;
+        }
+
+        case 'toggle_pvp': {
+          p.pvpEnabled = true;
+          sendSystemMessage(
+            p,
+            'Eldoria is an Open PvP realm — combat is active across the world.',
+            'system'
+          );
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'request_logout': {
+          const nowOut = Date.now();
+          refreshEffectiveSkull(p, nowOut);
+          const lockedByCombat = p.combatLockUntil > nowOut;
+          const lockedSkulledCombat = p.skull !== 'none' && lockedByCombat;
+          if (lockedSkulledCombat || lockedByCombat) {
+            const remSec = Math.max(1, Math.ceil((p.combatLockUntil - nowOut) / 1000));
+            const reason =
+              p.skull !== 'none'
+                ? `Cannot log out while skulled in combat! Wait ${remSec}s.`
+                : `Cannot log out while in combat! Wait ${remSec}s.`;
+            sendSystemMessage(p, reason, 'combat');
+            sendJson(p.ws, {
+              type: 'logout_denied',
+              actionId: typeof msg.actionId === 'string' ? msg.actionId : undefined,
+              reason,
+              remainingMs: Math.max(0, p.combatLockUntil - nowOut),
+            });
+          } else {
+            p.logoutRequested = true;
+            sendJson(p.ws, {
+              type: 'logout_approved',
+              actionId: typeof msg.actionId === 'string' ? msg.actionId : undefined,
+            });
+          }
+          break;
+        }
+
+        case 'update_guild': {
+          p.char.guildId = typeof msg.guildId === 'string' ? msg.guildId.slice(0, 64) : '';
+          p.char.guildTag = typeof msg.guildTag === 'string' ? msg.guildTag.slice(0, 5) : '';
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'party_invite': {
+          const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+          const target = players.get(targetId);
+          if (!target || target.id === p.id) return;
+          if (!p.partyId) {
+            const pid = nextId('party');
+            parties.set(pid, { id: pid, leaderId: p.id, memberIds: new Set([p.id]), sharedXp: true });
+            p.partyId = pid;
+            broadcastPartyState(pid);
+          }
+          sendJson(target.ws, {
+            type: 'party_invite_received',
+            partyId: p.partyId,
+            fromId: p.id,
+            fromName: p.char.name,
+          });
+          sendSystemMessage(p, `Invited ${target.char.name} to your party.`, 'party');
+          break;
+        }
+
+        case 'party_accept': {
+          const partyId = typeof msg.partyId === 'string' ? msg.partyId : '';
+          const party = parties.get(partyId);
+          if (!party) return;
+          if (p.partyId && p.partyId !== partyId) {
+            const old = parties.get(p.partyId);
+            old?.memberIds.delete(p.id);
+          }
+          party.memberIds.add(p.id);
+          p.partyId = partyId;
+          broadcastPartyState(partyId);
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'party_leave': {
+          if (!p.partyId) return;
+          const party = parties.get(p.partyId);
+          const pid = p.partyId;
+          p.partyId = null;
+          sendJson(p.ws, { type: 'party_update', party: null });
+          if (party) {
+            party.memberIds.delete(p.id);
+            if (party.memberIds.size === 0) {
+              parties.delete(pid);
+            } else {
+              if (party.leaderId === p.id) {
+                party.leaderId = Array.from(party.memberIds)[0];
+              }
+              broadcastPartyState(pid);
+            }
+          }
+          p.dirtySync = true;
+          break;
+        }
+
+        case 'party_toggle_shared': {
+          if (!p.partyId) return;
+          const party = parties.get(p.partyId);
+          if (!party || party.leaderId !== p.id) return;
+          party.sharedXp = !party.sharedXp;
+          broadcastPartyState(party.id);
+          break;
+        }
+
+        case 'trade_request': {
+          const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+          const target = players.get(targetId);
+          if (!target || target.id === p.id) return;
+          if (target.floor !== p.floor || Math.hypot(target.x - p.x, target.z - p.z) > 8.5) {
+            sendSystemMessage(p, `Move closer to ${target.char.name} on the same floor to initiate a trade (within 8m).`, 'system');
+            return;
+          }
+          cancelTradesForPlayer(p.id);
+          const tid = nextId('trade');
+          const session: TradeSession = {
+            id: tid,
+            fromId: p.id,
+            fromName: p.char.name,
+            toId: target.id,
+            toName: target.char.name,
+            fromGold: 0,
+            toGold: 0,
+            fromItemUid: null,
+            fromItemId: null,
+            fromItemQty: 0,
+            toItemUid: null,
+            toItemId: null,
+            toItemQty: 0,
+            fromAccepted: false,
+            toAccepted: false,
+          };
+          trades.set(tid, session);
+          sendJson(p.ws, { type: 'trade_update', trade: session });
+          sendJson(target.ws, { type: 'trade_update', trade: session });
+          break;
+        }
+
+        case 'trade_offer': {
+          const tid = typeof msg.tradeId === 'string' ? msg.tradeId : '';
+          const trade = trades.get(tid);
+          if (!trade) return;
+          if (trade.fromId !== p.id && trade.toId !== p.id) return;
+          const p1 = players.get(trade.fromId);
+          const p2 = players.get(trade.toId);
+          if (!p1 || !p2 || p1.floor !== p2.floor || Math.hypot(p1.x - p2.x, p1.z - p2.z) > 8.5) {
+            cancelTradesForPlayer(p.id, 'Trade cancelled: players moved too far apart.');
+            return;
+          }
+          const gold = Math.max(0, Math.min(p.char.gold, Math.floor(Number(msg.gold) || 0)));
+          const itemUid = typeof msg.itemUid === 'string' && msg.itemUid ? msg.itemUid : null;
+          const bpSlot = itemUid ? p.char.backpack.find((s) => s.uid === itemUid) : undefined;
+          const itemDef = bpSlot ? ITEMS[bpSlot.itemId] : undefined;
+          if (bpSlot && itemDef?.tradeable === false) {
+            sendSystemMessage(p, `${itemDef.name} cannot be traded.`, 'system');
+            return;
+          }
+          const reqQty = msg.qty !== undefined ? Math.floor(Number(msg.qty)) : bpSlot?.qty || 1;
+          const offerQty = bpSlot
+            ? itemDef?.stackable
+              ? Math.max(1, Math.min(bpSlot.qty, Number.isFinite(reqQty) ? reqQty : bpSlot.qty))
+              : 1
+            : 0;
+
+          if (trade.fromId === p.id) {
+            trade.fromGold = gold;
+            trade.fromItemUid = bpSlot ? bpSlot.uid : null;
+            trade.fromItemId = bpSlot ? bpSlot.itemId : null;
+            trade.fromItemQty = offerQty;
+            trade.fromAccepted = false;
+            trade.toAccepted = false;
+          } else {
+            trade.toGold = gold;
+            trade.toItemUid = bpSlot ? bpSlot.uid : null;
+            trade.toItemId = bpSlot ? bpSlot.itemId : null;
+            trade.toItemQty = offerQty;
+            trade.fromAccepted = false;
+            trade.toAccepted = false;
+          }
+          sendJson(p1.ws, { type: 'trade_update', trade });
+          sendJson(p2.ws, { type: 'trade_update', trade });
+          break;
+        }
+
+        case 'trade_accept': {
+          const tid = typeof msg.tradeId === 'string' ? msg.tradeId : '';
+          const trade = trades.get(tid);
+          if (!trade) return;
+          if (trade.fromId !== p.id && trade.toId !== p.id) return;
+
+          const p1 = players.get(trade.fromId);
+          const p2 = players.get(trade.toId);
+          if (!p1 || !p2) {
+            trades.delete(tid);
+            if (p1) sendJson(p1.ws, { type: 'trade_update', trade: null });
+            if (p2) sendJson(p2.ws, { type: 'trade_update', trade: null });
+            return;
+          }
+          if (p1.floor !== p2.floor || Math.hypot(p1.x - p2.x, p1.z - p2.z) > 8.5) {
+            cancelTradesForPlayer(p.id, 'Trade cancelled: players moved too far apart.');
+            return;
+          }
+
+          if (trade.fromId === p.id) trade.fromAccepted = true;
+          else trade.toAccepted = true;
+
+          if (trade.fromAccepted && trade.toAccepted) {
+            const p1Qty = Math.max(1, trade.fromItemQty || 1);
+            const p2Qty = Math.max(1, trade.toItemQty || 1);
+            const p1Slot = trade.fromItemUid ? p1.char.backpack.find((s) => s.uid === trade.fromItemUid) : undefined;
+            const p2Slot = trade.toItemUid ? p2.char.backpack.find((s) => s.uid === trade.toItemUid) : undefined;
+            const fromValid =
+              !trade.fromItemUid ||
+              (p1Slot && p1Slot.itemId === trade.fromItemId && p1Slot.qty >= p1Qty && ITEMS[p1Slot.itemId]?.tradeable !== false);
+            const toValid =
+              !trade.toItemUid ||
+              (p2Slot && p2Slot.itemId === trade.toItemId && p2Slot.qty >= p2Qty && ITEMS[p2Slot.itemId]?.tradeable !== false);
+            const goldValid = p1.char.gold >= trade.fromGold && p2.char.gold >= trade.toGold;
+
+            if (!fromValid || !toValid || !goldValid) {
+              trade.fromAccepted = false;
+              trade.toAccepted = false;
+              sendSystemMessage(p1, 'Trade blocked: offered gold or items changed.', 'system');
+              sendSystemMessage(p2, 'Trade blocked: offered gold or items changed.', 'system');
+              sendJson(p1.ws, { type: 'trade_update', trade });
+              sendJson(p2.ws, { type: 'trade_update', trade });
+              return;
+            }
+
+            const p1CapOk = !trade.toItemId || canCarryAdditionalWeight(p1.char, trade.toItemId, p2Qty);
+            const p2CapOk = !trade.fromItemId || canCarryAdditionalWeight(p2.char, trade.fromItemId, p1Qty);
+            const p1SlotOk =
+              !trade.toItemId ||
+              canFitItemsInList(p1.char.backpack, getMaxBackpackSlots(p1.char), trade.toItemId, p2Qty);
+            const p2SlotOk =
+              !trade.fromItemId ||
+              canFitItemsInList(p2.char.backpack, getMaxBackpackSlots(p2.char), trade.fromItemId, p1Qty);
+
+            if (!p1CapOk || !p2CapOk || !p1SlotOk || !p2SlotOk) {
+              trade.fromAccepted = false;
+              trade.toAccepted = false;
+              sendSystemMessage(p1, 'Trade blocked: insufficient Capacity or Backpack space.', 'system');
+              sendSystemMessage(p2, 'Trade blocked: insufficient Capacity or Backpack space.', 'system');
+              sendJson(p1.ws, { type: 'trade_update', trade });
+              sendJson(p2.ws, { type: 'trade_update', trade });
+              return;
+            }
+
+            p1.char.gold = p1.char.gold - trade.fromGold + trade.toGold;
+            p2.char.gold = p2.char.gold - trade.toGold + trade.fromGold;
+
+            let p1TransferredUid: string | null = null;
+            let p2TransferredUid: string | null = null;
+
+            if (p1Slot && trade.fromItemId) {
+              p1TransferredUid = p1Qty === p1Slot.qty ? p1Slot.uid : nextId('inst');
+              p1Slot.qty -= p1Qty;
+              if (p1Slot.qty <= 0) {
+                const idx = p1.char.backpack.indexOf(p1Slot);
+                if (idx !== -1) p1.char.backpack.splice(idx, 1);
+              }
+            }
+            if (p2Slot && trade.toItemId) {
+              p2TransferredUid = p2Qty === p2Slot.qty ? p2Slot.uid : nextId('inst');
+              p2Slot.qty -= p2Qty;
+              if (p2Slot.qty <= 0) {
+                const idx = p2.char.backpack.indexOf(p2Slot);
+                if (idx !== -1) p2.char.backpack.splice(idx, 1);
+              }
+            }
+            if (trade.fromItemId) {
+              addItemToBackpack(p2.char, trade.fromItemId, p1Qty, true, p1TransferredUid || undefined);
+            }
+            if (trade.toItemId) {
+              addItemToBackpack(p1.char, trade.toItemId, p2Qty, true, p2TransferredUid || undefined);
+            }
+
+            tradeHistory.push({
+              id: trade.id,
+              timestamp: Date.now(),
+              fromId: p1.id,
+              fromName: p1.char.name,
+              toId: p2.id,
+              toName: p2.char.name,
+              fromGold: trade.fromGold,
+              toGold: trade.toGold,
+              fromItemId: trade.fromItemId,
+              fromItemQty: trade.fromItemId ? p1Qty : 0,
+              fromItemUid: p1TransferredUid,
+              toItemId: trade.toItemId,
+              toItemQty: trade.toItemId ? p2Qty : 0,
+              toItemUid: p2TransferredUid,
+            });
+            if (tradeHistory.length > 200) tradeHistory.shift();
+
+            sendSystemMessage(p1, `Trade with ${p2.char.name} completed!`, 'system');
+            sendSystemMessage(p2, `Trade with ${p1.char.name} completed!`, 'system');
+            p1.dirtySync = true;
+            p2.dirtySync = true;
+            trades.delete(tid);
+            savedSessions.set(p1.id, cloneCharacterData(p1.char));
+            savedSessions.set(p2.id, cloneCharacterData(p2.char));
+            flushWorldStateSync(true);
+            sendJson(p1.ws, { type: 'trade_update', trade: null });
+            sendJson(p2.ws, { type: 'trade_update', trade: null });
+          } else {
+            sendJson(p1.ws, { type: 'trade_update', trade });
+            sendJson(p2.ws, { type: 'trade_update', trade });
+          }
+          break;
+        }
+
+        case 'trade_cancel': {
+          const tid = typeof msg.tradeId === 'string' ? msg.tradeId : '';
+          const trade = trades.get(tid);
+          if (!trade) return;
+          if (trade.fromId !== p.id && trade.toId !== p.id) return;
+          trades.delete(tid);
+          const p1 = players.get(trade.fromId);
+          const p2 = players.get(trade.toId);
+          if (p1) sendJson(p1.ws, { type: 'trade_update', trade: null });
+          if (p2) sendJson(p2.ws, { type: 'trade_update', trade: null });
+          break;
+        }
+
+        case 'chat': {
+          const text = String(msg.text || '').trim().slice(0, 180);
+          if (!text) return;
+
+          // Classic Tibia spell-word casting via chat
+          const matchedSpell = findSpellByWords(text);
+          if (matchedSpell) {
+            executeCastSpell(p, matchedSpell.id);
+            return;
+          }
+
+          const channel: ChatMessage['channel'] =
+            msg.channel === 'party'
+              ? 'party'
+              : msg.channel === 'guild'
+              ? 'guild'
+              : msg.channel === 'local'
+              ? 'local'
+              : msg.channel === 'trade'
+              ? 'trade'
+              : 'global';
+          const chatMsg: ChatMessage = {
+            id: nextId('chat'),
+            channel,
+            sender: p.char.guildTag ? `[${p.char.guildTag}] ${p.char.name}` : p.char.name,
+            senderId: p.id,
+            text,
+            timestamp: Date.now(),
+          };
+          if (channel === 'local') {
+            for (const other of players.values()) {
+              if (other.id === p.id || (other.floor === p.floor && Math.hypot(other.x - p.x, other.z - p.z) <= 26)) {
+                sendJson(other.ws, { type: 'chat', message: chatMsg });
+              }
+            }
+          } else if (channel === 'party' && p.partyId) {
+            const party = parties.get(p.partyId);
+            if (party) {
+              for (const mid of party.memberIds) {
+                const mp = players.get(mid);
+                if (mp) sendJson(mp.ws, { type: 'chat', message: chatMsg });
+              }
+            }
+          } else if (channel === 'guild' && p.char.guildId) {
+            for (const other of players.values()) {
+              if (other.char.guildId === p.char.guildId) {
+                sendJson(other.ws, { type: 'chat', message: chatMsg });
+              }
+            }
+          } else {
+            broadcast({ type: 'chat', message: chatMsg });
+          }
+          break;
+        }
+        case 'save_progress': {
+          p.char.posX = Number(p.x.toFixed(2));
+          p.char.posZ = Number(p.z.toFixed(2));
+          p.char.floor = p.floor;
+          p.char.zone = getZoneAt(p.x, p.z, p.floor);
+          p.char.saveSeq = (p.char.saveSeq || 0) + 1;
+          ensureNormalizedQuests(p.char);
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          flushWorldStateSync(true);
+          flushPortalStateSync(true);
+          syncSelfCharacter(p);
+          sendJson(p.ws, {
+            type: 'save_ack',
+            ok: true,
+            savedAt: Date.now(),
+            character: p.char,
+          });
+          break;
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (!playerId) return;
+      const leaving = players.get(playerId);
+      // Guard against stale sockets closing after a newer WS connection already took over this character
+      if (!leaving || leaving.ws !== ws) return;
+
+      const nowClose = Date.now();
+      cancelTradesForPlayer(playerId, 'Trade cancelled: trading partner disconnected.');
+      leaving.char.posX = Number(leaving.x.toFixed(2));
+      leaving.char.posZ = Number(leaving.z.toFixed(2));
+      leaving.char.floor = leaving.floor;
+      leaving.char.zone = getZoneAt(leaving.x, leaving.z, leaving.floor);
+      leaving.char.saveSeq = (leaving.char.saveSeq || 0) + 1;
+      savedSessions.set(playerId, cloneCharacterData(leaving.char));
+
+      // Clean approved logout when NOT combat-locked removes immediately;
+      // Abrupt disconnect or combat-locked exit keeps character in world for 30s (combat-lock applies)
+      const inCombat = leaving.combatLockUntil > nowClose;
+      if (leaving.logoutRequested && !inCombat) {
+        players.delete(playerId);
+        flushWorldStateSync(true);
+        flushPortalStateSync(true);
+        if (leaving.partyId) {
+          const party = parties.get(leaving.partyId);
+          if (party) {
+            party.memberIds.delete(playerId);
+            if (party.memberIds.size === 0) parties.delete(leaving.partyId);
+            else broadcastPartyState(leaving.partyId);
+          }
+        }
+        broadcast({
+          type: 'chat',
+          message: {
+            id: nextId('msg'),
+            channel: 'system',
+            sender: 'Realm',
+            text: `${leaving.char.name} left the realm.`,
+            timestamp: nowClose,
+          },
+        });
+      } else {
+        leaving.disconnectedAt = nowClose;
+        leaving.disconnectedUntil = Math.max(
+          nowClose + PVP_CONFIG.disconnectStayInWorldMs,
+          leaving.combatLockUntil
+        );
+        leaving.moving = false;
+        leaving.clickPath = [];
+        leaving.chasePath = [];
+        leaving.autoAttack = false;
+        flushWorldStateSync(true);
+        flushPortalStateSync(true);
+      }
+    });
+  });
+
+  setInterval(() => {
+    try {
+      serverTick();
+    } catch (err) {
+      console.error('serverTick error:', err);
+    }
+  }, 100);
+
+  setInterval(() => {
+    flushWorldStateSync();
+    flushPortalStateSync();
+  }, 15_000);
+
+  const handleShutdown = () => {
+    if (players.size > 0) {
+      worldStateDirty = true;
+    }
+    flushWorldStateSync();
+    flushPortalStateSync();
+    process.exit(0);
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Eternal Realms authoritative server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Eternal Realms server:', err);
+  process.exit(1);
+});

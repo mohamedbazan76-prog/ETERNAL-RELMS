@@ -1,0 +1,4305 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Backpack,
+  ChevronDown,
+  ChevronUp,
+  Crosshair,
+  Fish,
+  Flame,
+  Footprints,
+  Gift,
+  Globe,
+  GripVertical,
+  Heart,
+  Leaf,
+  Maximize2,
+  MessageCircle,
+  MessageSquare,
+  Minimize2,
+  PackageOpen,
+  Save,
+  Scale,
+  ScrollText,
+  Send,
+  Settings,
+  Shield,
+  ShoppingBag,
+  Skull,
+  Sliders,
+  Snowflake,
+  Sparkles,
+  Sun,
+  Swords,
+  Users,
+  Vault,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  CONDITION_META,
+  DEFAULT_CAMERA_SETTINGS,
+  ITEMS,
+  QUESTS,
+  SPELLS,
+  VOCATIONS,
+  ZONES,
+  computeCarriedWeight,
+  createStarterCharacter,
+  getActiveQuestStep,
+  getDefaultAppearanceForVocation,
+  getLandmarkAt,
+  getMaxCapacity,
+  migrateLegacyRunes,
+  normalizeFloor,
+  normalizeQuestProgress,
+  sanitizeAppearance,
+  sanitizeCameraSettings,
+  xpForLevel,
+  type ActiveCondition,
+  type CameraSettings,
+  type CharacterAppearance,
+  type CharacterData,
+  type ChatMessage,
+  type DailyLoginRewardPacket,
+  type DeathSummary,
+  type EffectsQuality,
+  type EquipSlot,
+  type FloorId,
+  type FpsCapOption,
+  type GraphicsQuality,
+  type NetworkMonster,
+  type NetworkPlayer,
+  type NpcDialoguePacket,
+  type PartyState,
+  type SkullTier,
+  type TradeSession,
+  type VocationId,
+  type WorldLootBag,
+} from './shared/gameData';
+import { WORLD_NPCS, findStairPortalNear } from './shared/worldGrid';
+import type {
+  AccountCharacterSummary,
+  PublicAccount,
+  RealmSummary,
+} from './shared/portalTypes';
+import {
+  getPortalAuthToken,
+  portalApi,
+  setPortalAuthToken,
+  type AuthSessionResponse,
+} from './services/portalApi';
+import {
+  getConfirmedCloudSaveSeq,
+  isCloudSyncableCharacterId,
+  loadAllUserCharactersFromFirestore,
+  saveCharacterToFirestore,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuth,
+  type CloudSaveOptions,
+} from './services/firebase';
+import {
+  GameEngine,
+  detectRecommendedQuality,
+  normalizeGraphicsQuality,
+} from './game/GameEngine';
+import { soundEngine, type AudioSettings } from './game/audio';
+import {
+  clearAllSavedHudLayouts,
+  clampLayoutState,
+  detectHudBucket,
+  getDefaultHudLayout,
+  loadHudLayout,
+  saveHudLayout,
+  type HudElementId,
+  type HudElementLayout,
+  type HudLayoutState,
+  type HudPotionItemId,
+  type HudWindowId,
+} from './game/hudLayout';
+import { VirtualJoystick } from './components/VirtualJoystick';
+import { CharacterEntryOverlay } from './components/CharacterEntryOverlay';
+import { GameDrawers, type DrawerTab } from './components/GameDrawers';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { MinimapOverlay } from './components/MinimapOverlay';
+import { QuestTrackerHUD } from './components/QuestTrackerHUD';
+import { WorldOverlayLayer } from './components/WorldOverlayLayer';
+import { PerfMonitorOverlay } from './components/PerfMonitorOverlay';
+import { HudDraggableBox } from './components/HudWindow';
+import { PotionQuickButtons } from './components/PotionQuickBar';
+import { EditHudOverlay } from './components/EditHudOverlay';
+import {
+  BattleListPanel,
+  CorpseLootModal,
+  DeathScreenModal,
+  NpcDialogueModal,
+} from './components/TibiaModals';
+import { PortalShell } from './portal/PortalShell';
+import { HomePage } from './portal/HomePage';
+import { NewsPage } from './portal/NewsPage';
+import { AuthPages } from './portal/AuthPages';
+import { AccountPage } from './portal/AccountPage';
+import { CharactersPage } from './portal/CharactersPage';
+import { HighscoresPage } from './portal/HighscoresPage';
+import { GuildsPage } from './portal/GuildsPage';
+import { WorldPage } from './portal/WorldPage';
+import { CreaturesPage, ItemsPage, QuestsPage } from './portal/EncyclopediaPages';
+import { SupportPage } from './portal/SupportPage';
+import { AdminPage } from './portal/AdminPage';
+import { VocationsIndexPage } from './portal/VocationsIndexPage';
+import { VocationDetailPage } from './portal/VocationDetailPage';
+
+const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
+const UNSAVED_CLOUD_BACKUP_PREFIX = 'er_unsaved_cloud_backup_v1:';
+const QUALITY_STORAGE_KEY = 'er_graphics_quality_v1';
+const EFFECTS_QUALITY_STORAGE_KEY = 'er_vfx_quality_v1';
+const FPS_CAP_STORAGE_KEY = 'er_fps_cap_v1';
+const CAMERA_SETTINGS_STORAGE_KEY = 'er_camera_settings_v2';
+const PERF_MONITOR_STORAGE_KEY = 'er_perf_monitor_v1';
+const GAMEPLAY_PREFS_STORAGE_KEY = 'er_gameplay_prefs_v1';
+const POTION_COOLDOWN_MS = 1000;
+
+const TAB_TO_WINDOW_ID: Record<Exclude<DrawerTab, null>, HudWindowId> = {
+  inventory: 'win_inventory',
+  equipment: 'win_equipment',
+  backpack: 'win_backpack',
+  shop: 'win_shop',
+  vault: 'win_vault',
+  skills: 'win_skills',
+  quests: 'win_quests',
+  social: 'win_social',
+  settings: 'win_settings',
+};
+
+const WINDOW_TO_TAB: Record<HudWindowId, Exclude<DrawerTab, null>> = {
+  win_inventory: 'inventory',
+  win_equipment: 'equipment',
+  win_backpack: 'backpack',
+  win_shop: 'shop',
+  win_vault: 'vault',
+  win_skills: 'skills',
+  win_quests: 'quests',
+  win_social: 'social',
+  win_settings: 'settings',
+};
+
+interface GameplayPrefs {
+  chaseMode: 'follow' | 'stand';
+  autoTargetNext: boolean;
+  showDamageNumbers: boolean;
+}
+
+function readInitialQuality(recommended: GraphicsQuality): GraphicsQuality {
+  try {
+    const saved = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (saved) {
+      return normalizeGraphicsQuality(saved);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalizeGraphicsQuality(recommended);
+}
+
+function readInitialEffectsQuality(): EffectsQuality {
+  try {
+    const saved = window.localStorage.getItem(EFFECTS_QUALITY_STORAGE_KEY);
+    if (saved === 'low' || saved === 'high') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'high';
+}
+
+function readInitialFpsCap(): FpsCapOption {
+  try {
+    const saved = window.localStorage.getItem(FPS_CAP_STORAGE_KEY);
+    if (saved === '30') return 30;
+    if (saved === '60') return 60;
+  } catch {
+    // ignore storage errors
+  }
+  return 'auto';
+}
+
+function readInitialCameraSettings(): CameraSettings {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_SETTINGS_STORAGE_KEY);
+    if (raw) {
+      return sanitizeCameraSettings(JSON.parse(raw) as Partial<CameraSettings>);
+    }
+  } catch {
+    // ignore
+  }
+  return sanitizeCameraSettings(DEFAULT_CAMERA_SETTINGS);
+}
+
+function writeCameraSettings(settings: CameraSettings): void {
+  try {
+    window.localStorage.setItem(CAMERA_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}
+
+function readInitialPerfMonitor(): boolean {
+  try {
+    return window.localStorage.getItem(PERF_MONITOR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readInitialGameplayPrefs(): GameplayPrefs {
+  const defaults: GameplayPrefs = {
+    chaseMode: 'follow',
+    autoTargetNext: true,
+    showDamageNumbers: true,
+  };
+  try {
+    const raw = window.localStorage.getItem(GAMEPLAY_PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const p = JSON.parse(raw) as Partial<GameplayPrefs>;
+    return {
+      chaseMode: p.chaseMode === 'stand' ? 'stand' : 'follow',
+      autoTargetNext: typeof p.autoTargetNext === 'boolean' ? p.autoTargetNext : true,
+      showDamageNumbers: typeof p.showDamageNumbers === 'boolean' ? p.showDamageNumbers : true,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function writeGameplayPrefs(prefs: GameplayPrefs): void {
+  try {
+    window.localStorage.setItem(GAMEPLAY_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+function readGuestSession(): { playerId: string; character: CharacterData } | null {
+  try {
+    const raw = window.localStorage.getItem(GUEST_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.playerId === 'string' &&
+      parsed.character &&
+      typeof parsed.character.name === 'string' &&
+      typeof parsed.character.vocation === 'string'
+    ) {
+      const guestChar = parsed.character as CharacterData;
+      migrateLegacyRunes(guestChar);
+      return { playerId: parsed.playerId, character: guestChar };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeGuestSession(playerId: string, character: CharacterData): void {
+  try {
+    window.localStorage.setItem(
+      GUEST_SESSION_STORAGE_KEY,
+      JSON.stringify({ playerId, character })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function clearGuestSession(): void {
+  try {
+    window.localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function unsavedCloudBackupKey(uid: string, docId: string): string {
+  return `${UNSAVED_CLOUD_BACKUP_PREFIX}${uid}:${docId}`;
+}
+
+function readUnsavedCloudBackup(uid: string, docId: string): CharacterData | null {
+  if (!uid || !docId) return null;
+  try {
+    const raw = window.localStorage.getItem(unsavedCloudBackupKey(uid, docId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { character?: CharacterData } | null;
+    if (
+      parsed?.character &&
+      typeof parsed.character.name === 'string' &&
+      typeof parsed.character.vocation === 'string'
+    ) {
+      migrateLegacyRunes(parsed.character);
+      return parsed.character;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeUnsavedCloudBackup(uid: string, docId: string, char: CharacterData): void {
+  if (!uid || !docId) return;
+  try {
+    window.localStorage.setItem(
+      unsavedCloudBackupKey(uid, docId),
+      JSON.stringify({ uid, docId, savedAt: Date.now(), character: char })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function clearUnsavedCloudBackup(uid: string, docId: string): void {
+  if (!uid || !docId) return;
+  try {
+    window.localStorage.removeItem(unsavedCloudBackupKey(uid, docId));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function listUnsavedCloudBackupsForUser(uid: string): { docId: string; character: CharacterData }[] {
+  if (!uid) return [];
+  const prefix = `${UNSAVED_CLOUD_BACKUP_PREFIX}${uid}:`;
+  const results: { docId: string; character: CharacterData }[] = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const docId = k.slice(prefix.length);
+      const char = readUnsavedCloudBackup(uid, docId);
+      if (char) results.push({ docId, character: char });
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return results;
+}
+
+function readTrackedQuest(charId: string): string | null {
+  if (!charId) return null;
+  try {
+    const val = window.localStorage.getItem(`er_tracked_quest_${charId}`);
+    return val && val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTrackedQuest(charId: string, questId: string | null): void {
+  if (!charId) return;
+  try {
+    if (questId) {
+      window.localStorage.setItem(`er_tracked_quest_${charId}`, questId);
+    } else {
+      window.localStorage.removeItem(`er_tracked_quest_${charId}`);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+interface PartyInvite {
+  partyId: string;
+  fromId: string;
+  fromName: string;
+}
+
+type SpellItem = (typeof SPELLS)[string];
+
+const ConditionStatusBar: React.FC<{ conditions: ActiveCondition[] }> = React.memo(({ conditions }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasAny = conditions.length > 0;
+
+  useEffect(() => {
+    if (!hasAny) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [hasAny, conditions]);
+
+  const active = useMemo(
+    () => conditions.filter((c) => c.expiresAt > nowMs),
+    [conditions, nowMs]
+  );
+
+  if (active.length === 0) return null;
+
+  return (
+    <div data-testid="condition-status-bar" className="mt-1 flex flex-wrap gap-1">
+      {active.map((c) => {
+        const meta = CONDITION_META[c.id];
+        const secs = Math.max(1, Math.ceil((c.expiresAt - nowMs) / 1000));
+        return (
+          <span
+            key={c.id}
+            className="rounded border px-1 py-0.5 font-mono-num text-[8.5px] font-bold"
+            style={{
+              borderColor: meta?.color || '#94a3b8',
+              color: meta?.color || '#e2e8f0',
+              backgroundColor: 'rgba(11,15,23,0.9)',
+            }}
+          >
+            {meta?.label || c.id} {secs}s
+          </span>
+        );
+      })}
+    </div>
+  );
+});
+ConditionStatusBar.displayName = 'ConditionStatusBar';
+
+const getSpellAccent = (sp: SpellItem) => {
+  if (sp.kind === 'heal' || sp.element === 'heal') {
+    return {
+      border: 'border-emerald-400/55',
+      bg: 'from-[#102920] to-[#081510]',
+      icon: <Heart className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-emerald-400" />,
+    };
+  }
+  if (sp.element === 'fire') {
+    return {
+      border: 'border-orange-400/55',
+      bg: 'from-[#2a150c] to-[#140a06]',
+      icon: <Flame className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-orange-400" />,
+    };
+  }
+  if (sp.element === 'ice') {
+    return {
+      border: 'border-cyan-400/55',
+      bg: 'from-[#0d2230] to-[#07111a]',
+      icon: <Snowflake className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-cyan-300" />,
+    };
+  }
+  if (sp.element === 'energy') {
+    return {
+      border: 'border-sky-400/55',
+      bg: 'from-[#0f1f34] to-[#08101c]',
+      icon: <Zap className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-300" />,
+    };
+  }
+  if (sp.element === 'earth') {
+    return {
+      border: 'border-lime-400/55',
+      bg: 'from-[#142613] to-[#0a1409]',
+      icon: <Leaf className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-lime-400" />,
+    };
+  }
+  if (sp.element === 'holy') {
+    return {
+      border: 'border-amber-300/60',
+      bg: 'from-[#27200f] to-[#131008]',
+      icon:
+        sp.kind === 'buff' ? (
+          <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-amber-300" />
+        ) : (
+          <Sun className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-amber-300" />
+        ),
+    };
+  }
+  if (sp.element === 'death') {
+    return {
+      border: 'border-purple-400/60',
+      bg: 'from-[#221133] to-[#11081b]',
+      icon: <Skull className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-purple-300" />,
+    };
+  }
+  return {
+    border: 'border-[#c5a059]/55',
+    bg: 'from-[#1a202c] to-[#0c111a]',
+    icon:
+      sp.kind === 'aoe' || sp.kind === 'damage' ? (
+        <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-[#f6d365]" />
+      ) : (
+        <Sparkles className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-[#f6d365]" />
+      ),
+  };
+};
+
+const SpellActionStrip: React.FC<{
+  vocationSpells: SpellItem[];
+  level: number;
+  mp: number;
+  spellCooldowns: Record<string, number>;
+  groupCooldowns: Record<string, number>;
+  serverClockOffsetMs: number;
+  onCastSpell: (spellId: string) => void;
+}> = React.memo(
+  ({ vocationSpells, level, mp, spellCooldowns, groupCooldowns, serverClockOffsetMs, onCastSpell }) => {
+    const [, setTickNow] = useState(() => Date.now() + serverClockOffsetMs);
+    const visibleSpells = useMemo(() => vocationSpells.slice(0, 8), [vocationSpells]);
+
+    const maxReadyAt = useMemo(() => {
+      let maxTs = Math.max(spellCooldowns.exura || 0, groupCooldowns[SPELLS.exura.cooldownGroup] || 0);
+      for (let i = 0; i < visibleSpells.length; i++) {
+        const sp = visibleSpells[i];
+        maxTs = Math.max(maxTs, spellCooldowns[sp.id] || 0, groupCooldowns[sp.cooldownGroup] || 0);
+      }
+      return maxTs;
+    }, [visibleSpells, spellCooldowns, groupCooldowns]);
+
+    useEffect(() => {
+      const serverNow = Date.now() + serverClockOffsetMs;
+      setTickNow(serverNow);
+      if (maxReadyAt <= serverNow) return;
+
+      const intervalId = window.setInterval(() => {
+        const cur = Date.now() + serverClockOffsetMs;
+        setTickNow(cur);
+        if (maxReadyAt <= cur) {
+          window.clearInterval(intervalId);
+        }
+      }, 100);
+
+      const readyTargets = new Set<number>();
+      const exuraTarget = Math.max(
+        spellCooldowns.exura || 0,
+        groupCooldowns[SPELLS.exura.cooldownGroup] || 0
+      );
+      if (exuraTarget > serverNow) readyTargets.add(exuraTarget);
+      for (let i = 0; i < visibleSpells.length; i++) {
+        const sp = visibleSpells[i];
+        const target = Math.max(spellCooldowns[sp.id] || 0, groupCooldowns[sp.cooldownGroup] || 0);
+        if (target > serverNow) readyTargets.add(target);
+      }
+      const timeoutIds = Array.from(readyTargets).map((target) =>
+        window.setTimeout(() => {
+          setTickNow(Date.now() + serverClockOffsetMs);
+        }, Math.max(0, target - serverNow + 2))
+      );
+
+      return () => {
+        window.clearInterval(intervalId);
+        for (const tid of timeoutIds) window.clearTimeout(tid);
+      };
+    }, [maxReadyAt, visibleSpells, spellCooldowns, groupCooldowns, serverClockOffsetMs]);
+
+    const nowMs = Date.now() + serverClockOffsetMs;
+
+    const exuraReadyAt = Math.max(
+      spellCooldowns.exura || 0,
+      groupCooldowns[SPELLS.exura.cooldownGroup] || 0
+    );
+    const exuraCooldownSec = Math.max(0, Math.ceil((exuraReadyAt - nowMs) / 1000));
+
+    return (
+      <>
+        <div className="grid grid-cols-4 gap-1">
+          {visibleSpells.map((sp, idx) => {
+            const readyAt = Math.max(
+              spellCooldowns[sp.id] || 0,
+              groupCooldowns[sp.cooldownGroup] || 0
+            );
+            const cdSec = Math.max(0, Math.ceil((readyAt - nowMs) / 1000));
+            const levelLocked = level < sp.minLevel;
+            const accent = getSpellAccent(sp);
+            return (
+              <button
+                key={sp.id}
+                type="button"
+                data-testid={`spell-btn-${sp.id}`}
+                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.minLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}`}
+                disabled={levelLocked || mp < sp.manaCost || cdSec > 0}
+                onClick={() => onCastSpell(sp.id)}
+                className={`relative flex h-9 min-w-[38px] sm:h-10 sm:min-w-[44px] flex-col items-center justify-center rounded-lg border ${accent.border} bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md disabled:opacity-45 active:scale-95 overflow-hidden`}
+              >
+                <span className="hidden sm:block absolute top-0.5 left-1 font-mono-num text-[7px] text-slate-400 leading-none">
+                  {idx + 1}
+                </span>
+                {accent.icon}
+                <span className="text-[8px] sm:text-[9px] font-semibold leading-tight truncate max-w-full">
+                  {sp.shortLabel}
+                </span>
+                <span className="font-mono-num text-[7px] sm:text-[7.5px] text-sky-300 leading-none">
+                  {levelLocked ? `Lv.${sp.minLevel}` : `${sp.manaCost}mp`}
+                </span>
+                {cdSec > 0 && (
+                  <span className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-amber-300">
+                    {cdSec}s
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+      {/* Dedicated Solis Mend Heal Button (exura) */}
+      <button
+        type="button"
+        data-testid="spell-btn-exura"
+        aria-label="Cast Solis Mend (exura)"
+        title='[H] Solis Mend ("exura") · 20mp · healing group'
+        disabled={mp < 20 || exuraCooldownSec > 0}
+        onClick={() => onCastSpell('exura')}
+        className="relative flex h-[42px] w-[42px] sm:h-[48px] sm:w-[48px] shrink-0 flex-col items-center justify-center rounded-full border-2 border-emerald-400/80 bg-gradient-to-b from-[#103226] to-[#081a14] text-emerald-200 shadow-lg disabled:opacity-45 active:scale-95 overflow-hidden"
+      >
+        <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-400" />
+        <span className="text-[8.5px] sm:text-[9.5px] font-bold leading-none mt-0.5">Mend</span>
+        {exuraCooldownSec > 0 && (
+          <span className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-emerald-200">
+            {exuraCooldownSec}s
+          </span>
+        )}
+      </button>
+      </>
+    );
+  }
+);
+SpellActionStrip.displayName = 'SpellActionStrip';
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+
+  // Firebase Auth & Cloud Character State
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [savedCharacter, setSavedCharacter] = useState<CharacterData | null>(null);
+  const [saveStatus, setSaveStatus] = useState('Guest session');
+
+  // Portal Account & SPA Router State
+  const [routePath, setRoutePath] = useState<string>(() => {
+    const p = window.location.pathname || '/';
+    return p === '' ? '/' : p;
+  });
+  const [realmSummary, setRealmSummary] = useState<RealmSummary | null>(null);
+  const [portalAccount, setPortalAccount] = useState<PublicAccount | null>(null);
+  const portalAccountRef = useRef<PublicAccount | null>(portalAccount);
+  portalAccountRef.current = portalAccount;
+  const [portalCharacters, setPortalCharacters] = useState<AccountCharacterSummary[]>([]);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Active Game Session & Website View State
+  const [viewMode, setViewMode] = useState<'website' | 'game'>(() =>
+    window.location.pathname === '/play' ? 'game' : 'website'
+  );
+  const [websiteVocation, setWebsiteVocation] = useState<VocationId>('knight');
+  const [enteredWorld, setEnteredWorld] = useState(false);
+  const enteredWorldRef = useRef(enteredWorld);
+  enteredWorldRef.current = enteredWorld;
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [previewVocation, setPreviewVocation] = useState<VocationId>('knight');
+  const [previewAppearance, setPreviewAppearance] = useState<CharacterAppearance>(() =>
+    getDefaultAppearanceForVocation('knight')
+  );
+  const [character, setCharacter] = useState<CharacterData>(() =>
+    createStarterCharacter('guest-preview', 'Aldric', 'knight')
+  );
+  const characterRef = useRef<CharacterData>(character);
+  characterRef.current = character;
+
+  const [selfId, setSelfId] = useState<string>('');
+  const selfIdRef = useRef(selfId);
+  selfIdRef.current = selfId;
+  const [wsConnected, setWsConnected] = useState(false);
+  const [onlinePlayers, setOnlinePlayers] = useState<NetworkPlayer[]>([]);
+  const [monsters, setMonsters] = useState<NetworkMonster[]>([]);
+  const [lootBags, setLootBags] = useState<WorldLootBag[]>([]);
+  const lootBagsRef = useRef<WorldLootBag[]>([]);
+  lootBagsRef.current = lootBags;
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const [targetKind, setTargetKind] = useState<'monster' | 'player' | null>(null);
+  const [autoAttack, setAutoAttack] = useState(false);
+  const initialGameplayPrefs = useMemo(() => readInitialGameplayPrefs(), []);
+  const [chaseMode, setChaseMode] = useState<'follow' | 'stand'>(initialGameplayPrefs.chaseMode);
+  const [autoTargetNext, setAutoTargetNext] = useState<boolean>(initialGameplayPrefs.autoTargetNext);
+  const [showDamageNumbers, setShowDamageNumbers] = useState<boolean>(initialGameplayPrefs.showDamageNumbers);
+  const gameplayPrefsRef = useRef<GameplayPrefs>(initialGameplayPrefs);
+  gameplayPrefsRef.current = { chaseMode, autoTargetNext, showDamageNumbers };
+  const [playerFloor, setPlayerFloor] = useState<FloorId>(0);
+  const playerFloorRef = useRef<FloorId>(0);
+  playerFloorRef.current = playerFloor;
+  const [pvpEnabled, setPvpEnabled] = useState(true);
+  const [skull, setSkull] = useState<SkullTier>('none');
+  const [skullUntil, setSkullUntil] = useState(0);
+  const [pvpFrags, setPvpFrags] = useState<{ last24h: number; last7d: number }>({ last24h: 0, last7d: 0 });
+  const [combatLockUntil, setCombatLockUntil] = useState(0);
+  const [respawnProtectedUntil, setRespawnProtectedUntil] = useState(0);
+  const [pvpNowMs, setPvpNowMs] = useState(() => Date.now());
+  const [logoutBlockedMsg, setLogoutBlockedMsg] = useState<string | null>(null);
+  const pendingLogoutRef = useRef<Map<string, (approved: boolean) => void>>(new Map());
+  const [party, setParty] = useState<PartyState | null>(null);
+  const [partyInvite, setPartyInvite] = useState<PartyInvite | null>(null);
+  const [trade, setTrade] = useState<TradeSession | null>(null);
+  const [conditions, setConditions] = useState<ActiveCondition[]>([]);
+  const [spellCooldowns, setSpellCooldowns] = useState<Record<string, number>>({});
+  const [groupCooldowns, setGroupCooldowns] = useState<Record<string, number>>({});
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const serverClockOffsetRef = useRef(0);
+  const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
+  const [npcDialogue, setNpcDialogue] = useState<NpcDialoguePacket | null>(null);
+  const [deathSummary, setDeathSummary] = useState<DeathSummary | null>(null);
+  const [dailyRewardBanner, setDailyRewardBanner] = useState<DailyLoginRewardPacket | null>(null);
+  const [battleListOpen, setBattleListOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [nearWater, setNearWater] = useState(false);
+
+  // Customizable HUD Layout, Edit Mode, Floating Multi-Windows & Dedicated Potion Quick-Use State
+  const [hudLayout, setHudLayout] = useState<HudLayoutState>(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 800;
+    return loadHudLayout(detectHudBucket(w, h), w, h);
+  });
+  const [editHudMode, setEditHudMode] = useState(false);
+  const [selectedHudId, setSelectedHudId] = useState<HudElementId | null>(null);
+  const [potionCooldownUntil, setPotionCooldownUntil] = useState(0);
+  const [potionFeedbackMsg, setPotionFeedbackMsg] = useState<{
+    text: string;
+    kind: 'error' | 'info';
+  } | null>(null);
+  const lastPotionClientAtRef = useRef(0);
+  const liveDragRef = useRef<{
+    id: HudElementId;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+
+  const hudLayoutRef = useRef(hudLayout);
+  hudLayoutRef.current = hudLayout;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveHudLayout(hudLayout);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [hudLayout]);
+
+  useEffect(() => {
+    const flushHud = () => saveHudLayout(hudLayoutRef.current);
+    window.addEventListener('beforeunload', flushHud);
+    return () => {
+      window.removeEventListener('beforeunload', flushHud);
+      flushHud();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onViewportChange = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const nextBucket = detectHudBucket(vw, vh);
+      setHudLayout((prev) => {
+        if (prev.bucket !== nextBucket) {
+          return loadHudLayout(nextBucket, vw, vh);
+        }
+        return clampLayoutState(prev, vw, vh);
+      });
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!potionFeedbackMsg) return;
+    const id = window.setTimeout(() => setPotionFeedbackMsg(null), 2400);
+    return () => window.clearTimeout(id);
+  }, [potionFeedbackMsg]);
+
+  useEffect(() => {
+    const serverNow = Date.now() + serverClockOffsetMs;
+    setPvpNowMs(serverNow);
+    if (
+      skull === 'none' &&
+      skullUntil <= serverNow &&
+      combatLockUntil <= serverNow &&
+      respawnProtectedUntil <= serverNow
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setPvpNowMs(Date.now() + serverClockOffsetRef.current);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [skull, skullUntil, combatLockUntil, respawnProtectedUntil, serverClockOffsetMs]);
+
+  useEffect(() => {
+    if (!logoutBlockedMsg) return;
+    const t = window.setTimeout(() => setLogoutBlockedMsg(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [logoutBlockedMsg]);
+
+  useEffect(() => {
+    if (!dailyRewardBanner) return;
+    const t = window.setTimeout(() => setDailyRewardBanner(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [dailyRewardBanner]);
+
+  // Overlays & UI Drawers
+  const [trackedQuestId, setTrackedQuestId] = useState<string | null>(null);
+  const [activeDrawer, setActiveDrawer] = useState<DrawerTab>(null);
+  const [worldMapOpen, setWorldMapOpen] = useState(false);
+  const [activeWalkPath, setActiveWalkPath] = useState<{ x: number; z: number }[]>([]);
+  const [selfTransform, setSelfTransform] = useState<{ x: number; z: number; rotY: number }>({
+    x: 3,
+    z: 5,
+    rotY: 0,
+  });
+  const lastTransformRef = useRef({ x: 3, z: 5, rotY: 0 });
+  const lastHudTickSyncRef = useRef(0);
+  const latestMonstersRef = useRef<NetworkMonster[]>([]);
+  const guestResumedRef = useRef(false);
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
+  const cloudRetryTimerRef = useRef<number | null>(null);
+  const cloudRetryAttemptRef = useRef(0);
+  const pendingCloudSaveRef = useRef<{ uid: string; docId: string; char: CharacterData; options?: CloudSaveOptions } | null>(null);
+  const authoritativeCharIdRef = useRef<string | null>(null);
+
+  const clearCloudRetryTimer = useCallback(() => {
+    if (cloudRetryTimerRef.current !== null) {
+      window.clearTimeout(cloudRetryTimerRef.current);
+      cloudRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const saveCharacterCloudWithBackup = useCallback(
+    async (
+      ownerUid: string,
+      char: CharacterData,
+      targetDocId?: string,
+      options?: CloudSaveOptions
+    ): Promise<boolean> => {
+      const resolvedDocId = (targetDocId || char.id || ownerUid).trim();
+      const docId = isCloudSyncableCharacterId(resolvedDocId, ownerUid) ? resolvedDocId : ownerUid;
+      const isAuthorizedCall =
+        options?.allowNew === true ||
+        (options?.authoritative === true &&
+          (authoritativeCharIdRef.current === docId || !enteredWorldRef.current));
+      if (!isAuthorizedCall) {
+        console.warn(`Skipped cloud save for ${docId}: character not authoritatively initialized.`);
+        return false;
+      }
+      pendingCloudSaveRef.current = { uid: ownerUid, docId, char, options };
+      try {
+        const res = await saveCharacterToFirestore(ownerUid, char, docId, options);
+        if (pendingCloudSaveRef.current?.docId === docId) {
+          pendingCloudSaveRef.current = null;
+        }
+        if (res === null) {
+          // Rejected by completeness/anti-regression guard; do not retry stale/incomplete snapshot
+          clearUnsavedCloudBackup(ownerUid, docId);
+          cloudRetryAttemptRef.current = 0;
+          clearCloudRetryTimer();
+          return false;
+        }
+        clearUnsavedCloudBackup(ownerUid, docId);
+        cloudRetryAttemptRef.current = 0;
+        clearCloudRetryTimer();
+        if (typeof res.saveSeq === 'number') {
+          if (characterRef.current.id === docId) {
+            characterRef.current = { ...characterRef.current, saveSeq: res.saveSeq };
+            setCharacter((prev) => (prev.id === docId ? { ...prev, saveSeq: res.saveSeq } : prev));
+          }
+          setSavedCharacter((prev) => (prev && prev.id === docId ? { ...prev, saveSeq: res.saveSeq } : prev));
+        }
+        setSaveStatus(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+        return true;
+      } catch (err) {
+        console.error(err);
+        // Keep unsaved state in memory + localStorage and retry with exponential backoff.
+        pendingCloudSaveRef.current = { uid: ownerUid, docId, char, options };
+        writeUnsavedCloudBackup(ownerUid, docId, char);
+        const attempt = cloudRetryAttemptRef.current;
+        const delayMs = Math.min(30_000, 2_000 * Math.pow(2, attempt));
+        cloudRetryAttemptRef.current = attempt + 1;
+        setSaveStatus('Saved locally — retrying cloud...');
+        clearCloudRetryTimer();
+        cloudRetryTimerRef.current = window.setTimeout(() => {
+          cloudRetryTimerRef.current = null;
+          const pending = pendingCloudSaveRef.current;
+          if (!pending || userRef.current?.uid !== pending.uid) return;
+          const latestChar =
+            characterRef.current.id === pending.docId && authoritativeCharIdRef.current === pending.docId
+              ? characterRef.current
+              : pending.char;
+          void saveCharacterCloudWithBackup(pending.uid, latestChar, pending.docId, pending.options);
+        }, delayMs);
+        return false;
+      }
+    },
+    [clearCloudRetryTimer]
+  );
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome-1',
+      channel: 'system',
+      sender: 'Realm',
+      text: 'Welcome to Eldoria Citadel! Left-click monsters to target, Right-click or Space to attack, type spell words (exura, exori) in chat, or click ground to walk.',
+      timestamp: Date.now(),
+    },
+    {
+      id: 'welcome-2',
+      channel: 'system',
+      sender: 'Realm',
+      text: 'Gates: East -> Mireworm Caves (-1..-3) · North -> Ironjaw (-1..-3) · West Harbor -> Galleon to Port Solis.',
+      timestamp: Date.now(),
+    },
+  ]);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [chatChannel, setChatChannel] = useState<'local' | 'trade' | 'global' | 'party' | 'guild'>('local');
+  const [chatInput, setChatInput] = useState('');
+
+  // Graphics, Camera, Perf Monitor & Audio Settings
+  const recommendedQuality = useMemo(() => detectRecommendedQuality(), []);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() =>
+    readInitialQuality(recommendedQuality)
+  );
+  const initialQualityRef = useRef<GraphicsQuality>(graphicsQuality);
+  const [effectsQuality, setEffectsQuality] = useState<EffectsQuality>(() =>
+    readInitialEffectsQuality()
+  );
+  const initialEffectsQualityRef = useRef<EffectsQuality>(effectsQuality);
+  const [fpsCap, setFpsCap] = useState<FpsCapOption>(() => readInitialFpsCap());
+  const initialFpsCapRef = useRef<FpsCapOption>(fpsCap);
+  const [effectsAutoReduced, setEffectsAutoReduced] = useState<boolean>(false);
+  const [autoScaleStage, setAutoScaleStage] = useState<string>('none');
+  const [showPerfMonitor, setShowPerfMonitor] = useState<boolean>(() => readInitialPerfMonitor());
+  const [cameraSettings, setCameraSettings] = useState<CameraSettings>(() =>
+    readInitialCameraSettings()
+  );
+  const cameraSettingsRef = useRef<CameraSettings>(cameraSettings);
+  cameraSettingsRef.current = cameraSettings;
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => soundEngine.getSettings());
+  const soundEnabled = !audioSettings.muted;
+
+  const handleUpdateCameraSettings = useCallback((patch: Partial<CameraSettings>) => {
+    setCameraSettings((prev) => {
+      const next = sanitizeCameraSettings({ ...prev, ...patch });
+      writeCameraSettings(next);
+      engineRef.current?.applyCameraSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetCameraDefaults = useCallback(() => {
+    const next = sanitizeCameraSettings(DEFAULT_CAMERA_SETTINGS);
+    setCameraSettings(next);
+    writeCameraSettings(next);
+    engineRef.current?.applyCameraSettings(next);
+    engineRef.current?.resetCamera();
+  }, []);
+
+  const handleUpdateAudioSettings = useCallback((patch: Partial<AudioSettings>) => {
+    soundEngine.setSettings(patch);
+    setAudioSettings(soundEngine.getSettings());
+  }, []);
+
+  const sendWs = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  // Stable refs for engine callbacks so engine never re-mounts on React state updates
+  const callbacksRef = useRef({
+    onMove: (x: number, z: number, rotY: number, moving: boolean) => {
+      if (moving) {
+        const nowMove = performance.now();
+        const prev = lastTransformRef.current;
+        if (
+          nowMove - lastHudTickSyncRef.current >= 140 &&
+          (Math.hypot(x - prev.x, z - prev.z) > 0.14 || Math.abs(rotY - prev.rotY) > 0.08)
+        ) {
+          lastHudTickSyncRef.current = nowMove;
+          lastTransformRef.current = { x, z, rotY };
+          setSelfTransform({ x, z, rotY });
+        }
+        setActiveWalkPath((p) => (p.length > 0 ? [] : p));
+      }
+      sendWs({ type: 'move', x, z, rotY, moving });
+    },
+    onSelectEntity: (
+      entityType: 'monster' | 'player' | 'loot' | 'npc',
+      entityId: string,
+      startAttack: boolean
+    ) => {
+      if (entityType === 'monster') {
+        if (startAttack) soundEngine.playWeaponDraw();
+        setTargetId(entityId);
+        setTargetKind('monster');
+        setAutoAttack(startAttack);
+        engineRef.current?.setTargetId(entityId);
+        sendWs({ type: 'target', targetId: entityId, targetKind: 'monster', autoAttack: startAttack });
+      } else if (entityType === 'player') {
+        if (startAttack) soundEngine.playWeaponDraw();
+        setTargetId(entityId);
+        setTargetKind('player');
+        setAutoAttack(startAttack);
+        engineRef.current?.setTargetId(entityId);
+        sendWs({ type: 'target', targetId: entityId, targetKind: 'player', autoAttack: startAttack });
+      } else if (entityType === 'loot') {
+        const bag = lootBagsRef.current.find((b) => b.id === entityId);
+        soundEngine.playLootPickup();
+        if (bag?.isDroppedItem) {
+          sendWs({ type: 'loot_pickup', bagId: entityId });
+        } else {
+          sendWs({ type: 'corpse_open', bagId: entityId });
+        }
+      } else if (entityType === 'npc') {
+        soundEngine.playNpcGreet();
+        const npcId =
+          entityId.startsWith('npc-')
+            ? entityId
+            : entityId === 'merchant'
+            ? 'npc-merchant'
+            : entityId === 'banker'
+            ? 'npc-banker'
+            : entityId === 'depot'
+            ? 'npc-depot'
+            : 'npc-quest';
+        sendWs({ type: 'npc_dialogue', npcId, keyword: 'hi' });
+      }
+    },
+    onGroundClick: (x: number, z: number) => {
+      sendWs({ type: 'click_move', x, z });
+    },
+  });
+
+  // 1. Mount Three.js 3D Engine ONCE into stable isolated container
+  useEffect(() => {
+    const el = canvasMountRef.current;
+    if (!el) return;
+    let engine: GameEngine | null = null;
+    try {
+      engine = new GameEngine(
+        el,
+        {
+          onMove: (x, z, rotY, moving) => callbacksRef.current.onMove(x, z, rotY, moving),
+          onSelectEntity: (type, id, startAttack) =>
+            callbacksRef.current.onSelectEntity(type, id, startAttack),
+          onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
+        },
+        initialQualityRef.current,
+        initialEffectsQualityRef.current,
+        initialFpsCapRef.current
+      );
+      engineRef.current = engine;
+      engine.applyCameraSettings(cameraSettingsRef.current);
+      engine.setShowDamageNumbers(showDamageNumbers);
+      setEngineError(null);
+      const unsubEffects = engine.subscribeEffectsQuality((nextQuality, isAuto) => {
+        setEffectsQuality(nextQuality);
+        setEffectsAutoReduced(isAuto);
+        try {
+          window.localStorage.setItem(EFFECTS_QUALITY_STORAGE_KEY, nextQuality);
+        } catch {
+          // ignore storage errors
+        }
+        if (isAuto) {
+          setChatMessages((prev) => [
+            ...prev.slice(-119),
+            {
+              id: `vfx-auto-${Date.now()}`,
+              channel: 'system',
+              sender: 'Realm',
+              text: 'Combat effects automatically switched to Low due to sustained low FPS.',
+              timestamp: Date.now(),
+            },
+          ]);
+        }
+      });
+      const unsubAutoQuality = engine.subscribeAutoQuality((state) => {
+        setGraphicsQuality(state.quality);
+        setEffectsQuality(state.effectsQuality);
+        setEffectsAutoReduced(state.effectsAutoReduced);
+        setAutoScaleStage(state.stage);
+      });
+      return () => {
+        unsubEffects();
+        unsubAutoQuality();
+        engine?.dispose();
+        engineRef.current = null;
+      };
+    } catch (err) {
+      console.error('Failed to initialize 3D engine:', err);
+      setEngineError(
+        err instanceof Error
+          ? err.message
+          : 'WebGL 3D graphics context could not be initialized on this device.'
+      );
+    }
+    return () => {
+      if (engine) {
+        engine.dispose();
+      }
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Sync live 3D Showcase Preview Hero when on character selection screen
+  useEffect(() => {
+    engineRef.current?.setShowcaseMode(!enteredWorld, previewVocation, previewAppearance);
+  }, [enteredWorld, previewVocation, previewAppearance]);
+
+  // Toggle scrollable document mode and pause background 3D loop when viewing the game website
+  useEffect(() => {
+    const isWebsite = !enteredWorld && viewMode === 'website';
+    document.documentElement.classList.toggle('website-mode', isWebsite);
+    engineRef.current?.setPaused(isWebsite);
+    return () => {
+      document.documentElement.classList.remove('website-mode');
+    };
+  }, [enteredWorld, viewMode]);
+
+  const navigateTo = useCallback((path: string) => {
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    if (window.location.pathname !== normalized) {
+      window.history.pushState({}, '', normalized);
+    }
+    setRoutePath(normalized);
+    if (normalized === '/play') {
+      setViewMode('game');
+    } else {
+      setViewMode('website');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = window.location.pathname || '/';
+      setRoutePath(next);
+      setViewMode(next === '/play' ? 'game' : 'website');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const refreshRealmSummary = useCallback(async () => {
+    try {
+      const summary = await portalApi.getSummary();
+      setRealmSummary(summary);
+    } catch {
+      // ignore background summary errors
+    }
+  }, []);
+
+  const refreshPortalAccount = useCallback(async () => {
+    try {
+      if (!getPortalAuthToken()) {
+        const sess = await portalApi.getSession();
+        if (sess.authenticated && sess.account) {
+          if (sess.token) setPortalAuthToken(sess.token);
+          setPortalAccount(sess.account);
+          setPortalCharacters(sess.characters || []);
+        }
+        return;
+      }
+      const res = await portalApi.getAccountMe();
+      setPortalAccount(res.account);
+      setPortalCharacters(res.characters || []);
+    } catch {
+      // token may have expired
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRealmSummary();
+    let cancelled = false;
+    void portalApi
+      .getSession()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.authenticated && res.account) {
+          if (res.token) setPortalAuthToken(res.token);
+          setPortalAccount(res.account);
+          setPortalCharacters(res.characters || []);
+        }
+      })
+      .catch(() => {
+        // ignore unauthenticated startup
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshRealmSummary]);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    try {
+      if (!document.fullscreenElement) {
+        void document.documentElement.requestFullscreen?.();
+      } else {
+        void document.exitFullscreen?.();
+      }
+    } catch {
+      // ignore unsupported fullscreen environments
+    }
+  }, []);
+
+  const handlePortalAuthenticated = useCallback(
+    (res: AuthSessionResponse, nextPath?: string) => {
+      setPortalAuthToken(res.token);
+      setPortalAccount(res.account);
+      setPortalCharacters(res.characters || []);
+      setAuthError(null);
+      if (!userRef.current) {
+        setSaveStatus('Account synced');
+      }
+      if (nextPath) {
+        navigateTo(nextPath);
+      }
+    },
+    [navigateTo]
+  );
+
+  // 2. Firebase Auth listener + load persistent Firestore characters & link Portal Bearer token
+  useEffect(() => {
+    const unsub = subscribeAuth(async (u) => {
+      setUser(u);
+      setAuthError(null);
+      if (u) {
+        setSaveStatus('Loading cloud profile...');
+        let cloudChars: CharacterData[] = [];
+        try {
+          cloudChars = await loadAllUserCharactersFromFirestore(u.uid);
+          const localBackups = listUnsavedCloudBackupsForUser(u.uid);
+          for (const backup of localBackups) {
+            const idx = cloudChars.findIndex((c) => c.id === backup.docId);
+            const existing = idx >= 0 ? cloudChars[idx] : null;
+            const backupSeq = Number(backup.character.saveSeq || 0);
+            const existingSeq = Number(existing?.saveSeq || 0);
+            const existingHasVault =
+              Boolean(existing) &&
+              ((existing!.bankGold || 0) > 0 ||
+                (Array.isArray(existing!.depot) && existing!.depot.length > 0) ||
+                (existing!.blessings || 0) > 0);
+            const backupHasVault =
+              (backup.character.bankGold || 0) > 0 ||
+              (Array.isArray(backup.character.depot) && backup.character.depot.length > 0) ||
+              (backup.character.blessings || 0) > 0;
+            const backupHasStarterBp =
+              Array.isArray(backup.character.backpack) &&
+              backup.character.backpack.some((s) => typeof s?.uid === 'string' && s.uid.startsWith('bp-'));
+            const backupIsAhead =
+              !existing ||
+              (backupSeq > 0 &&
+                (!existingHasVault || backupHasVault) &&
+                (!backupHasStarterBp || backup.character.xp > existing.xp) &&
+                (backup.character.xp > existing.xp ||
+                  (backup.character.xp === existing.xp && backup.character.level > existing.level) ||
+                  (backup.character.xp === existing.xp &&
+                    backup.character.level === existing.level &&
+                    backupSeq > existingSeq)));
+            if (backupIsAhead) {
+              if (idx >= 0) {
+                cloudChars[idx] = { ...backup.character, id: backup.docId, ownerUid: u.uid };
+              } else {
+                cloudChars.push({ ...backup.character, id: backup.docId, ownerUid: u.uid });
+              }
+              void saveCharacterCloudWithBackup(u.uid, backup.character, backup.docId, {
+                authoritative: true,
+              });
+            } else {
+              clearUnsavedCloudBackup(u.uid, backup.docId);
+            }
+          }
+          const primary = cloudChars.find((c) => c.id === u.uid) || cloudChars[0] || null;
+          setSavedCharacter(primary);
+          setSaveStatus(primary ? 'Cloud profile loaded' : 'Ready to save');
+        } catch (err) {
+          console.error(err);
+          const localBackups = listUnsavedCloudBackupsForUser(u.uid);
+          if (localBackups.length > 0) {
+            const primaryBackup = localBackups.find((b) => b.docId === u.uid) || localBackups[0];
+            setSavedCharacter({ ...primaryBackup.character, id: primaryBackup.docId, ownerUid: u.uid });
+            if ((primaryBackup.character.saveSeq || 0) > 0) {
+              void saveCharacterCloudWithBackup(u.uid, primaryBackup.character, primaryBackup.docId, {
+                authoritative: true,
+              });
+            }
+            setSaveStatus('Saved locally — retrying cloud...');
+          } else {
+            setSaveStatus('Cloud sync standby');
+          }
+        }
+        try {
+          const idToken = await u.getIdToken();
+          const linked = await portalApi.linkGoogleToken(idToken, cloudChars);
+          setPortalAuthToken(linked.token);
+          setPortalAccount(linked.account);
+          setPortalCharacters(linked.characters || []);
+          pendingGoogleLinkCharsRef.current = null;
+        } catch (err) {
+          pendingGoogleLinkCharsRef.current = cloudChars;
+          console.warn('Portal link sync deferred:', err instanceof Error ? err.message : err);
+        }
+      } else {
+        clearCloudRetryTimer();
+        pendingCloudSaveRef.current = null;
+        pendingGoogleLinkCharsRef.current = null;
+        cloudRetryAttemptRef.current = 0;
+        setSavedCharacter(null);
+        setSaveStatus(portalAccountRef.current ? 'Account synced' : 'Guest session');
+      }
+      setAuthLoading(false);
+    });
+    return unsub;
+  }, [clearCloudRetryTimer, saveCharacterCloudWithBackup]);
+
+  const pendingGoogleLinkCharsRef = useRef<CharacterData[] | null>(null);
+  useEffect(() => {
+    if (!wsConnected || !user || portalAccount || !pendingGoogleLinkCharsRef.current) return;
+    let cancelled = false;
+    const chars = pendingGoogleLinkCharsRef.current;
+    void user
+      .getIdToken()
+      .then((idToken) => portalApi.linkGoogleToken(idToken, chars))
+      .then((linked) => {
+        if (cancelled) return;
+        setPortalAuthToken(linked.token);
+        setPortalAccount(linked.account);
+        setPortalCharacters(linked.characters || []);
+        pendingGoogleLinkCharsRef.current = null;
+      })
+      .catch(() => {
+        // remain gracefully deferred until next reconnect or refresh
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wsConnected, user, portalAccount]);
+
+  // 3. Connect to Authoritative Node.js Multiplayer WebSocket Server
+  const connectMultiplayer = useCallback((initialChar: CharacterData, playerUid: string) => {
+    authoritativeCharIdRef.current = null;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws`;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      setWsConnected(true);
+      ws.send(
+        JSON.stringify({
+          type: 'join',
+          playerId: playerUid,
+          character: initialChar,
+          authToken: getPortalAuthToken() || undefined,
+          chaseMode: gameplayPrefsRef.current.chaseMode,
+          autoTargetNext: gameplayPrefsRef.current.autoTargetNext,
+        })
+      );
+    };
+
+    ws.onmessage = (ev) => {
+      let msg: Record<string, any>;
+      try {
+        msg = JSON.parse(String(ev.data));
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'init') {
+        const joinedChar = msg.character as CharacterData;
+        if (joinedChar && joinedChar.id === msg.playerId) {
+          authoritativeCharIdRef.current = joinedChar.id;
+          characterRef.current = joinedChar;
+        }
+        setSelfId(msg.playerId);
+        setCharacter(joinedChar);
+        setPortalCharacters((prev) =>
+          prev.map((pc) =>
+            pc.id === joinedChar.id
+              ? { ...pc, level: joinedChar.level, xp: joinedChar.xp, zone: joinedChar.zone, online: true }
+              : pc
+          )
+        );
+        if (!userRef.current && !portalAccountRef.current) {
+          writeGuestSession(msg.playerId, joinedChar);
+        }
+        setSelfTransform({ x: joinedChar.posX, z: joinedChar.posZ, rotY: 0 });
+        setOnlinePlayers(msg.players || []);
+        latestMonstersRef.current = msg.monsters || [];
+        setMonsters(msg.monsters || []);
+        setLootBags(msg.lootBags || []);
+        if (msg.chaseMode === 'follow' || msg.chaseMode === 'stand') setChaseMode(msg.chaseMode);
+        if (typeof msg.autoTargetNext === 'boolean') setAutoTargetNext(msg.autoTargetNext);
+        if (typeof msg.pvpEnabled === 'boolean') setPvpEnabled(msg.pvpEnabled);
+        if (msg.skull) setSkull(msg.skull as SkullTier);
+        if (typeof msg.skullUntil === 'number') setSkullUntil(msg.skullUntil);
+        if (msg.pvpFrags && typeof msg.pvpFrags.last24h === 'number') {
+          setPvpFrags({
+            last24h: msg.pvpFrags.last24h,
+            last7d: typeof msg.pvpFrags.last7d === 'number' ? msg.pvpFrags.last7d : 0,
+          });
+        }
+        if (typeof msg.combatLockUntil === 'number') setCombatLockUntil(msg.combatLockUntil);
+        if (typeof msg.respawnProtectedUntil === 'number') {
+          setRespawnProtectedUntil(msg.respawnProtectedUntil);
+        }
+        if (Array.isArray(msg.conditions)) setConditions(msg.conditions);
+        if (typeof msg.serverTime === 'number' && Number.isFinite(msg.serverTime)) {
+          const nextOffset = msg.serverTime - Date.now();
+          serverClockOffsetRef.current = nextOffset;
+          setServerClockOffsetMs(nextOffset);
+        }
+        if (msg.cooldowns) {
+          setSpellCooldowns(msg.cooldowns.spells || {});
+          setGroupCooldowns(msg.cooldowns.groups || {});
+        }
+        if (msg.dailyReward) {
+          const reward = msg.dailyReward as DailyLoginRewardPacket;
+          setDailyRewardBanner(reward);
+          soundEngine.playShopCoin();
+        }
+        const serverSeq = typeof joinedChar.saveSeq === 'number' ? joinedChar.saveSeq : 0;
+        if (
+          userRef.current &&
+          isCloudSyncableCharacterId(joinedChar.id, userRef.current.uid) &&
+          (msg.dailyReward || msg.runeMigrationNotice || serverSeq > getConfirmedCloudSaveSeq(joinedChar.id))
+        ) {
+          void saveCharacterCloudWithBackup(userRef.current.uid, joinedChar, joinedChar.id, {
+            authoritative: true,
+          });
+        }
+        const joinedFloor = normalizeFloor(joinedChar.floor ?? msg.floor ?? 0);
+        playerFloorRef.current = joinedFloor;
+        setPlayerFloor(joinedFloor);
+        engineRef.current?.setSelfIdentity(
+          msg.playerId,
+          joinedChar.vocation,
+          joinedChar.posX,
+          joinedChar.posZ,
+          joinedFloor
+        );
+        engineRef.current?.syncWorldState(msg.players || [], msg.monsters || [], msg.lootBags || []);
+        const savedTracked = readTrackedQuest(msg.playerId);
+        if (savedTracked) {
+          setTrackedQuestId(savedTracked);
+        } else {
+          const firstInProgress = QUESTS.find(
+            (q) => normalizeQuestProgress(q, joinedChar.quests[q.id]).status === 'in_progress'
+          );
+          if (firstInProgress) {
+            setTrackedQuestId(firstInProgress.id);
+          }
+        }
+      } else if (msg.type === 'world_tick') {
+        const nextPlayers = (msg.players || []) as NetworkPlayer[];
+        const nextMonsters = (msg.monsters || []) as NetworkMonster[];
+        latestMonstersRef.current = nextMonsters;
+
+        // Feed Three.js engine immediately at full server tick rate
+        engineRef.current?.syncWorldState(nextPlayers, nextMonsters);
+        if (Array.isArray(msg.effects) && msg.effects.length > 0) {
+          engineRef.current?.spawnCombatEffects(msg.effects);
+        }
+
+        // Throttle React HUD / Minimap state updates (4Hz) while 3D engine stays unthrottled at 10Hz
+        const nowTick = performance.now();
+        if (nowTick - lastHudTickSyncRef.current >= 250) {
+          lastHudTickSyncRef.current = nowTick;
+          setOnlinePlayers(nextPlayers);
+          setMonsters(nextMonsters);
+          const waterNear = engineRef.current?.isNearWater(6.5) || false;
+          setNearWater((prev) => (prev === waterNear ? prev : waterNear));
+          const me = nextPlayers.find((pl) => pl.id === playerUid);
+          if (me) {
+            const nextFloor = normalizeFloor(me.floor ?? playerFloorRef.current);
+            if (nextFloor !== playerFloorRef.current) {
+              playerFloorRef.current = nextFloor;
+              setPlayerFloor(nextFloor);
+              engineRef.current?.setFloor(nextFloor);
+            }
+            if (Array.isArray(me.conditions)) {
+              const nextConds = me.conditions;
+              setConditions((prev) => (prev.length === 0 && nextConds.length === 0 ? prev : nextConds));
+            }
+            const prevT = lastTransformRef.current;
+            if (Math.hypot(me.x - prevT.x, me.z - prevT.z) > 0.14 || Math.abs(me.rotY - prevT.rotY) > 0.08) {
+              lastTransformRef.current = { x: me.x, z: me.z, rotY: me.rotY };
+              setSelfTransform({ x: me.x, z: me.z, rotY: me.rotY });
+            }
+            setActiveWalkPath((prev) => {
+              if (prev.length === 0) return prev;
+              let idx = 0;
+              while (idx < prev.length && Math.hypot(prev[idx].x - me.x, prev[idx].z - me.z) <= 1.8) {
+                idx++;
+              }
+              if (idx === 0) return prev;
+              return idx >= prev.length ? [] : prev.slice(idx);
+            });
+          }
+        }
+      } else if (msg.type === 'path_preview') {
+        const nextPath = Array.isArray(msg.path) ? (msg.path as { x: number; z: number }[]) : [];
+        setActiveWalkPath(nextPath);
+      } else if (msg.type === 'self_sync') {
+        const prevQuests = characterRef.current.quests;
+        const updated = msg.character as CharacterData;
+        for (const qDef of QUESTS) {
+          const prevP = prevQuests[qDef.id];
+          const nextP = updated.quests[qDef.id];
+          if (nextP) {
+            if (nextP.status === 'completed' && prevP?.status !== 'completed') {
+              soundEngine.playQuest('complete');
+              break;
+            } else if (
+              prevP &&
+              ((nextP.stepIndex ?? 0) > (prevP.stepIndex ?? 0) ||
+                (nextP.status === 'in_progress' &&
+                  (nextP.stepProgress ?? 0) > (prevP.stepProgress ?? 0)))
+            ) {
+              soundEngine.playQuest('step');
+              break;
+            }
+          }
+        }
+        setCharacter(updated);
+        setPortalCharacters((prev) =>
+          prev.map((pc) =>
+            pc.id === updated.id
+              ? { ...pc, level: updated.level, xp: updated.xp, zone: updated.zone }
+              : pc
+          )
+        );
+        if (!userRef.current && !portalAccountRef.current) {
+          writeGuestSession(playerUid, updated);
+        }
+        if (typeof msg.pvpEnabled === 'boolean') setPvpEnabled(msg.pvpEnabled);
+        if (msg.skull) setSkull(msg.skull as SkullTier);
+        if (typeof msg.skullUntil === 'number') setSkullUntil(msg.skullUntil);
+        if (msg.pvpFrags && typeof msg.pvpFrags.last24h === 'number') {
+          setPvpFrags({
+            last24h: msg.pvpFrags.last24h,
+            last7d: typeof msg.pvpFrags.last7d === 'number' ? msg.pvpFrags.last7d : 0,
+          });
+        }
+        if (typeof msg.combatLockUntil === 'number') setCombatLockUntil(msg.combatLockUntil);
+        if (typeof msg.respawnProtectedUntil === 'number') {
+          setRespawnProtectedUntil(msg.respawnProtectedUntil);
+        }
+        if (typeof msg.autoAttack === 'boolean') setAutoAttack(msg.autoAttack);
+        if (msg.chaseMode === 'follow' || msg.chaseMode === 'stand') {
+          setChaseMode(msg.chaseMode);
+          writeGameplayPrefs({ ...gameplayPrefsRef.current, chaseMode: msg.chaseMode });
+        }
+        if (typeof msg.autoTargetNext === 'boolean') {
+          setAutoTargetNext(msg.autoTargetNext);
+          writeGameplayPrefs({ ...gameplayPrefsRef.current, autoTargetNext: msg.autoTargetNext });
+        }
+        if (Array.isArray(msg.conditions)) setConditions(msg.conditions);
+        if (typeof msg.serverTime === 'number' && Number.isFinite(msg.serverTime)) {
+          const nextOffset = msg.serverTime - Date.now();
+          if (Math.abs(nextOffset - serverClockOffsetRef.current) > 150) {
+            serverClockOffsetRef.current = nextOffset;
+            setServerClockOffsetMs(nextOffset);
+          }
+        }
+        if (msg.cooldowns) {
+          setSpellCooldowns(msg.cooldowns.spells || {});
+          setGroupCooldowns(msg.cooldowns.groups || {});
+        }
+        if ('targetId' in msg) {
+          setTargetId(msg.targetId);
+          setTargetKind(msg.targetKind);
+          engineRef.current?.setTargetId(msg.targetId);
+        }
+        const syncedFloor = normalizeFloor(msg.floor ?? updated.floor ?? playerFloorRef.current);
+        if (syncedFloor !== playerFloorRef.current) {
+          playerFloorRef.current = syncedFloor;
+          setPlayerFloor(syncedFloor);
+          engineRef.current?.setFloor(syncedFloor);
+        }
+      } else if (msg.type === 'floor_changed') {
+        const nextFloor = normalizeFloor(msg.floor ?? 0);
+        const nextX = typeof msg.x === 'number' ? msg.x : characterRef.current.posX;
+        const nextZ = typeof msg.z === 'number' ? msg.z : characterRef.current.posZ;
+        playerFloorRef.current = nextFloor;
+        setPlayerFloor(nextFloor);
+        lastTransformRef.current = { x: nextX, z: nextZ, rotY: lastTransformRef.current.rotY };
+        setSelfTransform({ x: nextX, z: nextZ, rotY: lastTransformRef.current.rotY });
+        setActiveWalkPath([]);
+        engineRef.current?.setSelfIdentity(playerUid, characterRef.current.vocation, nextX, nextZ, nextFloor);
+        soundEngine.playLootPickup();
+      } else if (msg.type === 'ship_traveled') {
+        const nextFloor = normalizeFloor(msg.floor ?? 0);
+        const nextX = typeof msg.x === 'number' ? msg.x : characterRef.current.posX;
+        const nextZ = typeof msg.z === 'number' ? msg.z : characterRef.current.posZ;
+        playerFloorRef.current = nextFloor;
+        setPlayerFloor(nextFloor);
+        lastTransformRef.current = { x: nextX, z: nextZ, rotY: lastTransformRef.current.rotY };
+        setSelfTransform({ x: nextX, z: nextZ, rotY: lastTransformRef.current.rotY });
+        setActiveWalkPath([]);
+        setNpcDialogue(null);
+        engineRef.current?.setSelfIdentity(playerUid, characterRef.current.vocation, nextX, nextZ, nextFloor);
+        soundEngine.playShopCoin();
+      } else if (msg.type === 'loot_spawn' && msg.bag) {
+        const bag = msg.bag as WorldLootBag;
+        setLootBags((prev) => (prev.some((b) => b.id === bag.id) ? prev : [...prev, bag]));
+        engineRef.current?.addLootBag(bag);
+        soundEngine.playLootDrop(bag.x, bag.z, Boolean(bag.hasRare));
+      } else if (msg.type === 'loot_update' && msg.bag) {
+        const bag = msg.bag as WorldLootBag;
+        setLootBags((prev) => prev.map((b) => (b.id === bag.id ? bag : b)));
+        engineRef.current?.updateLootBag(bag);
+        setCorpseBag((prev) => (prev && prev.id === bag.id ? bag : prev));
+      } else if (msg.type === 'loot_remove' && msg.bagId) {
+        setLootBags((prev) => prev.filter((b) => b.id !== msg.bagId));
+        engineRef.current?.removeLootBag(msg.bagId);
+        setCorpseBag((prev) => (prev && prev.id === msg.bagId ? null : prev));
+      } else if (msg.type === 'corpse_contents') {
+        const bag = (msg.bag || null) as WorldLootBag | null;
+        setCorpseBag(bag);
+        if (bag) soundEngine.playLootPickup();
+      } else if (msg.type === 'npc_dialogue' && msg.dialogue) {
+        setNpcDialogue(msg.dialogue as NpcDialoguePacket);
+      } else if (msg.type === 'player_death' && msg.summary) {
+        setDeathSummary(msg.summary as DeathSummary);
+        setTargetId(null);
+        setTargetKind(null);
+        setAutoAttack(false);
+        setCorpseBag(null);
+        engineRef.current?.setTargetId(null);
+      } else if (msg.type === 'chat' && msg.message) {
+        const cm = msg.message as ChatMessage;
+        setChatMessages((prev) => [...prev.slice(-49), cm]);
+        if (cm.senderId) {
+          engineRef.current?.emitSpeechBubble(cm.senderId, cm.text, Boolean(cm.isSpellWords));
+        }
+      } else if (msg.type === 'party_update') {
+        setParty(msg.party || null);
+      } else if (msg.type === 'party_invite_received') {
+        setPartyInvite({
+          partyId: msg.partyId,
+          fromId: msg.fromId,
+          fromName: msg.fromName,
+        });
+      } else if (msg.type === 'trade_update') {
+        setTrade(msg.trade || null);
+        if (msg.trade) openDrawerWindow('social');
+      } else if (msg.type === 'save_ack') {
+        if (msg.character) {
+          const ackChar = msg.character as CharacterData;
+          setCharacter(ackChar);
+          setPortalCharacters((prev) =>
+            prev.map((pc) =>
+              pc.id === ackChar.id
+                ? { ...pc, level: ackChar.level, xp: ackChar.xp, zone: ackChar.zone }
+                : pc
+            )
+          );
+          if (!userRef.current && !portalAccountRef.current) {
+            writeGuestSession(ackChar.id, ackChar);
+          }
+        }
+        const savedAtTs = typeof msg.savedAt === 'number' ? msg.savedAt : Date.now();
+        setSaveStatus(
+          `Saved ${new Date(savedAtTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        );
+      } else if (msg.type === 'logout_approved') {
+        const aid = typeof msg.actionId === 'string' ? msg.actionId : '';
+        const resolver = pendingLogoutRef.current.get(aid);
+        if (resolver) {
+          pendingLogoutRef.current.delete(aid);
+          resolver(true);
+        }
+      } else if (msg.type === 'logout_denied') {
+        const aid = typeof msg.actionId === 'string' ? msg.actionId : '';
+        const reason =
+          typeof msg.reason === 'string' ? msg.reason : 'Cannot log out while in combat!';
+        setLogoutBlockedMsg(reason);
+        const resolver = pendingLogoutRef.current.get(aid);
+        if (resolver) {
+          pendingLogoutRef.current.delete(aid);
+          resolver(false);
+        }
+      } else if (msg.type === 'kicked') {
+        authoritativeCharIdRef.current = null;
+        setAuthError(typeof msg.reason === 'string' ? msg.reason : 'Disconnected from realm.');
+        ws.onclose = null;
+        ws.close();
+        setWsConnected(false);
+        setEnteredWorld(false);
+      }
+    };
+
+    ws.onclose = () => {
+      authoritativeCharIdRef.current = null;
+      setWsConnected(false);
+      reconnectTimerRef.current = window.setTimeout(() => {
+        if (enteredWorldRef.current) {
+          connectMultiplayer(characterRef.current, playerUid);
+        }
+      }, 2500);
+    };
+  }, [saveCharacterCloudWithBackup]);
+
+  // Clean up WS & cloud retry timer on unmount
+  useEffect(() => {
+    return () => {
+      clearCloudRetryTimer();
+      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      }
+    };
+  }, [clearCloudRetryTimer]);
+
+  // 4. Periodic Cloud Firestore auto-save every 20s & universal explicit Save Progress
+  const persistToCloud = useCallback(async () => {
+    const activeUser = userRef.current;
+    const cid = selfIdRef.current;
+    if (!activeUser || !enteredWorldRef.current || !cid) return;
+    if (authoritativeCharIdRef.current !== cid || characterRef.current.id !== cid) return;
+    if (!isCloudSyncableCharacterId(cid, activeUser.uid)) return;
+    setSaveStatus('Saving...');
+    await saveCharacterCloudWithBackup(activeUser.uid, characterRef.current, cid, {
+      authoritative: true,
+    });
+  }, [saveCharacterCloudWithBackup]);
+
+  const handleSaveProgressNow = useCallback(async () => {
+    const cid = selfIdRef.current || characterRef.current.id;
+    const isAuthoritative = Boolean(
+      cid && authoritativeCharIdRef.current === cid && characterRef.current.id === cid
+    );
+    setSaveStatus('Saving...');
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      sendWs({ type: 'save_progress' });
+    }
+    let savedRemote = false;
+    let cloudOk = true;
+    try {
+      if (portalAccountRef.current && getPortalAuthToken() && cid && !cid.startsWith('guest_')) {
+        const res = await portalApi.saveCharacterProgress(cid);
+        if (res.character) {
+          setCharacter(res.character);
+          characterRef.current = res.character;
+          authoritativeCharIdRef.current = res.character.id;
+          setPortalCharacters((prev) =>
+            prev.map((pc) =>
+              pc.id === res.character!.id
+                ? {
+                    ...pc,
+                    level: res.character!.level,
+                    xp: res.character!.xp,
+                    zone: res.character!.zone,
+                  }
+                : pc
+            )
+          );
+        }
+        savedRemote = true;
+      }
+      const activeUser = userRef.current;
+      const canCloudSync = Boolean(
+        activeUser &&
+          cid &&
+          isCloudSyncableCharacterId(cid, activeUser.uid) &&
+          authoritativeCharIdRef.current === cid &&
+          characterRef.current.id === cid
+      );
+      if (canCloudSync && activeUser) {
+        cloudOk = await saveCharacterCloudWithBackup(activeUser.uid, characterRef.current, cid, {
+          authoritative: true,
+        });
+        savedRemote = cloudOk;
+      } else if (activeUser && !isAuthoritative) {
+        setSaveStatus('Syncing with server...');
+        return;
+      }
+      if (!savedRemote && cid && !activeUser && isAuthoritative) {
+        writeGuestSession(cid, characterRef.current);
+      }
+      if (cloudOk) {
+        setSaveStatus(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      }
+    } catch (err) {
+      console.error('Manual save error:', err);
+      const activeUser = userRef.current;
+      if (
+        activeUser &&
+        cid &&
+        isCloudSyncableCharacterId(cid, activeUser.uid) &&
+        authoritativeCharIdRef.current === cid &&
+        characterRef.current.id === cid
+      ) {
+        writeUnsavedCloudBackup(activeUser.uid, cid, characterRef.current);
+        setSaveStatus('Saved locally — retrying cloud...');
+      } else {
+        setSaveStatus('Save retry needed');
+      }
+    }
+  }, [sendWs, saveCharacterCloudWithBackup]);
+
+  const requestLogoutPermission = useCallback(async (): Promise<boolean> => {
+    const ws = wsRef.current;
+    if (!enteredWorldRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+      return true;
+    }
+    const actionId = `lo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return await new Promise<boolean>((resolve) => {
+      const timeout = window.setTimeout(() => {
+        pendingLogoutRef.current.delete(actionId);
+        resolve(true);
+      }, 2000);
+      pendingLogoutRef.current.set(actionId, (approved) => {
+        window.clearTimeout(timeout);
+        resolve(approved);
+      });
+      try {
+        ws.send(JSON.stringify({ type: 'request_logout', actionId }));
+      } catch {
+        window.clearTimeout(timeout);
+        pendingLogoutRef.current.delete(actionId);
+        resolve(true);
+      }
+    });
+  }, []);
+
+  const handlePortalLogout = useCallback(async () => {
+    if (enteredWorldRef.current) {
+      const allowed = await requestLogoutPermission();
+      if (!allowed) return;
+      await handleSaveProgressNow();
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      authoritativeCharIdRef.current = null;
+      setWsConnected(false);
+      setEnteredWorld(false);
+    }
+    try {
+      await portalApi.logout();
+    } catch {
+      // ignore
+    }
+    setPortalAuthToken(null);
+    setPortalAccount(null);
+    setPortalCharacters([]);
+    if (userRef.current) {
+      await signOutUser();
+    }
+    navigateTo('/');
+  }, [handleSaveProgressNow, navigateTo, requestLogoutPermission]);
+
+  useEffect(() => {
+    if (!user || !enteredWorld) return;
+    const id = window.setInterval(() => {
+      void persistToCloud();
+    }, 20_000);
+    return () => window.clearInterval(id);
+  }, [user, enteredWorld, persistToCloud]);
+
+  // Immediate debounced Firestore save whenever quest state changes (only after WS init)
+  const questsFingerprint = useMemo(() => JSON.stringify(character.quests), [character.quests]);
+  useEffect(() => {
+    if (!user || !enteredWorld) return;
+    if (!authoritativeCharIdRef.current || authoritativeCharIdRef.current !== character.id) return;
+    const t = window.setTimeout(() => {
+      void persistToCloud();
+    }, 650);
+    return () => window.clearTimeout(t);
+  }, [questsFingerprint, user, enteredWorld, character.id, persistToCloud]);
+
+  // Flush character progress to authoritative server on tab close / pagehide / background
+  useEffect(() => {
+    if (!enteredWorld) return;
+    const flushOnHide = () => {
+      const cid = selfIdRef.current || characterRef.current.id;
+      const isAuthoritative = Boolean(
+        cid && authoritativeCharIdRef.current === cid && characterRef.current.id === cid
+      );
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify({ type: 'save_progress' }));
+        } catch {
+          // ignore
+        }
+      }
+      if (portalAccountRef.current && getPortalAuthToken() && cid && !cid.startsWith('guest_')) {
+        const token = getPortalAuthToken();
+        const headers: Record<string, string> = {
+          'X-Requested-With': 'EternalRealmsPortal',
+        };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        try {
+          void fetch(`/api/account/characters/${encodeURIComponent(cid)}/save`, {
+            method: 'POST',
+            keepalive: true,
+            credentials: 'include',
+            headers,
+          });
+        } catch {
+          // ignore unload fetch errors
+        }
+      } else if (!userRef.current && cid && isAuthoritative) {
+        writeGuestSession(cid, characterRef.current);
+      }
+      if (
+        isAuthoritative &&
+        userRef.current &&
+        cid &&
+        isCloudSyncableCharacterId(cid, userRef.current.uid)
+      ) {
+        writeUnsavedCloudBackup(userRef.current.uid, cid, characterRef.current);
+        void saveCharacterCloudWithBackup(userRef.current.uid, characterRef.current, cid, {
+          authoritative: true,
+        });
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushOnHide();
+    };
+    window.addEventListener('pagehide', flushOnHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushOnHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [enteredWorld, saveCharacterCloudWithBackup]);
+
+  // Auto-resume saved guest session only when user directly visits /play
+  useEffect(() => {
+    if (authLoading || user || portalAccount || enteredWorld || guestResumedRef.current) return;
+    if (routePath !== '/play') return;
+    const saved = readGuestSession();
+    if (!saved) return;
+    guestResumedRef.current = true;
+    setCharacter(saved.character);
+    setSelfTransform({ x: saved.character.posX, z: saved.character.posZ, rotY: 0 });
+    setActiveWalkPath([]);
+    setSelfId(saved.playerId);
+    setTrackedQuestId(readTrackedQuest(saved.playerId));
+    setEnteredWorld(true);
+    connectMultiplayer(saved.character, saved.playerId);
+  }, [authLoading, user, portalAccount, routePath, enteredWorld, connectMultiplayer]);
+
+  // Enter World handler
+  const handleEnterWorld = async (
+    name: string,
+    vocation: VocationId,
+    useSaved: boolean,
+    appearance?: CharacterAppearance
+  ) => {
+    setAuthError(null);
+    authoritativeCharIdRef.current = null;
+    const activeUser = userRef.current;
+    const activePortal = portalAccountRef.current;
+
+    if (useSaved && savedCharacter) {
+      const uid = savedCharacter.id || activeUser?.uid || `guest_${Math.random().toString(36).slice(2, 10)}`;
+      const chosenChar: CharacterData = {
+        ...savedCharacter,
+        id: uid,
+        ownerUid: activePortal?.id || activeUser?.uid || uid,
+        appearance: sanitizeAppearance(appearance ?? savedCharacter.appearance, savedCharacter.vocation),
+      };
+      setCharacter(chosenChar);
+      setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
+      setActiveWalkPath([]);
+      setSelfId(uid);
+      selfIdRef.current = uid;
+      setTrackedQuestId(readTrackedQuest(uid));
+      navigateTo('/play');
+      setEnteredWorld(true);
+      connectMultiplayer(chosenChar, uid);
+      return;
+    }
+
+    if (activePortal || activeUser) {
+      try {
+        const cleanApp = sanitizeAppearance(appearance, vocation);
+        const created = await portalApi.createCharacter({
+          name: name.trim() || 'Adventurer',
+          vocation,
+          appearance: cleanApp,
+        });
+        setPortalCharacters(created.characters || []);
+        const newChar = created.character;
+        setCharacter(newChar);
+        setSelfTransform({ x: newChar.posX, z: newChar.posZ, rotY: 0 });
+        setActiveWalkPath([]);
+        setSelfId(newChar.id);
+        selfIdRef.current = newChar.id;
+        setTrackedQuestId(readTrackedQuest(newChar.id));
+        navigateTo('/play');
+        setEnteredWorld(true);
+        connectMultiplayer(newChar, newChar.id);
+        if (activeUser && isCloudSyncableCharacterId(newChar.id, activeUser.uid)) {
+          void saveCharacterCloudWithBackup(activeUser.uid, newChar, newChar.id, {
+            allowNew: true,
+          }).then((ok) => {
+            if (ok && !savedCharacter) setSavedCharacter(newChar);
+          });
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Could not create character.');
+      }
+      return;
+    }
+
+    const uid = `guest_${Math.random().toString(36).slice(2, 10)}`;
+    const chosenChar = createStarterCharacter(uid, name, vocation, appearance);
+    setCharacter(chosenChar);
+    setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
+    setActiveWalkPath([]);
+    setSelfId(uid);
+    selfIdRef.current = uid;
+    setTrackedQuestId(readTrackedQuest(uid));
+    writeGuestSession(uid, chosenChar);
+    navigateTo('/play');
+    setEnteredWorld(true);
+    connectMultiplayer(chosenChar, uid);
+  };
+
+  // Launch an existing Portal Account character directly into 3D Eldoria
+  const handlePlayAccountCharacter = useCallback(
+    (charId: string) => {
+      const ac = portalCharacters.find((c) => c.id === charId);
+      if (!ac) return;
+      setAuthError(null);
+      authoritativeCharIdRef.current = null;
+      const stub = createStarterCharacter(
+        portalAccount?.id || ac.id,
+        ac.name,
+        ac.vocation,
+        ac.appearance
+      );
+      stub.id = ac.id;
+      stub.level = ac.level;
+      stub.xp = ac.xp;
+      setCharacter(stub);
+      setSelfTransform({ x: stub.posX, z: stub.posZ, rotY: 0 });
+      setActiveWalkPath([]);
+      setSelfId(ac.id);
+      selfIdRef.current = ac.id;
+      setTrackedQuestId(readTrackedQuest(ac.id));
+      navigateTo('/play');
+      setEnteredWorld(true);
+      connectMultiplayer(stub, ac.id);
+    },
+    [portalCharacters, portalAccount?.id, navigateTo, connectMultiplayer]
+  );
+
+  const handleExitWorldToPortal = useCallback(
+    async (targetPath = '/') => {
+      const allowed = await requestLogoutPermission();
+      if (!allowed) return;
+      await handleSaveProgressNow();
+      authoritativeCharIdRef.current = null;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setWsConnected(false);
+      setEnteredWorld(false);
+      navigateTo(targetPath);
+      void refreshRealmSummary();
+      void refreshPortalAccount();
+    },
+    [handleSaveProgressNow, navigateTo, refreshRealmSummary, refreshPortalAccount, requestLogoutPermission]
+  );
+
+  // Nearest Loot Bag for 1-tap mobile Loot button (floor-scoped)
+  const nearbyLootBag = useMemo(() => {
+    let best: WorldLootBag | null = null;
+    let bestDist = 6.5;
+    for (const bag of lootBags) {
+      if (normalizeFloor(bag.floor) !== playerFloor) continue;
+      const d = Math.hypot(bag.x - character.posX, bag.z - character.posZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = bag;
+      }
+    }
+    return best;
+  }, [lootBags, character.posX, character.posZ, playerFloor]);
+
+  // Nearest Stair Portal for 1-tap Ascend/Descend button
+  const nearbyStairPortal = useMemo(
+    () => findStairPortalNear(selfTransform.x, selfTransform.z, playerFloor, 2.8),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
+
+  // Nearest NPC within conversation reach for 1-tap Talk button
+  const nearbyNpc = useMemo(() => {
+    const activeFloor = normalizeFloor(playerFloor);
+    let best: (typeof WORLD_NPCS)[number] | null = null;
+    let bestDist = 5.5;
+    for (const npc of WORLD_NPCS) {
+      if (normalizeFloor(npc.floor) !== activeFloor) continue;
+      const d = Math.hypot(npc.x - selfTransform.x, npc.z - selfTransform.z);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = npc;
+      }
+    }
+    return best;
+  }, [selfTransform.x, selfTransform.z, playerFloor]);
+
+  // Selected Target Info
+  const targetInfo = useMemo(() => {
+    if (!targetId) return null;
+    if (targetKind === 'monster') {
+      const m = monsters.find((x) => x.id === targetId && x.state !== 'dead');
+      if (!m) return null;
+      return {
+        name: m.name,
+        level: m.level,
+        hp: m.hp,
+        maxHp: m.maxHp,
+        dist: Math.hypot(m.x - character.posX, m.z - character.posZ),
+        isPlayer: false,
+        skull: 'none' as SkullTier,
+      };
+    }
+    if (targetKind === 'player') {
+      const p = onlinePlayers.find((x) => x.id === targetId);
+      if (!p) return null;
+      return {
+        name: p.name,
+        level: p.level,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        dist: Math.hypot(p.x - character.posX, p.z - character.posZ),
+        isPlayer: true,
+        skull: p.skull,
+      };
+    }
+    return null;
+  }, [targetId, targetKind, monsters, onlinePlayers, character.posX, character.posZ]);
+
+  // Target Next Living Monster helper (floor-scoped)
+  const targetNearestMonster = useCallback(() => {
+    const liveMonsters = latestMonstersRef.current;
+    const activeFloor = playerFloorRef.current;
+    let best: NetworkMonster | null = null;
+    let bestDist = 24;
+    for (const m of liveMonsters) {
+      if (m.state === 'dead' || m.id === targetId) continue;
+      if (normalizeFloor(m.floor) !== activeFloor) continue;
+      const d = Math.hypot(m.x - characterRef.current.posX, m.z - characterRef.current.posZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = m;
+      }
+    }
+    if (!best) {
+      for (const m of liveMonsters) {
+        if (m.state === 'dead') continue;
+        if (normalizeFloor(m.floor) !== activeFloor) continue;
+        const d = Math.hypot(m.x - characterRef.current.posX, m.z - characterRef.current.posZ);
+        if (d < bestDist) {
+          bestDist = d;
+          best = m;
+        }
+      }
+    }
+    if (best) {
+      soundEngine.playWeaponDraw();
+      setTargetId(best.id);
+      setTargetKind('monster');
+      setAutoAttack(true);
+      engineRef.current?.setTargetId(best.id);
+      sendWs({ type: 'target', targetId: best.id, targetKind: 'monster', autoAttack: true });
+    }
+  }, [targetId, sendWs]);
+
+  // Vocation Spells (exclude exura which has dedicated Heal button)
+  const vocationSpells = useMemo(() => {
+    const voc = VOCATIONS[character.vocation];
+    return voc.spells.filter((id) => id !== 'exura').map((id) => SPELLS[id]).filter(Boolean);
+  }, [character.vocation]);
+
+  const updateChaseMode = useCallback(
+    (mode: 'follow' | 'stand') => {
+      setChaseMode(mode);
+      sendWs({ type: 'set_combat_options', chaseMode: mode });
+    },
+    [sendWs]
+  );
+
+  const updateAutoTargetNext = useCallback(
+    (enabled: boolean) => {
+      setAutoTargetNext(enabled);
+      sendWs({ type: 'set_combat_options', autoTargetNext: enabled });
+    },
+    [sendWs]
+  );
+
+  const clearTarget = useCallback(() => {
+    setTargetId(null);
+    setTargetKind(null);
+    setAutoAttack(false);
+    engineRef.current?.setTargetId(null);
+    sendWs({ type: 'clear_target' });
+  }, [sendWs]);
+
+  const handleMapWalk = useCallback(
+    (x: number, z: number) => {
+      engineRef.current?.showMoveMarker(x, z);
+      sendWs({ type: 'click_move', x, z });
+    },
+    [sendWs]
+  );
+
+  const handleCancelWalk = useCallback(() => {
+    setActiveWalkPath([]);
+    sendWs({ type: 'cancel_move' });
+  }, [sendWs]);
+
+  // Quest Guidance Handlers (Single Tracked Quest + Auto-Walk + NPC Interact)
+  const activeCharKey = selfId || character.id;
+
+  const handleTrackQuest = useCallback(
+    (questId: string | null) => {
+      setTrackedQuestId(questId);
+      writeTrackedQuest(activeCharKey, questId);
+    },
+    [activeCharKey]
+  );
+
+  const handleAcceptQuest = useCallback(
+    (questId: string) => {
+      soundEngine.playQuest('accept');
+      setTrackedQuestId(questId);
+      writeTrackedQuest(activeCharKey, questId);
+      sendWs({ type: 'accept_quest', questId });
+    },
+    [activeCharKey, sendWs]
+  );
+
+  const handleWalkToQuest = useCallback(
+    (x: number, z: number) => {
+      engineRef.current?.showMoveMarker(x, z);
+      sendWs({ type: 'click_move', x, z, stopBeforeCombat: true });
+    },
+    [sendWs]
+  );
+
+  const hasFishingRod = useMemo(
+    () => character.backpack.some((s) => s.itemId === 'fishing_rod'),
+    [character.backpack]
+  );
+
+  const handleInteractNpc = useCallback(
+    (npcId: string) => {
+      soundEngine.playNpcGreet();
+      sendWs({ type: 'npc_dialogue', npcId, keyword: 'hi' });
+    },
+    [sendWs]
+  );
+
+  // Derive active 3D & Minimap quest target from tracked quest
+  const activeQuestTarget = useMemo(() => {
+    if (!enteredWorld || !trackedQuestId) return null;
+    const def = QUESTS.find((q) => q.id === trackedQuestId);
+    if (!def) return null;
+    const { progress, step } = getActiveQuestStep(def, character.quests[def.id]);
+    if (progress.status !== 'in_progress' || !step) return null;
+    if (step.type === 'use_item') return null;
+    return {
+      x: step.targetX,
+      z: step.targetZ,
+      label: step.targetLabel || step.title,
+    };
+  }, [enteredWorld, trackedQuestId, character.quests]);
+
+  // Sync active quest target to 3D GameEngine (arrow + glowing beacon)
+  useEffect(() => {
+    engineRef.current?.setQuestGuideTarget(activeQuestTarget);
+  }, [activeQuestTarget]);
+
+  // Auto-switch or clear trackedQuestId once the tracked quest completes
+  useEffect(() => {
+    if (!trackedQuestId) return;
+    const def = QUESTS.find((q) => q.id === trackedQuestId);
+    if (!def) return;
+    const prog = normalizeQuestProgress(def, character.quests[def.id]);
+    if (prog.status === 'completed') {
+      const nextInProgress = QUESTS.find(
+        (q) => q.id !== trackedQuestId && normalizeQuestProgress(q, character.quests[q.id]).status === 'in_progress'
+      );
+      const nextId = nextInProgress ? nextInProgress.id : null;
+      setTrackedQuestId(nextId);
+      writeTrackedQuest(activeCharKey, nextId);
+    }
+  }, [trackedQuestId, character.quests, activeCharKey]);
+
+  const handleJoystickChange = useCallback((dx: number, dy: number) => {
+    engineRef.current?.setJoystick(dx, dy);
+  }, []);
+
+  const handleBringToFront = useCallback((id: HudElementId) => {
+    setHudLayout((prev) => {
+      const item = prev.items[id];
+      if (!item) return prev;
+      let nextTop = prev.topZ + 1;
+      const nextItems = { ...prev.items };
+      if (nextTop > 74) {
+        const sorted = (Object.keys(nextItems) as HudElementId[]).sort(
+          (a, b) => (nextItems[a].zIndex || 20) - (nextItems[b].zIndex || 20)
+        );
+        sorted.forEach((key, idx) => {
+          nextItems[key] = { ...nextItems[key], zIndex: 20 + idx };
+        });
+        nextTop = 20 + sorted.length;
+      }
+      nextItems[id] = { ...nextItems[id], zIndex: nextTop };
+      return {
+        ...prev,
+        topZ: nextTop,
+        items: nextItems,
+      };
+    });
+  }, []);
+
+  const handleUpdateHudLayout = useCallback(
+    (id: HudElementId, patch: Partial<HudElementLayout>) => {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      setHudLayout((prev) => {
+        const current = prev.items[id];
+        if (!current) return prev;
+        return clampLayoutState(
+          {
+            ...prev,
+            items: {
+              ...prev.items,
+              [id]: { ...current, ...patch },
+            },
+          },
+          vw,
+          vh
+        );
+      });
+    },
+    []
+  );
+
+  const handleResetHudElement = useCallback((id: HudElementId) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    setHudLayout((prev) => {
+      const defaults = getDefaultHudLayout(prev.bucket, vw, vh);
+      const defItem = defaults.items[id];
+      if (!defItem) return prev;
+      return clampLayoutState(
+        {
+          ...prev,
+          items: {
+            ...prev.items,
+            [id]: { ...defItem, open: prev.items[id]?.open },
+          },
+        },
+        vw,
+        vh
+      );
+    });
+  }, []);
+
+  const handleResetAllHud = useCallback(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    clearAllSavedHudLayouts();
+    setSelectedHudId(null);
+    setHudLayout(getDefaultHudLayout(detectHudBucket(vw, vh), vw, vh));
+    setPotionFeedbackMsg({ text: 'HUD layout reset to clean defaults.', kind: 'info' });
+  }, []);
+
+  const openDrawerWindow = useCallback((tab: DrawerTab) => {
+    setActiveDrawer(tab);
+    if (!tab) return;
+    const winId = TAB_TO_WINDOW_ID[tab];
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    setHudLayout((prev) => {
+      const target = prev.items[winId];
+      if (!target) return prev;
+      let nextTop = prev.topZ + 1;
+      const nextItems = { ...prev.items };
+      if (nextTop > 74) {
+        const sorted = (Object.keys(nextItems) as HudElementId[]).sort(
+          (a, b) => (nextItems[a].zIndex || 20) - (nextItems[b].zIndex || 20)
+        );
+        sorted.forEach((key, idx) => {
+          nextItems[key] = { ...nextItems[key], zIndex: 20 + idx };
+        });
+        nextTop = 20 + sorted.length;
+      }
+      nextItems[winId] = {
+        ...nextItems[winId],
+        open: true,
+        visible: true,
+        minimized: false,
+        zIndex: nextTop,
+      };
+      return clampLayoutState({ ...prev, topZ: nextTop, items: nextItems }, vw, vh);
+    });
+  }, []);
+
+  const toggleHudWindow = useCallback((winId: HudWindowId) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    setHudLayout((prev) => {
+      const cur = prev.items[winId];
+      if (!cur) return prev;
+      const isCurrentlyOpen = Boolean(cur.open && cur.visible && !cur.minimized);
+      if (isCurrentlyOpen) {
+        return {
+          ...prev,
+          items: {
+            ...prev.items,
+            [winId]: { ...cur, open: false },
+          },
+        };
+      }
+      let nextTop = prev.topZ + 1;
+      const nextItems = { ...prev.items };
+      if (nextTop > 74) {
+        const sorted = (Object.keys(nextItems) as HudElementId[]).sort(
+          (a, b) => (nextItems[a].zIndex || 20) - (nextItems[b].zIndex || 20)
+        );
+        sorted.forEach((key, idx) => {
+          nextItems[key] = { ...nextItems[key], zIndex: 20 + idx };
+        });
+        nextTop = 20 + sorted.length;
+      }
+      nextItems[winId] = {
+        ...nextItems[winId],
+        open: true,
+        visible: true,
+        minimized: false,
+        zIndex: nextTop,
+      };
+      return clampLayoutState({ ...prev, topZ: nextTop, items: nextItems }, vw, vh);
+    });
+  }, []);
+
+  const closeHudWindow = useCallback((winId: HudWindowId) => {
+    setHudLayout((prev) => {
+      const cur = prev.items[winId];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        items: {
+          ...prev.items,
+          [winId]: { ...cur, open: false },
+        },
+      };
+    });
+    const tab = WINDOW_TO_TAB[winId];
+    setActiveDrawer((prev) => (prev === tab ? null : prev));
+  }, []);
+
+  const handleToggleEditHud = useCallback(() => {
+    setEditHudMode((prev) => {
+      if (prev) setSelectedHudId(null);
+      return !prev;
+    });
+  }, []);
+
+  const handleUseQuickPotion = useCallback(
+    (itemId: HudPotionItemId) => {
+      const now = Date.now();
+      if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
+        return;
+      }
+      const def = ITEMS[itemId];
+      if (!def) return;
+      const charNow = characterRef.current;
+      if (def.minLevel && charNow.level < def.minLevel) {
+        setPotionFeedbackMsg({
+          text: `${def.name} requires Level ${def.minLevel}.`,
+          kind: 'error',
+        });
+        return;
+      }
+      const slot = charNow.backpack.find((s) => s.itemId === itemId && s.qty > 0);
+      if (!slot) {
+        setPotionFeedbackMsg({
+          text: `No ${def.name} remaining in your backpack.`,
+          kind: 'error',
+        });
+        return;
+      }
+      lastPotionClientAtRef.current = now;
+      setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
+      soundEngine.playPotion();
+      sendWs({ type: 'use_item', uid: slot.uid });
+    },
+    [potionCooldownUntil, sendWs]
+  );
+
+  const makeLiveDragHandlers = useCallback(
+    (id: HudElementId, layout: HudElementLayout) => ({
+      onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+        if (editHudMode) return;
+        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+        if ((e.target as HTMLElement).closest('button,input,select,a')) return;
+        e.stopPropagation();
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        handleBringToFront(id);
+        liveDragRef.current = {
+          id,
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startX: layout.x,
+          startY: layout.y,
+        };
+      },
+      onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+        const d = liveDragRef.current;
+        if (!d || d.id !== id || d.pointerId !== e.pointerId) return;
+        e.stopPropagation();
+        handleUpdateHudLayout(id, {
+          x: Math.round(d.startX + (e.clientX - d.startClientX)),
+          y: Math.round(d.startY + (e.clientY - d.startClientY)),
+        });
+      },
+      onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+        const d = liveDragRef.current;
+        if (!d || d.id !== id || d.pointerId !== e.pointerId) return;
+        e.stopPropagation();
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        liveDragRef.current = null;
+      },
+      onPointerCancel: (e: React.PointerEvent<HTMLElement>) => {
+        const d = liveDragRef.current;
+        if (!d || d.id !== id || d.pointerId !== e.pointerId) return;
+        liveDragRef.current = null;
+      },
+    }),
+    [editHudMode, handleBringToFront, handleUpdateHudLayout]
+  );
+
+  const handleOpenBag = useCallback(() => openDrawerWindow('backpack'), [openDrawerWindow]);
+  const handleOpenQuestLog = useCallback(() => openDrawerWindow('quests'), [openDrawerWindow]);
+  const handleCloseDrawer = useCallback(() => {
+    setActiveDrawer((prev) => {
+      if (prev) {
+        const winId = TAB_TO_WINDOW_ID[prev];
+        setHudLayout((layoutPrev) => {
+          const cur = layoutPrev.items[winId];
+          if (!cur) return layoutPrev;
+          return {
+            ...layoutPrev,
+            items: {
+              ...layoutPrev.items,
+              [winId]: { ...cur, open: false },
+            },
+          };
+        });
+      }
+      return null;
+    });
+  }, []);
+  const handleTogglePerfMonitor = useCallback(() => {
+    setShowPerfMonitor((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PERF_MONITOR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  const handleToggleBattleList = useCallback(() => {
+    setBattleListOpen((v) => !v);
+    setHudLayout((prev) => {
+      const bl = prev.items.battle_list;
+      if (!bl) return prev;
+      return {
+        ...prev,
+        items: {
+          ...prev.items,
+          battle_list: { ...bl, minimized: !bl.minimized },
+        },
+      };
+    });
+  }, []);
+  const handleSelectBattleMonster = useCallback(
+    (id: string) => {
+      soundEngine.playWeaponDraw();
+      setTargetId(id);
+      setTargetKind('monster');
+      setAutoAttack(true);
+      engineRef.current?.setTargetId(id);
+      sendWs({ type: 'target', targetId: id, targetKind: 'monster', autoAttack: true });
+    },
+    [sendWs]
+  );
+  const handleSelectBattlePlayer = useCallback(
+    (id: string) => {
+      soundEngine.playWeaponDraw();
+      setTargetId(id);
+      setTargetKind('player');
+      setAutoAttack(true);
+      engineRef.current?.setTargetId(id);
+      sendWs({ type: 'target', targetId: id, targetKind: 'player', autoAttack: true });
+    },
+    [sendWs]
+  );
+  const handleCastSpell = useCallback(
+    (spellId: string) => {
+      sendWs({ type: 'cast_spell', spellId });
+    },
+    [sendWs]
+  );
+
+  const handleQualityChange = useCallback((rawQ: GraphicsQuality) => {
+    const q = normalizeGraphicsQuality(rawQ);
+    setGraphicsQuality(q);
+    setAutoScaleStage('none');
+    engineRef.current?.setQuality(q, false);
+    try {
+      window.localStorage.setItem(QUALITY_STORAGE_KEY, q);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleEffectsQualityChange = useCallback((q: EffectsQuality) => {
+    setEffectsQuality(q);
+    setEffectsAutoReduced(false);
+    engineRef.current?.setEffectsQuality(q, false);
+    try {
+      window.localStorage.setItem(EFFECTS_QUALITY_STORAGE_KEY, q);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleFpsCapChange = useCallback((cap: FpsCapOption) => {
+    setFpsCap(cap);
+    engineRef.current?.setFpsCap(cap);
+    try {
+      window.localStorage.setItem(FPS_CAP_STORAGE_KEY, String(cap));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // PC Keyboard Shortcuts (Space = Attack, ESC = Clear Target, Tab = Next Target, M = World Map, F3 = Perf Monitor)
+  useEffect(() => {
+    const onPerfKey = (e: KeyboardEvent) => {
+      if (e.code === 'F3') {
+        e.preventDefault();
+        handleTogglePerfMonitor();
+      }
+    };
+    window.addEventListener('keydown', onPerfKey);
+    return () => window.removeEventListener('keydown', onPerfKey);
+  }, []);
+
+  useEffect(() => {
+    if (!enteredWorld) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') {
+        return;
+      }
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (editHudMode) {
+          setEditHudMode(false);
+          setSelectedHudId(null);
+        } else if (worldMapOpen) {
+          setWorldMapOpen(false);
+        } else {
+          clearTarget();
+        }
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        setWorldMapOpen((prev) => !prev);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        if (!autoAttack && targetId) soundEngine.playWeaponDraw();
+        sendWs({ type: 'toggle_attack' });
+      } else if (e.code === 'Tab') {
+        e.preventDefault();
+        targetNearestMonster();
+      } else if (e.code === 'KeyH') {
+        sendWs({ type: 'cast_spell', spellId: 'exura' });
+      } else if (e.code === 'Digit1' && vocationSpells[0]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[0].id });
+      } else if (e.code === 'Digit2' && vocationSpells[1]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[1].id });
+      } else if (e.code === 'Digit3' && vocationSpells[2]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[2].id });
+      } else if (e.code === 'Digit4' && vocationSpells[3]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[3].id });
+      } else if (e.code === 'Digit5' && vocationSpells[4]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[4].id });
+      } else if (e.code === 'Digit6' && vocationSpells[5]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[5].id });
+      } else if (e.code === 'Digit7' && vocationSpells[6]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[6].id });
+      } else if (e.code === 'Digit8' && vocationSpells[7]) {
+        sendWs({ type: 'cast_spell', spellId: vocationSpells[7].id });
+      } else if (e.code === 'KeyE' && nearbyLootBag) {
+        soundEngine.playLoot();
+        if (nearbyLootBag.isDroppedItem) {
+          sendWs({ type: 'loot_pickup', bagId: nearbyLootBag.id });
+        } else {
+          sendWs({ type: 'corpse_open', bagId: nearbyLootBag.id });
+        }
+      } else if (e.code === 'KeyE' && nearbyStairPortal) {
+        sendWs({ type: 'use_stairs' });
+      } else if (e.code === 'KeyE' && nearbyNpc) {
+        handleInteractNpc(nearbyNpc.id);
+      } else if (e.code === 'KeyB') {
+        toggleHudWindow('win_backpack');
+      } else if (e.code === 'KeyK') {
+        toggleHudWindow('win_skills');
+      } else if (e.code === 'KeyL') {
+        toggleHudWindow('win_quests');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    enteredWorld,
+    editHudMode,
+    worldMapOpen,
+    clearTarget,
+    sendWs,
+    targetNearestMonster,
+    vocationSpells,
+    nearbyLootBag,
+    nearbyStairPortal,
+    nearbyNpc,
+    handleInteractNpc,
+    toggleHudWindow,
+  ]);
+
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = chatInput.trim();
+    if (!trimmed) return;
+    sendWs({ type: 'chat', channel: chatChannel, text: trimmed });
+    setChatInput('');
+  };
+
+  const zoneInfo = ZONES[character.zone] || ZONES.eldoria;
+  const landmarkName = getLandmarkAt(character.posX, character.posZ, playerFloor);
+  const hpPct = Math.max(0, Math.min(100, (character.hp / Math.max(1, character.maxHp)) * 100));
+  const mpPct = Math.max(0, Math.min(100, (character.mp / Math.max(1, character.maxMp)) * 100));
+  const prevXp = xpForLevel(character.level);
+  const nextXp = xpForLevel(character.level + 1);
+  const xpPct = Math.max(0, Math.min(100, ((character.xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100));
+  const usedCap = useMemo(() => computeCarriedWeight(character), [character]);
+  const maxCap = useMemo(
+    () => getMaxCapacity(character.vocation, character.level),
+    [character.vocation, character.level]
+  );
+
+  const showingWebsite = !enteredWorld && viewMode === 'website';
+
+  const renderPortalRoute = () => {
+    if (routePath === '/news') {
+      return <NewsPage />;
+    }
+    if (routePath === '/register') {
+      return (
+        <AuthPages
+          mode="register"
+          onAuthenticated={handlePortalAuthenticated}
+          onGoogleSignIn={async () => {
+            await signInWithGoogle();
+          }}
+          onNavigate={navigateTo}
+        />
+      );
+    }
+    if (routePath === '/login') {
+      return (
+        <AuthPages
+          mode="login"
+          onAuthenticated={handlePortalAuthenticated}
+          onGoogleSignIn={async () => {
+            await signInWithGoogle();
+          }}
+          onNavigate={navigateTo}
+        />
+      );
+    }
+    if (routePath === '/account') {
+      return (
+        <AccountPage
+          account={portalAccount}
+          characters={portalCharacters}
+          onRefreshAccount={refreshPortalAccount}
+          onLogout={handlePortalLogout}
+          onPlayCharacter={handlePlayAccountCharacter}
+          onNavigate={navigateTo}
+        />
+      );
+    }
+    if (routePath === '/characters' || routePath.startsWith('/characters/')) {
+      const charParam = routePath.startsWith('/characters/')
+        ? decodeURIComponent(routePath.slice('/characters/'.length))
+        : undefined;
+      return <CharactersPage selectedNameOrId={charParam} onNavigate={navigateTo} />;
+    }
+    if (routePath === '/highscores') {
+      return <HighscoresPage onNavigate={navigateTo} />;
+    }
+    if (routePath === '/guilds' || routePath.startsWith('/guilds/')) {
+      const gid = routePath.startsWith('/guilds/')
+        ? decodeURIComponent(routePath.slice('/guilds/'.length))
+        : null;
+      return (
+        <GuildsPage
+          guildId={gid}
+          account={portalAccount}
+          accountCharacters={portalCharacters}
+          onNavigate={navigateTo}
+          onRefreshAccount={refreshPortalAccount}
+        />
+      );
+    }
+    if (routePath === '/world') {
+      return (
+        <WorldPage
+          summary={realmSummary}
+          onNavigate={navigateTo}
+          onPlayNow={() => navigateTo('/play')}
+        />
+      );
+    }
+    if (routePath === '/vocations') {
+      return <VocationsIndexPage onNavigate={navigateTo} />;
+    }
+    if (routePath.startsWith('/vocations/')) {
+      const vocId = routePath.slice('/vocations/'.length) as VocationId;
+      if (['knight', 'sorcerer', 'druid', 'paladin'].includes(vocId)) {
+        return (
+          <VocationDetailPage
+            vocationId={vocId}
+            onNavigate={navigateTo}
+            onPlayVoc={(voc) => {
+              setWebsiteVocation(voc);
+              setPreviewVocation(voc);
+              if (portalCharacters.length > 0) {
+                const existing = portalCharacters.find((c) => c.vocation === voc);
+                if (existing) {
+                  handlePlayAccountCharacter(existing.id);
+                  return;
+                }
+              }
+              navigateTo('/play');
+            }}
+          />
+        );
+      }
+    }
+    if (routePath === '/creatures') {
+      return <CreaturesPage onNavigate={navigateTo} />;
+    }
+    if (routePath === '/items') {
+      return <ItemsPage />;
+    }
+    if (routePath === '/quests') {
+      return <QuestsPage accountCharacters={portalCharacters} />;
+    }
+    if (routePath === '/support') {
+      return <SupportPage account={portalAccount} onNavigate={navigateTo} />;
+    }
+    if (routePath === '/admin') {
+      return (
+        <AdminPage
+          account={portalAccount}
+          onNavigate={navigateTo}
+          onAccountUpdated={setPortalAccount}
+          onRefreshSummary={refreshRealmSummary}
+        />
+      );
+    }
+    return (
+      <HomePage
+        summary={realmSummary}
+        account={portalAccount}
+        onNavigate={navigateTo}
+        onLaunchGame={(voc) => {
+          if (voc) {
+            setWebsiteVocation(voc);
+            setPreviewVocation(voc);
+          }
+          if (portalCharacters.length > 0 && !voc) {
+            handlePlayAccountCharacter(portalCharacters[0].id);
+            return;
+          }
+          navigateTo('/play');
+        }}
+      />
+    );
+  };
+
+  return (
+    <div
+      className={
+        showingWebsite
+          ? 'relative min-h-screen w-full bg-[#090c12]'
+          : 'relative h-screen w-screen overflow-hidden bg-[#0d1117]'
+      }
+    >
+      {/* Isolated Full-Bleed Three.js 3D Canvas Container */}
+      <div
+        ref={canvasMountRef}
+        className={showingWebsite ? 'fixed inset-0 z-0 h-full w-full pointer-events-none opacity-0' : 'fixed inset-0 z-0 h-full w-full'}
+      />
+
+      {engineError && !showingWebsite && (
+        <div
+          role="alert"
+          className="fixed inset-x-4 top-4 z-50 mx-auto max-w-md rounded-xl border border-red-500/60 bg-[#1c0f13] px-4 py-3 text-xs text-red-100 shadow-2xl"
+        >
+          <div className="font-bold text-red-300">3D Renderer Unavailable</div>
+          <p className="mt-1 text-red-200/90">{engineError}</p>
+        </div>
+      )}
+
+      <OfflineIndicator />
+
+      {/* Isolated 2D Projected Nameplates, Combat Floaters & Quest Arrows (decoupled from App state) */}
+      <WorldOverlayLayer engineRef={engineRef} active={enteredWorld} />
+
+      {/* Optional Lightweight Performance Monitor Overlay (F3 or Config drawer) */}
+      <PerfMonitorOverlay
+        engineRef={engineRef}
+        visible={(showPerfMonitor || editHudMode) && !showingWebsite}
+        layout={hudLayout.items.perf_overlay}
+        editMode={editHudMode}
+        selected={selectedHudId === 'perf_overlay'}
+        onSelect={setSelectedHudId}
+        onBringToFront={handleBringToFront}
+        onUpdateLayout={handleUpdateHudLayout}
+      />
+
+      {/* Official Eternal Realms Multi-Page MMORPG Website Portal */}
+      {showingWebsite && (
+        <div className="relative z-40 w-full">
+          <PortalShell
+            currentPath={routePath}
+            account={portalAccount}
+            playersOnline={realmSummary?.playersOnline ?? null}
+            worldName={realmSummary?.worldName || 'Eldoria'}
+            onNavigate={navigateTo}
+            onPlayNow={() => {
+              if (portalCharacters.length > 0) {
+                handlePlayAccountCharacter(portalCharacters[0].id);
+              } else {
+                navigateTo('/play');
+              }
+            }}
+          >
+            {renderPortalRoute()}
+          </PortalShell>
+        </div>
+      )}
+
+      {/* Character Creation / Account Character / Cloud Sign-In Entry Overlay (/play) */}
+      {!enteredWorld && viewMode === 'game' && (
+        <CharacterEntryOverlay
+          user={user}
+          authLoading={authLoading}
+          savedCharacter={savedCharacter}
+          accountCharacters={portalCharacters}
+          initialVocation={websiteVocation}
+          authError={authError}
+          onPreviewVocation={(voc, app) => {
+            setPreviewVocation(voc);
+            if (app) setPreviewAppearance(app);
+          }}
+          onBackToWebsite={() => navigateTo('/')}
+          onGoogleSignIn={async () => {
+            setAuthError(null);
+            try {
+              await signInWithGoogle();
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed');
+            }
+          }}
+          onSignOut={async () => {
+            await handlePortalLogout();
+          }}
+          onSelectAccountCharacter={handlePlayAccountCharacter}
+          onEnterWorld={handleEnterWorld}
+        />
+      )}
+
+      {/* Active Customizable Desktop & Mobile MMORPG HUD */}
+      {enteredWorld && (
+        <>
+          {/* 1. HERO STATUS PANEL (Independently Draggable & Resizable) */}
+          {(hudLayout.items.hero_status.visible || editHudMode) && (
+            <HudDraggableBox
+              id="hero_status"
+              layout={hudLayout.items.hero_status}
+              editMode={editHudMode}
+              selected={selectedHudId === 'hero_status'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-hero-status"
+              className={!hudLayout.items.hero_status.visible ? 'opacity-45' : ''}
+            >
+              <div className="rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 px-2 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
+                <div
+                  {...makeLiveDragHandlers('hero_status', hudLayout.items.hero_status)}
+                  className="touch-none flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
+                  <div className="relative flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-[#c5a059]/60 bg-gradient-to-b from-[#1e2636] to-[#0f141e]">
+                    {character.vocation === 'knight' && <Shield className="h-3.5 w-3.5 text-amber-300" />}
+                    {character.vocation === 'sorcerer' && <Flame className="h-3.5 w-3.5 text-orange-400" />}
+                    {character.vocation === 'druid' && <Leaf className="h-3.5 w-3.5 text-emerald-400" />}
+                    {character.vocation === 'paladin' && <Crosshair className="h-3.5 w-3.5 text-yellow-300" />}
+                    <span className="absolute -bottom-1 -right-1 rounded border border-[#c5a059]/70 bg-[#0b0f17] px-1 font-mono-num text-[8px] font-bold leading-tight text-[#f6d365]">
+                      {character.level}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-display text-[11px] sm:text-xs font-bold text-[#f6d365]">
+                        {character.name}
+                      </span>
+                      {skull !== 'none' ? (
+                        <Skull
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            skull === 'red'
+                              ? 'text-red-500'
+                              : skull === 'black'
+                              ? 'text-purple-400 fill-zinc-950'
+                              : 'text-white'
+                          }`}
+                          aria-label={`${skull} skull`}
+                        />
+                      ) : (
+                        <span className="shrink-0 font-mono-num text-[9.5px] font-semibold text-amber-300">
+                          {character.gold} gp
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[9px] text-slate-400">
+                      {landmarkName} ·{' '}
+                      {zoneInfo.safeZone && skull === 'none' && combatLockUntil <= pvpNowMs
+                        ? 'Safe'
+                        : 'Open PvP'}
+                      {respawnProtectedUntil > pvpNowMs
+                        ? ` · Prot ${Math.max(1, Math.ceil((respawnProtectedUntil - pvpNowMs) / 1000))}s`
+                        : combatLockUntil > pvpNowMs
+                        ? ` · Lock ${Math.max(1, Math.ceil((combatLockUntil - pvpNowMs) / 1000))}s`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-1 flex items-center justify-between border-t border-slate-800/70 pt-1 text-[9px] font-mono-num text-slate-300">
+                  <span className="flex items-center gap-0.5">
+                    <Scale className="h-2.5 w-2.5 text-slate-400" />
+                    {Math.round(usedCap)}/{maxCap} oz
+                  </span>
+                  <span className="text-sky-300">Bless {character.blessings || 0}/5</span>
+                </div>
+
+                <ConditionStatusBar conditions={conditions} />
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 2. INDEPENDENT HEALTH BAR */}
+          {(hudLayout.items.hp_bar.visible || editHudMode) && (
+            <HudDraggableBox
+              id="hp_bar"
+              layout={hudLayout.items.hp_bar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'hp_bar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-hp-bar"
+              className={!hudLayout.items.hp_bar.visible ? 'opacity-45' : ''}
+            >
+              <div
+                {...makeLiveDragHandlers('hp_bar', hudLayout.items.hp_bar)}
+                className="touch-none flex items-center gap-1 rounded-md border border-red-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+              >
+                <GripVertical className="h-3 w-3 shrink-0 text-red-400/75" />
+                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#1c1013] border border-red-950/80">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#991b1b] to-[#dc2626] transition-all duration-150"
+                    style={{ width: `${hpPct}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                    <span>HP</span>
+                    <span>
+                      {Math.round(character.hp)} / {character.maxHp}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 3. INDEPENDENT MANA BAR */}
+          {(hudLayout.items.mp_bar.visible || editHudMode) && (
+            <HudDraggableBox
+              id="mp_bar"
+              layout={hudLayout.items.mp_bar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'mp_bar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-mp-bar"
+              className={!hudLayout.items.mp_bar.visible ? 'opacity-45' : ''}
+            >
+              <div
+                {...makeLiveDragHandlers('mp_bar', hudLayout.items.mp_bar)}
+                className="touch-none flex items-center gap-1 rounded-md border border-sky-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+              >
+                <GripVertical className="h-3 w-3 shrink-0 text-sky-400/75" />
+                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#0f1829] border border-sky-950/80">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#0369a1] to-[#0284c7] transition-all duration-150"
+                    style={{ width: `${mpPct}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                    <span>MP</span>
+                    <span>
+                      {Math.round(character.mp)} / {character.maxMp}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 4. INDEPENDENT EXPERIENCE BAR WITH EXPLICIT EXP % */}
+          {(hudLayout.items.xp_bar.visible || editHudMode) && (
+            <HudDraggableBox
+              id="xp_bar"
+              layout={hudLayout.items.xp_bar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'xp_bar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-xp-bar"
+              className={!hudLayout.items.xp_bar.visible ? 'opacity-45' : ''}
+            >
+              <div
+                {...makeLiveDragHandlers('xp_bar', hudLayout.items.xp_bar)}
+                className="touch-none flex items-center gap-1 rounded-md border border-[#c5a059]/45 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+              >
+                <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/75" />
+                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#161a24] border border-amber-950/70">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#b88934] to-[#f6d365] transition-all duration-200"
+                    style={{ width: `${xpPct}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                    <span>Lv.{character.level} EXP</span>
+                    <span data-testid="hud-xp-percent" className="text-[#fde68a]">
+                      {xpPct.toFixed(1)}%
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 5. SELECTED TARGET FRAME (Independently Draggable) */}
+          {(targetInfo !== null || editHudMode) &&
+            (hudLayout.items.target_frame.visible || editHudMode) && (
+              <HudDraggableBox
+                id="target_frame"
+                layout={hudLayout.items.target_frame}
+                editMode={editHudMode}
+                selected={selectedHudId === 'target_frame'}
+                onSelect={setSelectedHudId}
+                onBringToFront={handleBringToFront}
+                onUpdateLayout={handleUpdateHudLayout}
+                testId="target-hud-frame"
+                className={!hudLayout.items.target_frame.visible ? 'opacity-45' : ''}
+              >
+                {targetInfo ? (
+                  <div className="flex flex-col rounded-lg border border-red-500/60 bg-[#160d11]/94 px-2.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+                    <div
+                      {...makeLiveDragHandlers('target_frame', hudLayout.items.target_frame)}
+                      className="touch-none flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
+                    >
+                      <span className="flex items-center gap-1 truncate font-display text-[11px] sm:text-xs font-bold text-red-200">
+                        <GripVertical className="h-3 w-3 shrink-0 text-red-400/70" />
+                        {targetInfo.isPlayer && targetInfo.skull !== 'none' && (
+                          <Skull
+                            className={`h-3 w-3 shrink-0 ${
+                              targetInfo.skull === 'red'
+                                ? 'text-red-500'
+                                : targetInfo.skull === 'black'
+                                ? 'text-purple-400 fill-zinc-950'
+                                : 'text-white'
+                            }`}
+                          />
+                        )}
+                        <span className="truncate">{targetInfo.name}</span>
+                        <span className="font-mono-num text-[9.5px] text-red-300/85">
+                          Lv.{targetInfo.level}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Clear target"
+                        onClick={clearTarget}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="relative mt-1 h-3 w-full overflow-hidden rounded-sm bg-black/75 border border-red-950">
+                      <div
+                        className="h-full bg-gradient-to-r from-[#b91c1c] to-[#ef4444] transition-all duration-100"
+                        style={{
+                          width: `${Math.round((targetInfo.hp / Math.max(1, targetInfo.maxHp)) * 100)}%`,
+                        }}
+                      />
+                      <span className="absolute inset-0 flex items-center justify-center font-mono-num text-[9px] font-bold text-white">
+                        {targetInfo.hp}/{targetInfo.maxHp}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[9.5px] font-mono-num text-slate-300">
+                      <span>{targetInfo.dist.toFixed(1)}m</span>
+                      <span className={autoAttack ? 'text-amber-300 font-semibold' : 'text-slate-400'}>
+                        {autoAttack ? (chaseMode === 'follow' ? 'Chasing' : 'Standing') : 'Locked (Space)'}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-red-400/60 bg-[#160d11]/85 px-2.5 py-2 text-center text-[10px] font-semibold text-red-200">
+                    Target Frame Preview
+                  </div>
+                )}
+              </HudDraggableBox>
+            )}
+
+          {/* 6. TOP QUICK MENU & MULTI-WINDOW TOGGLES */}
+          {(hudLayout.items.top_actions.visible || editHudMode) && (
+            <HudDraggableBox
+              id="top_actions"
+              layout={hudLayout.items.top_actions}
+              editMode={editHudMode}
+              selected={selectedHudId === 'top_actions'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-top-actions"
+              className={!hudLayout.items.top_actions.visible ? 'opacity-45' : ''}
+            >
+              <div
+                {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
+                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[184px] sm:max-w-[360px] lg:max-w-none cursor-grab active:cursor-grabbing"
+              >
+                <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
+                <div className="grid grid-cols-6 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-equipment"
+                    aria-label="Equipment Window"
+                    title="Equipment Window"
+                    onClick={() => toggleHudWindow('win_equipment')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_equipment?.open
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-[#c5a059]'
+                    }`}
+                  >
+                    <Shield className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-backpack"
+                    aria-label="Backpack Window"
+                    title="Backpack Window [B]"
+                    onClick={() => toggleHudWindow('win_backpack')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_backpack?.open || hudLayout.items.win_inventory?.open
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#c5a059]'
+                    }`}
+                  >
+                    <Backpack className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-skills"
+                    aria-label="Skills and Spells Window"
+                    title="Skills & Spells [K]"
+                    onClick={() => toggleHudWindow('win_skills')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_skills?.open
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'border-slate-700/80 bg-[#121824] text-orange-300 hover:border-[#c5a059]'
+                    }`}
+                  >
+                    <Swords className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-quests"
+                    aria-label="Quest Log Window"
+                    title="Quests [L]"
+                    onClick={() => toggleHudWindow('win_quests')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_quests?.open
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'border-slate-700/80 bg-[#121824] text-amber-200 hover:border-[#c5a059]'
+                    }`}
+                  >
+                    <ScrollText className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-shop"
+                    aria-label="Eldoria Shop"
+                    title="Shop"
+                    onClick={() => toggleHudWindow('win_shop')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_shop?.open
+                        ? 'border-emerald-400 bg-emerald-950/50 text-emerald-200'
+                        : 'border-slate-700/80 bg-[#121824] text-emerald-300 hover:border-emerald-400'
+                    }`}
+                  >
+                    <ShoppingBag className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-vault"
+                    aria-label="Bank and Depot Vault"
+                    title="Bank & Depot Vault"
+                    onClick={() => toggleHudWindow('win_vault')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_vault?.open
+                        ? 'border-amber-400 bg-amber-950/50 text-amber-200'
+                        : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-amber-400'
+                    }`}
+                  >
+                    <Vault className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-social"
+                    aria-label="Social, Party and Guilds"
+                    title="Social & Guilds"
+                    onClick={() => toggleHudWindow('win_social')}
+                    className={`relative flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_social?.open
+                        ? 'border-sky-400 bg-sky-950/50 text-sky-200'
+                        : 'border-slate-700/80 bg-[#121824] text-sky-300 hover:border-sky-400'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <span className="absolute -bottom-0.5 right-0.5 font-mono-num text-[7.5px] font-bold text-sky-200">
+                      {onlinePlayers.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-win-btn-settings"
+                    aria-label="Settings and Graphics"
+                    title="Settings & Graphics"
+                    onClick={() => toggleHudWindow('win_settings')}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudLayout.items.win_settings?.open
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059]'
+                    }`}
+                  >
+                    <Settings className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="edit-hud-toggle-btn"
+                    aria-label="Customize HUD Layout"
+                    title="Customize HUD Layout (Drag & Resize)"
+                    onClick={handleToggleEditHud}
+                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      editHudMode
+                        ? 'border-[#f6d365] bg-[#b8914c] text-[#0b0f17]'
+                        : 'border-[#c5a059]/60 bg-[#1d1912] text-[#f6d365] hover:border-[#f6d365]'
+                    }`}
+                  >
+                    <Sliders className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="in-game-save-btn"
+                    aria-label="Save Character Progress"
+                    title={`Save Progress (${wsConnected ? saveStatus : 'Reconnecting...'})`}
+                    onClick={() => void handleSaveProgressNow()}
+                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-emerald-500/45 bg-[#0b1714] text-emerald-300 hover:border-emerald-400 active:scale-95"
+                  >
+                    <Save className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="in-game-portal-btn"
+                    aria-label="Return to Official Portal"
+                    title="Return to Official Portal"
+                    onClick={() => void handleExitWorldToPortal('/')}
+                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#f6d365]"
+                  >
+                    <Globe className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-fullscreen-btn"
+                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                    title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                    onClick={toggleFullscreen}
+                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059] hover:text-[#f6d365]"
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 7. REAL-TIME DRAGGABLE & RESIZABLE MINIMAP */}
+          <MinimapOverlay
+            characterId={selfId || character.id}
+            playerX={selfTransform.x}
+            playerZ={selfTransform.z}
+            playerFloor={playerFloor}
+            playerRotY={selfTransform.rotY}
+            currentZone={character.zone}
+            players={onlinePlayers}
+            monsters={monsters}
+            lootBags={lootBags}
+            party={party}
+            targetId={targetId}
+            activeWalkPath={activeWalkPath}
+            questTarget={activeQuestTarget}
+            worldMapOpen={worldMapOpen}
+            onSetWorldMapOpen={setWorldMapOpen}
+            onWalkTo={handleMapWalk}
+            onCancelWalk={handleCancelWalk}
+            layout={hudLayout.items.minimap}
+            editMode={editHudMode}
+            selected={selectedHudId === 'minimap'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+          />
+
+          {/* 8. DRAGGABLE & COLLAPSIBLE QUEST TRACKER */}
+          <QuestTrackerHUD
+            character={character}
+            playerX={selfTransform.x}
+            playerZ={selfTransform.z}
+            playerFloor={playerFloor}
+            trackedQuestId={trackedQuestId}
+            isAutoWalking={activeWalkPath.length > 0}
+            onAcceptQuest={handleAcceptQuest}
+            onTrackQuest={handleTrackQuest}
+            onWalkToTarget={handleWalkToQuest}
+            onTalkToNpc={handleInteractNpc}
+            onOpenBag={handleOpenBag}
+            onOpenQuestLog={handleOpenQuestLog}
+            layout={hudLayout.items.quest_tracker}
+            editMode={editHudMode}
+            selected={selectedHudId === 'quest_tracker'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+          />
+
+          {/* 9. DRAGGABLE & RESIZABLE TIBIA BATTLE LIST */}
+          <BattleListPanel
+            monsters={monsters}
+            players={onlinePlayers}
+            selfId={selfId}
+            playerX={selfTransform.x}
+            playerZ={selfTransform.z}
+            playerFloor={playerFloor}
+            targetId={targetId}
+            open={!hudLayout.items.battle_list.minimized}
+            onToggleOpen={handleToggleBattleList}
+            onSelectMonster={handleSelectBattleMonster}
+            onSelectPlayer={handleSelectBattlePlayer}
+            layout={hudLayout.items.battle_list}
+            editMode={editHudMode}
+            selected={selectedHudId === 'battle_list'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+          />
+
+          {/* 10. DRAGGABLE VIRTUAL MOVEMENT JOYSTICK */}
+          {(hudLayout.items.joystick.visible || editHudMode) && (
+            <HudDraggableBox
+              id="joystick"
+              layout={hudLayout.items.joystick}
+              editMode={editHudMode}
+              selected={selectedHudId === 'joystick'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-joystick"
+              className={!hudLayout.items.joystick.visible ? 'opacity-45' : ''}
+            >
+              <VirtualJoystick
+                onChange={handleJoystickChange}
+                size={hudLayout.items.joystick.size ?? 96}
+                disabled={editHudMode}
+              />
+            </HudDraggableBox>
+          )}
+
+          {/* 11. DEDICATED CUSTOMIZABLE POTION QUICK-USE BUTTONS */}
+          <PotionQuickButtons
+            character={character}
+            layoutState={hudLayout}
+            editMode={editHudMode}
+            selectedHudId={selectedHudId}
+            cooldownUntilMs={potionCooldownUntil}
+            cooldownDurationMs={POTION_COOLDOWN_MS}
+            onSelectHudId={(id) => setSelectedHudId(id)}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+            onUsePotion={handleUseQuickPotion}
+          />
+
+          {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
+          {(hudLayout.items.chat_window.visible || editHudMode) && (
+            <HudDraggableBox
+              id="chat_window"
+              layout={hudLayout.items.chat_window}
+              editMode={editHudMode}
+              selected={selectedHudId === 'chat_window'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-chat-window"
+              className={!hudLayout.items.chat_window.visible ? 'opacity-45' : ''}
+            >
+              <div className="flex flex-col rounded-xl border border-[#b8914c]/40 bg-[#0d121a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] overflow-hidden">
+                <div
+                  {...makeLiveDragHandlers('chat_window', hudLayout.items.chat_window)}
+                  className="touch-none flex items-center justify-between gap-1.5 border-b border-slate-800/90 px-2 py-1 text-[11px] cursor-grab active:cursor-grabbing"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+                    <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
+                    <MessageSquare className="h-3 w-3 shrink-0 text-[#f6d365]" />
+                    {(['local', 'trade', 'global', 'party', 'guild'] as const).map((ch) => (
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => setChatChannel(ch)}
+                        className={`capitalize font-semibold px-1 rounded ${
+                          chatChannel === ch
+                            ? 'bg-[#2a2112] text-[#f6d365]'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {ch}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="chat-window-toggle-btn"
+                    aria-label={hudLayout.items.chat_window.minimized ? 'Expand chat' : 'Minimize chat'}
+                    onClick={() =>
+                      handleUpdateHudLayout('chat_window', {
+                        minimized: !hudLayout.items.chat_window.minimized,
+                      })
+                    }
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#151e2c] text-slate-300 hover:text-white"
+                  >
+                    {hudLayout.items.chat_window.minimized ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {!hudLayout.items.chat_window.minimized && (
+                  <>
+                    <div
+                      style={{
+                        height: Math.max(70, (hudLayout.items.chat_window.h ?? 150) - 72),
+                        touchAction: 'pan-y',
+                      }}
+                      className="overflow-y-auto px-2.5 py-1.5 space-y-0.5 text-[11px] leading-snug"
+                    >
+                      {chatMessages.slice(-24).map((m) => (
+                        <div key={m.id} className="break-words">
+                          <span
+                            className={
+                              m.channel === 'combat'
+                                ? 'text-red-300'
+                                : m.channel === 'party'
+                                ? 'text-sky-300'
+                                : m.channel === 'guild'
+                                ? 'text-emerald-300'
+                                : m.channel === 'trade'
+                                ? 'text-amber-200'
+                                : m.channel === 'system'
+                                ? 'text-amber-300'
+                                : m.isSpellWords
+                                ? 'text-orange-300 font-semibold'
+                                : 'text-slate-200'
+                            }
+                          >
+                            <strong>{m.sender}:</strong> {m.text}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <form onSubmit={handleSendChat} className="flex border-t border-slate-800">
+                      <input
+                        type="text"
+                        maxLength={180}
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={`Say in ${chatChannel} or cast exura...`}
+                        className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="Send message"
+                        className="px-3 text-[#f6d365] hover:bg-slate-800"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  </>
+                )}
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 13. SPELL, STANCE, CONTEXTUAL & PRIMARY ATTACK ACTION PANEL */}
+          {(hudLayout.items.action_bar.visible || editHudMode) && (
+            <HudDraggableBox
+              id="action_bar"
+              layout={hudLayout.items.action_bar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'action_bar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-action-bar"
+              className={!hudLayout.items.action_bar.visible ? 'opacity-45' : ''}
+            >
+              <div className="flex flex-col items-end gap-1">
+                {/* Contextual Actions: Cave Stairs, NPC Talk, Fishing, Loot */}
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  {nearbyStairPortal && (
+                    <button
+                      type="button"
+                      data-testid="use-stairs-btn"
+                      onClick={() => sendWs({ type: 'use_stairs' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-400/75 bg-gradient-to-b from-[#2e200d] to-[#1a1106] px-2.5 text-[11px] font-bold text-amber-200 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      {nearbyStairPortal.direction === 'down' ? (
+                        <ArrowDown className="h-3.5 w-3.5 text-amber-300" />
+                      ) : (
+                        <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
+                      )}
+                      <span>
+                        {nearbyStairPortal.direction === 'down' ? 'Descend' : 'Ascend'} (
+                        {nearbyStairPortal.toFloor === 0
+                          ? 'Surface'
+                          : `Floor ${nearbyStairPortal.toFloor}`}
+                        ) [E]
+                      </span>
+                    </button>
+                  )}
+
+                  {nearbyNpc && (
+                    <button
+                      type="button"
+                      data-testid="talk-npc-btn"
+                      onClick={() => handleInteractNpc(nearbyNpc.id)}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-400/75 bg-gradient-to-b from-[#29200e] to-[#171107] px-2.5 text-[11px] font-bold text-[#fde68a] shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5 text-[#f6d365]" />
+                      <span>Talk · {nearbyNpc.name} [E]</span>
+                    </button>
+                  )}
+
+                  {nearWater && hasFishingRod && (
+                    <button
+                      type="button"
+                      data-testid="cast-fish-btn"
+                      onClick={() => sendWs({ type: 'cast_fish' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-sky-400/70 bg-gradient-to-b from-[#0d283d] to-[#081724] px-2.5 text-[11px] font-bold text-sky-200 shadow-lg active:scale-95"
+                    >
+                      <Fish className="h-3.5 w-3.5 text-sky-300" />
+                      <span>Cast Line</span>
+                    </button>
+                  )}
+
+                  {nearbyLootBag && (
+                    <button
+                      type="button"
+                      data-testid="open-corpse-btn"
+                      onClick={() => {
+                        soundEngine.playLoot();
+                        if (nearbyLootBag.isDroppedItem) {
+                          sendWs({ type: 'loot_pickup', bagId: nearbyLootBag.id });
+                        } else {
+                          sendWs({ type: 'corpse_open', bagId: nearbyLootBag.id });
+                        }
+                      }}
+                      className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-[11px] font-bold shadow-lg active:scale-95 ${
+                        nearbyLootBag.hasRare
+                          ? 'border-purple-400 bg-gradient-to-b from-[#33174f] to-[#1a0b2b] text-purple-100'
+                          : 'border-[#f6d365] bg-gradient-to-b from-[#33240d] to-[#1e1407] text-[#fde68a]'
+                      }`}
+                    >
+                      <PackageOpen className="h-3.5 w-3.5 text-[#f6d365]" />
+                      <span>
+                        {nearbyLootBag.isDroppedItem
+                          ? `Pick up ${nearbyLootBag.monsterName}`
+                          : `Open ${nearbyLootBag.monsterName}`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Stance, Auto-Target, FPS, Next Target & Drag Grip */}
+                <div
+                  {...makeLiveDragHandlers('action_bar', hudLayout.items.action_bar)}
+                  className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/35 bg-[#0b0f17]/90 px-1.5 py-0.5 shadow-md cursor-grab active:cursor-grabbing"
+                >
+                  <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
+                  <button
+                    type="button"
+                    title={chaseMode === 'follow' ? 'Follow Target (tap for Stand)' : 'Stand Ground (tap for Follow)'}
+                    onClick={() => updateChaseMode(chaseMode === 'follow' ? 'stand' : 'follow')}
+                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+                      chaseMode === 'follow'
+                        ? 'bg-emerald-500/90 text-[#06150e]'
+                        : 'bg-amber-500/90 text-[#0b0f17]'
+                    }`}
+                  >
+                    {chaseMode === 'follow' ? <Footprints className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
+                    <span className="hidden sm:inline">{chaseMode === 'follow' ? 'Follow' : 'Stand'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title={autoTargetNext ? 'Auto-target next monster ON' : 'Auto-target next monster OFF'}
+                    onClick={() => updateAutoTargetNext(!autoTargetNext)}
+                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+                      autoTargetNext
+                        ? 'border border-[#f6d365]/60 bg-[#241e11] text-[#f6d365]'
+                        : 'bg-[#151d2b] text-slate-400'
+                    }`}
+                  >
+                    <Crosshair className="h-3 w-3" />
+                    <span className="hidden sm:inline">Auto</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-perf-toggle-btn"
+                    title="Toggle FPS & Performance Overlay"
+                    aria-label="Toggle performance overlay"
+                    onClick={handleTogglePerfMonitor}
+                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+                      showPerfMonitor
+                        ? 'bg-[#b8914c] text-[#0d1117]'
+                        : 'bg-[#151d2b] text-emerald-300 hover:text-white'
+                    }`}
+                  >
+                    <Activity className="h-3 w-3" />
+                    <span>FPS</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="target-next-btn"
+                    onClick={targetNearestMonster}
+                    aria-label="Target nearest monster"
+                    className="flex h-6 items-center gap-0.5 rounded border border-[#c5a059]/45 bg-[#121926] px-1.5 text-[9.5px] font-semibold text-slate-200 hover:border-[#f6d365]"
+                  >
+                    <Crosshair className="h-3 w-3 text-[#f6d365]" />
+                    <span>Next</span>
+                  </button>
+                </div>
+
+                {/* Vocation Spells + Mend + Primary Auto-Attack */}
+                <div className="flex items-end gap-1 sm:gap-1.5">
+                  <SpellActionStrip
+                    vocationSpells={vocationSpells}
+                    level={character.level}
+                    mp={character.mp}
+                    spellCooldowns={spellCooldowns}
+                    groupCooldowns={groupCooldowns}
+                    serverClockOffsetMs={serverClockOffsetMs}
+                    onCastSpell={handleCastSpell}
+                  />
+
+                  <button
+                    type="button"
+                    data-testid="primary-attack-btn"
+                    onClick={() => {
+                      if (!autoAttack && targetId) soundEngine.playWeaponDraw();
+                      sendWs({ type: 'toggle_attack' });
+                    }}
+                    aria-label="Toggle auto attack"
+                    className={`flex h-[52px] w-[52px] sm:h-[58px] sm:w-[58px] shrink-0 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_20px_rgba(0,0,0,0.75)] transition-colors active:scale-95 ${
+                      autoAttack
+                        ? 'border-red-300 bg-gradient-to-b from-[#dc2626] to-[#7f1d1d] text-white'
+                        : 'border-[#f6d365] bg-gradient-to-b from-[#3d211c] to-[#1e100d] text-[#f6d365]'
+                    }`}
+                  >
+                    <Swords className="h-5 w-5" />
+                    <span className="mt-0.5 text-[9px] font-bold leading-none">
+                      {autoAttack ? 'AUTO' : 'ATK'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* Combat-Lock Logout Blocked Warning */}
+          {logoutBlockedMsg && (
+            <div
+              data-testid="logout-blocked-banner"
+              className="pointer-events-auto fixed top-16 sm:top-4 left-1/2 z-[88] -translate-x-1/2 w-[min(92vw,360px)] rounded-xl border border-red-500/75 bg-[#200c11]/95 px-3.5 py-2.5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-red-200">
+                <span className="flex items-center gap-1.5">
+                  <Swords className="h-4 w-4 shrink-0 text-red-400" />
+                  <span>{logoutBlockedMsg}</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label="Dismiss combat warning"
+                  onClick={() => setLogoutBlockedMsg(null)}
+                  className="text-red-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Potion / HUD Feedback Toast */}
+          {potionFeedbackMsg && (
+            <div
+              data-testid="potion-feedback-toast"
+              className={`pointer-events-auto fixed top-16 sm:top-4 left-1/2 z-[88] -translate-x-1/2 w-[min(92vw,340px)] rounded-xl border px-3.5 py-2 shadow-2xl text-xs font-semibold flex items-center justify-between gap-2 ${
+                potionFeedbackMsg.kind === 'error'
+                  ? 'border-amber-500/75 bg-[#22160c]/95 text-amber-200'
+                  : 'border-emerald-500/70 bg-[#0d1f18]/95 text-emerald-200'
+              }`}
+            >
+              <span>{potionFeedbackMsg.text}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setPotionFeedbackMsg(null)}
+                className="text-slate-300 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Daily Login Reward Toast Banner */}
+          {dailyRewardBanner && (
+            <div
+              data-testid="daily-reward-banner"
+              className="pointer-events-auto fixed top-16 sm:top-4 left-1/2 z-[86] -translate-x-1/2 w-[min(92vw,340px)] rounded-xl border border-[#f6d365]/65 bg-[#0e141f]/95 px-3.5 py-2.5 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/50 bg-[#241b0b] text-[#f6d365]">
+                    <Gift className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="font-display text-xs font-bold text-[#f6d365]">
+                      Daily Login Reward · Day {dailyRewardBanner.streak}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono-num text-slate-200">
+                      +{dailyRewardBanner.gold} gp
+                      {dailyRewardBanner.items.length > 0
+                        ? ` · ${dailyRewardBanner.items.map((it) => `${it.qty}x ${it.name}`).join(', ')}`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss daily reward"
+                  onClick={() => setDailyRewardBanner(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Incoming Party Invite Notification */}
+          {partyInvite && (
+            <div className="pointer-events-auto fixed top-24 right-3 z-[86] w-64 rounded-xl border border-sky-400/60 bg-[#101c2a]/95 p-3 shadow-xl">
+              <p className="text-xs text-sky-100">
+                <strong>{partyInvite.fromName}</strong> invited you to a Hunting Party.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sendWs({ type: 'party_accept', partyId: partyInvite.partyId });
+                    setPartyInvite(null);
+                  }}
+                  className="min-h-[36px] flex-1 rounded-lg bg-sky-500 text-xs font-bold text-[#071520]"
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPartyInvite(null)}
+                  className="min-h-[36px] flex-1 rounded-lg border border-slate-600 text-xs text-slate-300"
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Edit HUD Toolbar & Inspector Overlay */}
+          {editHudMode && (
+            <EditHudOverlay
+              layoutState={hudLayout}
+              selectedId={selectedHudId}
+              onSelectId={setSelectedHudId}
+              onUpdateLayout={handleUpdateHudLayout}
+              onResetElement={handleResetHudElement}
+              onResetAll={handleResetAllHud}
+              onDone={() => {
+                setEditHudMode(false);
+                setSelectedHudId(null);
+              }}
+            />
+          )}
+
+          {/* Multi-Window Floating HUD Panels (Equipment, Backpack, Inventory, Shop, Vault, Skills, Quests, Social, Settings) */}
+          <GameDrawers
+            activeTab={activeDrawer}
+            onClose={handleCloseDrawer}
+            onCloseWindow={closeHudWindow}
+            onSelectTab={openDrawerWindow}
+            hudLayout={hudLayout}
+            editHudMode={editHudMode}
+            selectedHudId={selectedHudId}
+            onSelectHudId={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateHudLayout={handleUpdateHudLayout}
+            onResetHudElement={handleResetHudElement}
+            onToggleEditHud={handleToggleEditHud}
+            onResetAllHud={handleResetAllHud}
+            character={character}
+            selfId={selfId}
+            user={user}
+            onlinePlayers={onlinePlayers}
+            party={party}
+            trade={trade}
+            pvpEnabled={pvpEnabled}
+            skull={skull}
+            skullUntil={skullUntil}
+            pvpFrags={pvpFrags}
+            combatLockUntil={combatLockUntil}
+            respawnProtectedUntil={respawnProtectedUntil}
+            conditions={conditions}
+            serverClockOffsetMs={serverClockOffsetMs}
+            graphicsQuality={graphicsQuality}
+            recommendedQuality={recommendedQuality}
+            effectsQuality={effectsQuality}
+            effectsAutoReduced={effectsAutoReduced}
+            fpsCap={fpsCap}
+            autoScaleStage={autoScaleStage}
+            showPerfMonitor={showPerfMonitor}
+            cameraSettings={cameraSettings}
+            soundEnabled={soundEnabled}
+            audioSettings={audioSettings}
+            chaseMode={chaseMode}
+            autoTargetNext={autoTargetNext}
+            showDamageNumbers={showDamageNumbers}
+            hasPortalAccount={Boolean(portalAccount)}
+            saveStatus={wsConnected ? saveStatus : 'Reconnecting server...'}
+            trackedQuestId={trackedQuestId}
+            playerX={selfTransform.x}
+            playerZ={selfTransform.z}
+            playerFloor={playerFloor}
+            onUseItem={(uid) => {
+              const slot = characterRef.current.backpack.find((s) => s.uid === uid);
+              const def = slot ? ITEMS[slot.itemId] : undefined;
+              if (def?.category === 'potion') {
+                const now = Date.now();
+                if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
+                  return;
+                }
+                lastPotionClientAtRef.current = now;
+                setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
+                soundEngine.playPotion();
+              }
+              sendWs({ type: 'use_item', uid });
+            }}
+            onUnequip={(slot: EquipSlot) => {
+              soundEngine.playEquip(slot);
+              sendWs({ type: 'unequip_slot', slot });
+            }}
+            onDropItem={(target) => {
+              soundEngine.playLootPickup();
+              if (target.source === 'equip') {
+                sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
+              } else {
+                sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
+              }
+            }}
+            onSplitStack={(uid, qty) => {
+              sendWs({ type: 'split_stack', uid, qty });
+            }}
+            onMoveBackpackSlot={(fromUid, toUid, toIndex) => {
+              sendWs({ type: 'move_backpack_slot', fromUid, toUid, toIndex });
+            }}
+            onBuyItem={(itemId, qty) => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'shop_buy', itemId, qty });
+            }}
+            onSellItem={(uid) => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'shop_sell', uid });
+            }}
+            onBankDeposit={(amount) => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'bank_deposit', amount });
+            }}
+            onBankWithdraw={(amount) => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'bank_withdraw', amount });
+            }}
+            onDepotDeposit={(uid, qty) => {
+              soundEngine.playLootPickup();
+              sendWs({ type: 'depot_deposit', uid, qty });
+            }}
+            onDepotWithdraw={(uid, qty) => {
+              soundEngine.playLootPickup();
+              sendWs({ type: 'depot_withdraw', uid, qty });
+            }}
+            onAcceptQuest={handleAcceptQuest}
+            onTrackQuest={handleTrackQuest}
+            onWalkToQuest={handleWalkToQuest}
+            onInteractNpc={handleInteractNpc}
+            onClaimQuest={(questId) => sendWs({ type: 'claim_quest', questId })}
+            onCastSpell={handleCastSpell}
+            onTogglePvp={() => sendWs({ type: 'toggle_pvp' })}
+            onPartyInvite={(tid) => sendWs({ type: 'party_invite', targetId: tid })}
+            onPartyLeave={() => sendWs({ type: 'party_leave' })}
+            onPartyToggleShared={() => sendWs({ type: 'party_toggle_shared' })}
+            onTradeRequest={(tid) => sendWs({ type: 'trade_request', targetId: tid })}
+            onTradeOffer={(tradeId, gold, itemUid, qty) =>
+              sendWs({ type: 'trade_offer', tradeId, gold, itemUid, qty })
+            }
+            onTradeAccept={(tradeId) => sendWs({ type: 'trade_accept', tradeId })}
+            onTradeCancel={(tradeId) => sendWs({ type: 'trade_cancel', tradeId })}
+            onTargetPlayer={(tid) => {
+              soundEngine.playWeaponDraw();
+              setTargetId(tid);
+              setTargetKind('player');
+              setAutoAttack(true);
+              engineRef.current?.setTargetId(tid);
+              sendWs({ type: 'target', targetId: tid, targetKind: 'player', autoAttack: true });
+            }}
+            onGuildChanged={(guildId, guildTag) => {
+              sendWs({ type: 'update_guild', guildId, guildTag });
+              setCharacter((prev) => ({ ...prev, guildId, guildTag }));
+              if (
+                user &&
+                authoritativeCharIdRef.current === selfIdRef.current &&
+                isCloudSyncableCharacterId(selfIdRef.current, user.uid)
+              ) {
+                void saveCharacterCloudWithBackup(
+                  user.uid,
+                  {
+                    ...characterRef.current,
+                    guildId,
+                    guildTag,
+                  },
+                  selfIdRef.current,
+                  { authoritative: true }
+                );
+              }
+            }}
+            onQualityChange={handleQualityChange}
+            onEffectsQualityChange={handleEffectsQualityChange}
+            onFpsCapChange={handleFpsCapChange}
+            onTogglePerfMonitor={handleTogglePerfMonitor}
+            onUpdateCameraSettings={handleUpdateCameraSettings}
+            onResetCameraDefaults={handleResetCameraDefaults}
+            onToggleSound={() => {
+              handleUpdateAudioSettings({ muted: !audioSettings.muted });
+            }}
+            onUpdateAudioSettings={handleUpdateAudioSettings}
+            onToggleChaseMode={() => {
+              const next = chaseMode === 'follow' ? 'stand' : 'follow';
+              setChaseMode(next);
+              writeGameplayPrefs({ ...gameplayPrefsRef.current, chaseMode: next });
+              sendWs({ type: 'toggle_chase' });
+            }}
+            onToggleAutoTargetNext={() => {
+              const next = !autoTargetNext;
+              setAutoTargetNext(next);
+              writeGameplayPrefs({ ...gameplayPrefsRef.current, autoTargetNext: next });
+              sendWs({ type: 'toggle_auto_target' });
+            }}
+            onToggleDamageNumbers={() => {
+              const next = !showDamageNumbers;
+              setShowDamageNumbers(next);
+              engineRef.current?.setShowDamageNumbers(next);
+              writeGameplayPrefs({ ...gameplayPrefsRef.current, showDamageNumbers: next });
+            }}
+            onManualSave={handleSaveProgressNow}
+            onGoogleSignIn={async () => {
+              await signInWithGoogle();
+            }}
+            onSignOut={async () => {
+              await handlePortalLogout();
+            }}
+            onSwitchHero={() => {
+              void requestLogoutPermission().then((allowed) => {
+                if (!allowed) return;
+                void handleSaveProgressNow().finally(() => {
+                  if (wsRef.current) {
+                    wsRef.current.onclose = null;
+                    wsRef.current.close();
+                    wsRef.current = null;
+                  }
+                  setWsConnected(false);
+                  clearGuestSession();
+                  guestResumedRef.current = true;
+                  setEnteredWorld(false);
+                  navigateTo('/play');
+                  void refreshPortalAccount();
+                });
+              });
+            }}
+          />
+
+          {/* Openable Corpse Loot Container Modal */}
+          <CorpseLootModal
+            bag={corpseBag}
+            character={character}
+            onClose={() => setCorpseBag(null)}
+            onTakeGold={(bagId) => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'corpse_take_gold', bagId });
+            }}
+            onTakeItem={(bagId, index) => {
+              soundEngine.playLootPickup();
+              sendWs({ type: 'corpse_take_item', bagId, index });
+            }}
+            onTakeAll={(bagId) => {
+              soundEngine.playLootPickup();
+              sendWs({ type: 'corpse_take_all', bagId });
+            }}
+          />
+
+          {/* NPC Chat-Style Keyword Dialogue Modal */}
+          <NpcDialogueModal
+            dialogue={npcDialogue}
+            playerGold={character.gold}
+            onClose={() => setNpcDialogue(null)}
+            onSendKeyword={(npcId, keyword) =>
+              sendWs({ type: 'npc_dialogue', npcId, keyword })
+            }
+            onBuyBlessing={() => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'buy_blessing' });
+              setNpcDialogue((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      currentBlessings: Math.min(5, (prev.currentBlessings || 0) + 1),
+                      blessingCost: 150 + Math.min(5, (prev.currentBlessings || 0) + 1) * 150,
+                    }
+                  : null
+              );
+            }}
+            onOpenShop={() => openDrawerWindow('shop')}
+            onOpenVault={() => openDrawerWindow('vault')}
+            onShipTravel={(destination) => {
+              sendWs({ type: 'ship_travel', destination });
+              setNpcDialogue(null);
+            }}
+          />
+
+          {/* Grim-Fantasy Tibia Death Recap Modal */}
+          <DeathScreenModal
+            summary={deathSummary}
+            onAcknowledge={() => setDeathSummary(null)}
+          />
+        </>
+      )}
+    </div>
+  );
+}
