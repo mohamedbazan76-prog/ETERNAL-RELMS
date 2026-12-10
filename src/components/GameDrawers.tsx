@@ -140,6 +140,7 @@ interface GameDrawersProps {
   serverClockOffsetMs?: number;
   graphicsQuality: GraphicsQuality;
   recommendedQuality: GraphicsQuality;
+  cinematicRendering: boolean;
   effectsQuality: EffectsQuality;
   effectsAutoReduced?: boolean;
   fpsCap: FpsCapOption;
@@ -185,6 +186,7 @@ interface GameDrawersProps {
   onTargetPlayer: (targetId: string) => void;
   onGuildChanged: (guildId: string, guildTag: string) => void;
   onQualityChange: (q: GraphicsQuality) => void;
+  onCinematicRenderingChange: (enabled: boolean) => void;
   onEffectsQualityChange: (q: EffectsQuality) => void;
   onFpsCapChange: (cap: FpsCapOption) => void;
   onTogglePerfMonitor: () => void;
@@ -3033,6 +3035,25 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     </button>
                   ))}
                 </div>
+
+                <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-[#111b2b] p-3">
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-100">
+                      Cinematic Rendering
+                    </span>
+                    <span className="mt-0.5 block text-[10.5px] text-slate-400">
+                      Cascaded shadows and SSAO on High; selective reflections and light shafts on Ultra.
+                      Pauses automatically during performance reductions.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={props.cinematicRendering}
+                    onChange={(event) => props.onCinematicRenderingChange(event.target.checked)}
+                    aria-label="Enable cinematic rendering"
+                    className="h-4 w-4 shrink-0 accent-sky-400"
+                  />
+                </label>
 
                 <div className="mt-3 rounded-xl border border-slate-700/80 bg-[#151d2b] p-3">
                   <div className="flex items-center justify-between gap-2 mb-2">

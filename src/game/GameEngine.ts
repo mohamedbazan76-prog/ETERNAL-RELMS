@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CSM } from 'three/addons/csm/CSM.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { SSRPass } from 'three/addons/postprocessing/SSRPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
@@ -336,7 +341,7 @@ const _torchTarget = new THREE.Vector3();
 const _frustum = new THREE.Frustum();
 const _projScreenMatrix = new THREE.Matrix4();
 const _cullSphere = new THREE.Sphere();
-const _dayFog = new THREE.Color(0x3a4d66);
+const _dayFog = new THREE.Color(0x46516b);
 const _portSolisFog = new THREE.Color(0x355b7a);
 const _aetherportFog = new THREE.Color(0x3d6e92);
 const _darkwoodFog = new THREE.Color(0x162624);
@@ -346,7 +351,7 @@ const _calderaFog = new THREE.Color(0x381c18);
 const _caveFog = new THREE.Color(0x1d1422);
 const _undergroundFog = new THREE.Color(0x100c18);
 const _ruinsFog = new THREE.Color(0x4c3d32);
-const _curFog = new THREE.Color(0x3a4d66);
+const _curFog = new THREE.Color(0x46516b);
 const _daySkyTint = new THREE.Color(0xffffff);
 const _aetherSkyTint = new THREE.Color(0xf2f8ff);
 const _darkwoodSkyTint = new THREE.Color(0x526e68);
@@ -357,7 +362,7 @@ const _caveSkyTint = new THREE.Color(0x3e304c);
 const _ruinsSkyTint = new THREE.Color(0xd1b89a);
 const _curSkyTint = new THREE.Color(0xffffff);
 
-const _eldoriaSunCol = new THREE.Color(0xffe1b0);
+const _eldoriaSunCol = new THREE.Color(0xffb873);
 const _aetherSunCol = new THREE.Color(0xfff0d6);
 const _solisSunCol = new THREE.Color(0xffe9c4);
 const _darkwoodSunCol = new THREE.Color(0x9bc4b2);
@@ -366,9 +371,9 @@ const _venomSunCol = new THREE.Color(0xb6db9c);
 const _calderaSunCol = new THREE.Color(0xff9d6e);
 const _ruinsSunCol = new THREE.Color(0xe6be94);
 const _ugSunCol = new THREE.Color(0x9cb3d9);
-const _curSunCol = new THREE.Color(0xffe1b0);
+const _curSunCol = new THREE.Color(0xffb873);
 
-const _eldoriaHemiSky = new THREE.Color(0x88b0dc);
+const _eldoriaHemiSky = new THREE.Color(0x769bd8);
 const _aetherHemiSky = new THREE.Color(0x9fd0f5);
 const _darkwoodHemiSky = new THREE.Color(0x4d736e);
 const _frostHemiSky = new THREE.Color(0xaed6f8);
@@ -376,9 +381,9 @@ const _venomHemiSky = new THREE.Color(0x628c68);
 const _calderaHemiSky = new THREE.Color(0x8c5646);
 const _ruinsHemiSky = new THREE.Color(0x9e8875);
 const _ugHemiSky = new THREE.Color(0x4e5a78);
-const _curHemiSky = new THREE.Color(0x88b0dc);
+const _curHemiSky = new THREE.Color(0x769bd8);
 
-const _eldoriaHemiGnd = new THREE.Color(0x2e261d);
+const _eldoriaHemiGnd = new THREE.Color(0x252d45);
 const _aetherHemiGnd = new THREE.Color(0x3a352c);
 const _darkwoodHemiGnd = new THREE.Color(0x16221c);
 const _frostHemiGnd = new THREE.Color(0x33475c);
@@ -395,6 +400,10 @@ const _venomRimCol = new THREE.Color(0x6ee788);
 const _calderaRimCol = new THREE.Color(0xff7738);
 const _ruinsRimCol = new THREE.Color(0xc49a76);
 const _curRimCol = new THREE.Color(0x74a4e8);
+const _nightFog = new THREE.Color(0x18263f);
+const _nightSun = new THREE.Color(0x6179b7);
+const _nightHemiSky = new THREE.Color(0x435f91);
+const _dawnSun = new THREE.Color(0xff9f6b);
 const _seenPlayers = new Set<string>();
 const _seenMonsters = new Set<string>();
 const _seenBags = new Set<string>();
@@ -402,6 +411,8 @@ const _emptyFloaters: FloatingCombatText[] = [];
 const _emptyBubbles: FloatingSpeechBubble[] = [];
 const _shadowDummy = new THREE.Object3D();
 const _flameDummy = new THREE.Object3D();
+const _sunScreenPos = new THREE.Vector3();
+const _csmLightDirection = new THREE.Vector3();
 const MAX_POOLED_CONTACT_SHADOWS = 160;
 const _sharedHasteRingGeo = new THREE.RingGeometry(0.68, 0.88, 18);
 const _sharedShieldShellGeo = new THREE.IcosahedronGeometry(1.08, 1);
@@ -780,8 +791,13 @@ export class GameEngine {
   // Pooled Combat VFX System, Auto-Quality Escalation, Resolution Scaling & FPS Cap
   private effectsQuality: EffectsQuality = 'high';
   private effectsAutoReduced = false;
+  private cinematicEnabled = false;
+  private daylightFactor = 0.5;
   private fpsCap: FpsCapOption = 'auto';
   private resolutionScale = 1.0;
+  private drsLowFpsAccumMs = 0;
+  private drsStableFpsAccumMs = 0;
+  private lastResolutionAdjustAt = 0;
   private autoShadowsDisabled = false;
   private autoReducedStage: 'none' | 'effects' | 'res85' | 'res72' | 'shadows' | 'tier' = 'none';
   private lowFpsAccumMs = 0;
@@ -793,13 +809,26 @@ export class GameEngine {
   private buffAuras = new Map<string, { hasteRing: THREE.Mesh; shieldShell: THREE.Mesh }>();
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private csm: CSM | null = null;
+  private ssaoPass: SSAOPass | null = null;
+  private ssrPass: SSRPass | null = null;
+  private godRaysPass: ShaderPass | null = null;
+  private csmMaterialStates = new Map<
+    THREE.Material,
+    {
+      onBeforeCompile: THREE.Material['onBeforeCompile'];
+      customProgramCacheKey: THREE.Material['customProgramCacheKey'];
+      defines: THREE.Material['defines'];
+    }
+  >();
 
   constructor(
     container: HTMLElement,
     callbacks: EngineCallbacks,
     initialQuality: GraphicsQuality = detectRecommendedQuality(),
     initialEffectsQuality: EffectsQuality = 'high',
-    initialFpsCap: FpsCapOption = 'auto'
+    initialFpsCap: FpsCapOption = 'auto',
+    initialCinematicEnabled = false
   ) {
     this.container = container;
     this.callbacks = callbacks;
@@ -807,6 +836,7 @@ export class GameEngine {
     this.quality = normalizedQuality;
     this.profile = QUALITY_PROFILES[normalizedQuality];
     this.effectsQuality = initialEffectsQuality;
+    this.cinematicEnabled = initialCinematicEnabled;
     this.fpsCap = initialFpsCap;
     this.isSoftwareGl = probeGlCapabilities().isSoftwareGl;
 
@@ -836,7 +866,7 @@ export class GameEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = _curFog;
-    this.fog = new THREE.FogExp2(0x3a4d66, 0.0068);
+    this.fog = new THREE.FogExp2(0x46516b, 0.0062);
     this.scene.fog = this.fog;
 
     // Atmospheric twilight sky dome
@@ -866,10 +896,10 @@ export class GameEngine {
     this.camera.lookAt(this.camLookAt);
 
     // 3-Point Stylized Dark-Fantasy Outdoor Rig
-    this.hemiLight = new THREE.HemisphereLight(0x88b0dc, 0x2e261d, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0x769bd8, 0x252d45, 0.72);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffe1b0, 2.05);
+    this.sunLight = new THREE.DirectionalLight(0xffb873, 2.2);
     this.sunLight.position.set(28, 38, 22);
     this.sunLight.castShadow = shadowsOn;
     this.sunLight.shadow.mapSize.set(this.profile.shadowMapSize, this.profile.shadowMapSize);
@@ -1024,7 +1054,7 @@ export class GameEngine {
     // Pre-warm pooled Combat VFX system BEFORE renderer.compile so all FX lights & instanced shaders compile once at startup
     this.vfx = new CombatVfxSystem(this.scene, initialEffectsQuality);
 
-    // Optional GPU-guarded subtle half-res bloom post-processing for high/ultra hardware presets
+    // Keep post-processing off software renderers; low-quality devices bypass it at render time.
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
@@ -1037,11 +1067,38 @@ export class GameEngine {
         0.92
       );
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(
+        new ShaderPass({
+          uniforms: {
+            tDiffuse: { value: null },
+            darkness: { value: 0.12 },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform sampler2D tDiffuse;
+            uniform float darkness;
+            varying vec2 vUv;
+            void main() {
+              vec4 color = texture2D(tDiffuse, vUv);
+              float vignette = smoothstep(0.35, 0.95, length((vUv - 0.5) * 1.4142));
+              color.rgb *= 1.0 - vignette * darkness;
+              gl_FragColor = color;
+            }
+          `,
+        })
+      );
       this.composer.addPass(new OutputPass());
     }
 
     // Mount live 3D preview hero in Eldoria courtyard for character selection screen
     this.rebuildPreviewHero('knight');
+    this.syncCinematicRendering();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -1059,6 +1116,7 @@ export class GameEngine {
   private rebuildPreviewHero(vocation: VocationId, appearance?: CharacterAppearance) {
     if (this.previewRig) {
       this.scene.remove(this.previewRig.group);
+      this.unregisterCsmMaterials(this.previewRig.group);
       disposeActorRig(this.previewRig, this.libs);
       this.previewRig = null;
     }
@@ -1080,6 +1138,7 @@ export class GameEngine {
     rig.attackAnim = 0;
     this.scene.add(rig.group);
     this.previewRig = rig;
+    this.registerCsmMaterials(rig.group);
     if (this.showcaseActive && !this.contextLost) {
       const isPortrait = this.camera.aspect < 0.85;
       const orbitDist = isPortrait ? 6.2 : 4.45;
@@ -1094,19 +1153,339 @@ export class GameEngine {
     }
   }
 
-  private isBloomActive(): boolean {
+  private isPostProcessingActive(): boolean {
     return Boolean(
       this.composer &&
         !this.isSoftwareGl &&
         this.quality !== 'low' &&
         this.effectsQuality !== 'low' &&
-        !this.effectsAutoReduced &&
-        this.vfx.isEnabled()
+        !this.effectsAutoReduced
     );
   }
 
+  private isBloomActive(): boolean {
+    return this.isPostProcessingActive() && this.vfx.isEnabled();
+  }
+
+  private isCinematicRenderingEligible(): boolean {
+    return Boolean(
+      this.cinematicEnabled &&
+        this.composer &&
+        !this.isSoftwareGl &&
+        this.effectsQuality === 'high' &&
+        !this.effectsAutoReduced &&
+        (this.quality === 'high' || this.quality === 'ultra')
+    );
+  }
+
+  private registerCsmMaterials(root: THREE.Object3D) {
+    const csm = this.csm;
+    if (!csm) return;
+
+    root.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (!(material instanceof THREE.MeshStandardMaterial) || this.csmMaterialStates.has(material)) {
+          continue;
+        }
+
+        const original = {
+          onBeforeCompile: material.onBeforeCompile,
+          customProgramCacheKey: material.customProgramCacheKey,
+          defines: material.defines ? { ...material.defines } : undefined,
+        };
+        csm.setupMaterial(material);
+        const csmOnBeforeCompile = material.onBeforeCompile;
+        material.onBeforeCompile = function (shader, renderer) {
+          csmOnBeforeCompile.call(this, shader, renderer);
+          original.onBeforeCompile.call(this, shader, renderer);
+        };
+        material.customProgramCacheKey = function () {
+          return `${original.customProgramCacheKey.call(this)}|csm-v1`;
+        };
+        material.needsUpdate = true;
+        this.csmMaterialStates.set(material, original);
+      }
+    });
+  }
+
+  private createCsm() {
+    if (this.csm) return;
+
+    this.scene.remove(this.sunLight, this.sunLight.target, this.rimLight);
+    this.csm = new CSM({
+      camera: this.camera,
+      parent: this.scene,
+      cascades: 3,
+      maxFar: Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80),
+      mode: 'practical',
+      shadowMapSize: this.quality === 'ultra' ? 1536 : 1024,
+      lightNear: 2,
+      lightFar: 110,
+      lightDirection: _csmLightDirection
+        .copy(this.sunLight.target.position)
+        .sub(this.sunLight.position)
+        .normalize(),
+      lightIntensity: this.sunLight.intensity,
+    });
+    this.csm.fade = true;
+    this.csm.updateFrustums();
+    for (const light of this.csm.lights) {
+      light.color.copy(this.sunLight.color);
+      light.shadow.bias = -0.0005;
+      light.shadow.normalBias = 0.02;
+      light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
+      light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
+    }
+    this.registerCsmMaterials(this.scene);
+  }
+
+  private createSsaoPass() {
+    if (!this.composer || this.ssaoPass) return;
+    const width = Math.max(1, Math.floor((this.container.clientWidth || window.innerWidth) * 0.5));
+    const height = Math.max(1, Math.floor((this.container.clientHeight || window.innerHeight) * 0.5));
+    this.ssaoPass = new SSAOPass(this.scene, this.camera, width, height, 12);
+    this.ssaoPass.kernelRadius = 4;
+    this.ssaoPass.minDistance = 0.005;
+    this.ssaoPass.maxDistance = 0.08;
+    this.composer.insertPass(this.ssaoPass, 1);
+  }
+
+  private createSsrPass() {
+    if (!this.composer || this.ssrPass) return;
+    const waterMeshes: THREE.Mesh[] = [];
+    this.scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      if (
+        object.userData.wetSurface === true ||
+        materials.some(
+          (material) => material === this.libs.water || material.userData.wetSurface === true
+        )
+      ) {
+        waterMeshes.push(object);
+      }
+    });
+    if (waterMeshes.length === 0) return;
+
+    this.ssrPass = new SSRPass({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      width: this.container.clientWidth || window.innerWidth,
+      height: this.container.clientHeight || window.innerHeight,
+      selects: waterMeshes,
+      isPerspectiveCamera: true,
+      isBouncing: false,
+      groundReflector: null,
+    });
+    this.ssrPass.resolutionScale = 0.4;
+    this.ssrPass.maxDistance = 8;
+    this.ssrPass.thickness = 0.08;
+    this.ssrPass.opacity = 0.35;
+    this.ssrPass.blur = true;
+    this.ssrPass.distanceAttenuation = true;
+    this.ssrPass.fresnel = true;
+    this.composer.insertPass(this.ssrPass, 2);
+  }
+
+  private createGodRaysPass() {
+    if (!this.composer || this.godRaysPass) return;
+    this.godRaysPass = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        sunPosition: { value: new THREE.Vector2(0.5, 0.75) },
+        strength: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 sunPosition;
+        uniform float strength;
+        varying vec2 vUv;
+        void main() {
+          vec4 color = texture2D(tDiffuse, vUv);
+          vec2 stepUv = (sunPosition - vUv) * (0.12 / 6.0);
+          vec2 sampleUv = vUv;
+          float decay = 1.0;
+          vec3 shafts = vec3(0.0);
+          for (int i = 0; i < 6; i++) {
+            sampleUv += stepUv;
+            vec3 sampleColor = texture2D(tDiffuse, sampleUv).rgb;
+            float luminance = dot(sampleColor, vec3(0.2126, 0.7152, 0.0722));
+            shafts += sampleColor * max(luminance - 0.62, 0.0) * decay;
+            decay *= 0.82;
+          }
+          color.rgb += shafts * strength * vec3(0.15, 0.09, 0.035);
+          gl_FragColor = color;
+        }
+      `,
+    });
+    this.composer.insertPass(this.godRaysPass, 3);
+  }
+
+  private restoreCsmMaterial(
+    material: THREE.Material,
+    original: {
+      onBeforeCompile: THREE.Material['onBeforeCompile'];
+      customProgramCacheKey: THREE.Material['customProgramCacheKey'];
+      defines: THREE.Material['defines'];
+    }
+  ) {
+    material.onBeforeCompile = original.onBeforeCompile;
+    material.customProgramCacheKey = original.customProgramCacheKey;
+    if (original.defines) {
+      material.defines = { ...original.defines };
+    } else {
+      delete material.defines;
+    }
+    material.needsUpdate = true;
+  }
+
+  private unregisterCsmMaterials(root: THREE.Object3D) {
+    const csm = this.csm;
+    if (!csm || this.csmMaterialStates.size === 0) return;
+
+    const candidates = new Set<THREE.Material>();
+    root.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (this.csmMaterialStates.has(material)) candidates.add(material);
+      }
+    });
+    if (candidates.size === 0) return;
+
+    const stillUsed = new Set<THREE.Material>();
+    this.scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (candidates.has(material)) stillUsed.add(material);
+      }
+    });
+    for (const material of candidates) {
+      if (stillUsed.has(material)) continue;
+      const original = this.csmMaterialStates.get(material);
+      if (!original) continue;
+      csm.shaders.delete(material);
+      this.restoreCsmMaterial(material, original);
+      this.csmMaterialStates.delete(material);
+    }
+  }
+
+  private disposeCinematicPass(renderPass: Pass | null) {
+    if (!renderPass || !this.composer) return;
+    this.composer.removePass(renderPass);
+    renderPass.dispose();
+  }
+
+  private disposeCsm() {
+    const csm = this.csm;
+    if (!csm) return;
+
+    csm.remove();
+    for (const light of csm.lights) {
+      light.shadow.map?.dispose();
+      light.shadow.map = null;
+    }
+    csm.dispose();
+    for (const [material, original] of this.csmMaterialStates) {
+      this.restoreCsmMaterial(material, original);
+    }
+    this.csmMaterialStates.clear();
+    this.csm = null;
+
+    this.scene.add(this.sunLight, this.sunLight.target, this.rimLight);
+    this.sunLight.visible = true;
+    this.rimLight.visible = this.profile.rimLight;
+    this.sunLight.castShadow =
+      !this.isSoftwareGl && this.profile.shadows && !this.autoShadowsDisabled;
+  }
+
+  private syncCinematicRendering() {
+    if (!this.isCinematicRenderingEligible()) {
+      this.disposeCinematicPass(this.ssaoPass);
+      this.disposeCinematicPass(this.ssrPass);
+      this.disposeCinematicPass(this.godRaysPass);
+      this.ssaoPass = null;
+      this.ssrPass = null;
+      this.godRaysPass = null;
+      this.disposeCsm();
+      return;
+    }
+
+    this.createCsm();
+    this.createSsaoPass();
+    if (this.quality === 'ultra') {
+      this.createSsrPass();
+      this.createGodRaysPass();
+    } else {
+      this.disposeCinematicPass(this.ssrPass);
+      this.disposeCinematicPass(this.godRaysPass);
+      this.ssrPass = null;
+      this.godRaysPass = null;
+    }
+
+    if (this.csm) {
+      this.csm.maxFar = Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80);
+      this.csm.shadowMapSize = this.quality === 'ultra' ? 1536 : 1024;
+      for (const light of this.csm.lights) {
+        light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
+        light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
+      }
+      this.csm.updateFrustums();
+      this.registerCsmMaterials(this.scene);
+    }
+  }
+
+  public setCinematicEnabled(enabled: boolean) {
+    if (this.cinematicEnabled === enabled) return;
+    this.cinematicEnabled = enabled;
+    this.syncCinematicRendering();
+    this.renderActiveFrame();
+  }
+
   private renderActiveFrame() {
-    if (this.isBloomActive() && this.composer) {
+    if (this.csm) {
+      this.csm.lightDirection
+        .copy(this.sunLight.target.position)
+        .sub(this.sunLight.position)
+        .normalize();
+      this.csm.update();
+      for (const light of this.csm.lights) {
+        light.color.copy(this.sunLight.color);
+        light.intensity = this.sunLight.intensity;
+      }
+    }
+    if (this.godRaysPass) {
+      _sunScreenPos.copy(this.sunLight.position).project(this.camera);
+      const onScreen =
+        this.selfFloor === 0 &&
+        this.daylightFactor > 0.05 &&
+        _sunScreenPos.z > -1 &&
+        _sunScreenPos.z < 1 &&
+        _sunScreenPos.x > -1.2 &&
+        _sunScreenPos.x < 1.2 &&
+        _sunScreenPos.y > -1.2 &&
+        _sunScreenPos.y < 1.2;
+      this.godRaysPass.uniforms.sunPosition.value.set(
+        (_sunScreenPos.x + 1) * 0.5,
+        (_sunScreenPos.y + 1) * 0.5
+      );
+      this.godRaysPass.uniforms.strength.value = onScreen ? this.daylightFactor * 0.08 : 0;
+    }
+    if (this.isPostProcessingActive() && this.composer) {
+      if (this.bloomPass) {
+        this.bloomPass.enabled = this.isBloomActive();
+      }
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -1154,6 +1533,7 @@ export class GameEngine {
     } else {
       if (this.previewRig) {
         this.scene.remove(this.previewRig.group);
+        this.unregisterCsmMaterials(this.previewRig.group);
         disposeActorRig(this.previewRig, this.libs);
         this.previewRig = null;
       }
@@ -1315,6 +1695,10 @@ export class GameEngine {
     } else {
       this.effectsAutoReduced = false;
     }
+    if (!isAuto && this.autoReducedStage === 'effects') {
+      this.autoReducedStage = 'none';
+    }
+    this.syncCinematicRendering();
     if (prevQ !== q || isAuto) {
       for (const listener of this.effectsQualityListeners) {
         listener(this.effectsQuality, this.effectsAutoReduced);
@@ -1367,6 +1751,9 @@ export class GameEngine {
   private applyEffectiveShadowState(shadowsOn: boolean) {
     this.renderer.shadowMap.enabled = shadowsOn;
     this.sunLight.castShadow = shadowsOn;
+    if (this.csm) {
+      for (const light of this.csm.lights) light.castShadow = shadowsOn;
+    }
     this.forceShadowUpdate = true;
     for (const entry of this.playerRigs.values()) {
       setRigShadowCasting(entry.rig, shadowsOn);
@@ -1441,10 +1828,64 @@ export class GameEngine {
     }
   }
 
+  private evaluateDynamicResolution(frameDeltaMs: number) {
+    if (
+      this.isSoftwareGl ||
+      this.fpsCap === 30 ||
+      this.quality === 'low' ||
+      this.autoReducedStage !== 'none' ||
+      this.effectsAutoReduced
+    ) {
+      this.drsLowFpsAccumMs = 0;
+      this.drsStableFpsAccumMs = 0;
+      return;
+    }
+
+    const now = performance.now();
+    const rollingFps = this.frameTimeEmaMs > 0.1 ? 1000 / this.frameTimeEmaMs : 60;
+    if (rollingFps < 55) {
+      this.drsStableFpsAccumMs = 0;
+      this.drsLowFpsAccumMs += frameDeltaMs;
+      if (
+        this.drsLowFpsAccumMs >= 1500 &&
+        now - this.lastResolutionAdjustAt >= 1800 &&
+        this.resolutionScale > 0.65
+      ) {
+        this.resolutionScale = Math.max(0.65, this.resolutionScale - 0.1);
+        this.drsLowFpsAccumMs = 0;
+        this.lastResolutionAdjustAt = now;
+        this.applyQualityPixelRatio();
+        this.notifyAutoQuality();
+      }
+      return;
+    }
+
+    this.drsLowFpsAccumMs = 0;
+    if (rollingFps >= 58) {
+      this.drsStableFpsAccumMs += frameDeltaMs;
+      if (
+        this.drsStableFpsAccumMs >= 8000 &&
+        now - this.lastResolutionAdjustAt >= 1800 &&
+        this.resolutionScale < 1
+      ) {
+        this.resolutionScale = Math.min(1, this.resolutionScale + 0.05);
+        this.drsStableFpsAccumMs = 0;
+        this.lastResolutionAdjustAt = now;
+        this.applyQualityPixelRatio();
+        this.notifyAutoQuality();
+      }
+    } else {
+      this.drsStableFpsAccumMs = 0;
+    }
+  }
+
   public setQuality(rawQ: GraphicsQuality, isAuto = false) {
     const q = normalizeGraphicsQuality(rawQ);
     if (!isAuto) {
       this.resolutionScale = 1.0;
+      this.drsLowFpsAccumMs = 0;
+      this.drsStableFpsAccumMs = 0;
+      this.lastResolutionAdjustAt = 0;
       this.autoShadowsDisabled = false;
       this.autoReducedStage = 'none';
       this.lowFpsAccumMs = 0;
@@ -1452,6 +1893,7 @@ export class GameEngine {
     if (this.quality === q && !isAuto) {
       this.applyQualityPixelRatio();
       this.applyEffectiveShadowState(!this.isSoftwareGl && this.profile.shadows && !this.autoShadowsDisabled);
+      this.syncCinematicRendering();
       this.notifyAutoQuality();
       return;
     }
@@ -1497,6 +1939,7 @@ export class GameEngine {
         entry.shadowsActive = shadowsOn;
       }
       this.updateWorldFloorVisibility();
+      this.syncCinematicRendering();
       this.renderer.shadowMap.needsUpdate = shadowsOn;
       this.notifyAutoQuality();
       if (this.perfListeners.size > 0) {
@@ -1525,6 +1968,7 @@ export class GameEngine {
         const rotY = entry.rig.group.rotation.y;
         const lastHp = entry.rig.lastHp;
         this.scene.remove(entry.rig.group);
+        this.unregisterCsmMaterials(entry.rig.group);
         disposeActorRig(entry.rig, this.libs);
         const rebuilt = createCharacterModel(p.vocation, this.libs, p.id, p.id === this.selfId, {
           weaponId: p.weaponId,
@@ -1546,6 +1990,7 @@ export class GameEngine {
         rebuilt.group.rotation.y = rotY;
         setRigShadowCasting(rebuilt, shadowsOn);
         this.scene.add(rebuilt.group);
+        this.registerCsmMaterials(rebuilt.group);
         this.playerRigs.set(pid, {
           ...entry,
           rig: rebuilt,
@@ -1579,10 +2024,15 @@ export class GameEngine {
       entry.shadowsActive = shadowsOn;
     }
 
+    this.disposeCinematicPass(this.ssrPass);
+    this.ssrPass = null;
     this.scene.remove(this.world.group);
+    this.unregisterCsmMaterials(this.world.group);
     this.world.dispose();
     this.world = buildFantasyWorld(this.renderer, this.libs, q);
     this.scene.add(this.world.group);
+    this.registerCsmMaterials(this.world.group);
+    this.syncCinematicRendering();
     this.updateWorldFloorVisibility();
     this.renderer.shadowMap.needsUpdate = shadowsOn;
     this.notifyAutoQuality();
@@ -1771,6 +2221,7 @@ export class GameEngine {
             soundEngine.playEquip(changedSlot);
           }
           this.scene.remove(entry.rig.group);
+          this.unregisterCsmMaterials(entry.rig.group);
           disposeActorRig(entry.rig, this.libs);
         }
         const rig = createCharacterModel(p.vocation, this.libs, p.id, isSelf, {
@@ -1798,6 +2249,7 @@ export class GameEngine {
         const shadowsOn = this.renderer.shadowMap.enabled;
         if (!shadowsOn) setRigShadowCasting(rig, false);
         this.scene.add(rig.group);
+        this.registerCsmMaterials(rig.group);
         entry = {
           rig,
           data: p,
@@ -1845,6 +2297,7 @@ export class GameEngine {
           this.buffAuras.delete(id);
         }
         this.scene.remove(entry.rig.group);
+        this.unregisterCsmMaterials(entry.rig.group);
         disposeActorRig(entry.rig, this.libs);
         this.playerRigs.delete(id);
       }
@@ -1866,6 +2319,7 @@ export class GameEngine {
         const shadowsOn = this.renderer.shadowMap.enabled;
         if (!shadowsOn) setRigShadowCasting(rig, false);
         this.scene.add(rig.group);
+        this.registerCsmMaterials(rig.group);
         entry = {
           rig,
           data: m,
@@ -1917,6 +2371,7 @@ export class GameEngine {
     for (const [id, entry] of this.monsterRigs) {
       if (!_seenMonsters.has(id)) {
         this.scene.remove(entry.rig.group);
+        this.unregisterCsmMaterials(entry.rig.group);
         disposeActorRig(entry.rig, this.libs);
         this.monsterRigs.delete(id);
       }
@@ -2887,6 +3342,7 @@ export class GameEngine {
         if (frameDelta > 0.5 && frameDelta < 500) {
           this.frameTimeEmaMs += (frameDelta - this.frameTimeEmaMs) * 0.14;
           if (!this.isSoftwareGl) {
+            this.evaluateDynamicResolution(frameDelta);
             this.evaluateAutoReduce(frameDelta);
           }
         }
@@ -3409,6 +3865,23 @@ export class GameEngine {
     this.hemiLight.color.copy(_curHemiSky);
     this.hemiLight.groundColor.copy(_curHemiGnd);
     this.rimLight.color.copy(_curRimCol);
+
+    const surfaceDaylight =
+      this.selfFloor === 0
+        ? 0.18 + 0.82 * (0.5 + 0.5 * Math.sin((elapsed / 240) * Math.PI * 2 - Math.PI / 2))
+        : 1;
+    this.daylightFactor = this.selfFloor === 0 ? surfaceDaylight : 0;
+    const nightMix = 1 - surfaceDaylight;
+    const sunsetMix = 1 - Math.abs(2 * surfaceDaylight - 1);
+    this.sunLight.color
+      .lerp(_nightSun, nightMix * 0.52)
+      .lerp(_dawnSun, sunsetMix * 0.18);
+    this.sunLight.intensity = 2.2 * (0.32 + surfaceDaylight * 0.68);
+    this.hemiLight.color.lerp(_nightHemiSky, nightMix * 0.42);
+    this.hemiLight.intensity = 0.72 * (1 - nightMix * 0.34);
+    this.fog.color.lerp(_nightFog, nightMix * 0.2);
+    this.skyDome.mat.color.lerp(_nightFog, nightMix * 0.16);
+    this.rimLight.intensity = 0.55 * (1 - nightMix * 0.3);
 
     // 3. Smoothly update all player rigs with floor filter, distance/frustum culling, shared contact shadows & shadow gating
     const lerpFactor = 1 - Math.exp(-15 * dt);
@@ -4183,6 +4656,14 @@ export class GameEngine {
     dom.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
+
+    this.disposeCinematicPass(this.ssaoPass);
+    this.disposeCinematicPass(this.ssrPass);
+    this.disposeCinematicPass(this.godRaysPass);
+    this.ssaoPass = null;
+    this.ssrPass = null;
+    this.godRaysPass = null;
+    this.disposeCsm();
 
     if (this.previewRig) {
       this.scene.remove(this.previewRig.group);

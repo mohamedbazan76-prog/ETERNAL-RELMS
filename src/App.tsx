@@ -157,6 +157,7 @@ const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
 const UNSAVED_CLOUD_BACKUP_PREFIX = 'er_unsaved_cloud_backup_v1:';
 const QUALITY_STORAGE_KEY = 'er_graphics_quality_v1';
 const EFFECTS_QUALITY_STORAGE_KEY = 'er_vfx_quality_v1';
+const CINEMATIC_RENDERING_STORAGE_KEY = 'er_cinematic_rendering_v1';
 const FPS_CAP_STORAGE_KEY = 'er_fps_cap_v1';
 const CAMERA_SETTINGS_STORAGE_KEY = 'er_camera_settings_v2';
 const PERF_MONITOR_STORAGE_KEY = 'er_perf_monitor_v1';
@@ -215,6 +216,20 @@ function readInitialEffectsQuality(): EffectsQuality {
     // ignore storage errors
   }
   return 'high';
+}
+
+function readInitialCinematicRendering(quality: GraphicsQuality): boolean {
+  try {
+    const saved = window.localStorage.getItem(CINEMATIC_RENDERING_STORAGE_KEY);
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  const isMobile =
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+  return !isMobile && (quality === 'high' || quality === 'ultra');
 }
 
 function readInitialFpsCap(): FpsCapOption {
@@ -967,6 +982,10 @@ export default function App() {
     readInitialQuality(recommendedQuality)
   );
   const initialQualityRef = useRef<GraphicsQuality>(graphicsQuality);
+  const [cinematicRendering, setCinematicRendering] = useState<boolean>(() =>
+    readInitialCinematicRendering(graphicsQuality)
+  );
+  const initialCinematicRenderingRef = useRef<boolean>(cinematicRendering);
   const [effectsQuality, setEffectsQuality] = useState<EffectsQuality>(() =>
     readInitialEffectsQuality()
   );
@@ -1094,7 +1113,8 @@ export default function App() {
         },
         initialQualityRef.current,
         initialEffectsQualityRef.current,
-        initialFpsCapRef.current
+        initialFpsCapRef.current,
+        initialCinematicRenderingRef.current
       );
       engineRef.current = engine;
       engine.applyCameraSettings(cameraSettingsRef.current);
@@ -2705,6 +2725,16 @@ export default function App() {
     }
   }, []);
 
+  const handleCinematicRenderingChange = useCallback((enabled: boolean) => {
+    setCinematicRendering(enabled);
+    engineRef.current?.setCinematicEnabled(enabled);
+    try {
+      window.localStorage.setItem(CINEMATIC_RENDERING_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const handleEffectsQualityChange = useCallback((q: EffectsQuality) => {
     setEffectsQuality(q);
     setEffectsAutoReduced(false);
@@ -4073,6 +4103,8 @@ export default function App() {
             serverClockOffsetMs={serverClockOffsetMs}
             graphicsQuality={graphicsQuality}
             recommendedQuality={recommendedQuality}
+            cinematicRendering={cinematicRendering}
+            onCinematicRenderingChange={handleCinematicRenderingChange}
             effectsQuality={effectsQuality}
             effectsAutoReduced={effectsAutoReduced}
             fpsCap={fpsCap}
