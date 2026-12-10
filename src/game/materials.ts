@@ -1710,10 +1710,10 @@ export function createMaterialLibrary(
   };
   const water = new THREE.MeshPhysicalMaterial({
     color: 0x1d5f78,
-    roughness: 0.12,
+    roughness: 0.15,
     metalness: 0.18,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
+    clearcoatRoughness: 0.08,
     transmission: 0,
     transparent: true,
     opacity: 0.88,
@@ -1766,9 +1766,19 @@ if (uWaterDetail > 0.05) {
   float band = smoothstep(0.28, 0.90, swell);
   float glint = smoothstep(0.76, 0.98, swell) * (0.5 + 0.5 * sin(p1 * 4.2 - uWaterTime * 2.7));
   float trough = smoothstep(-0.2, -0.85, swell);
+  float foam = smoothstep(0.68, 0.96, swell) * (0.55 + 0.45 * sin(p2 * 3.2 + uWaterTime * 1.8));
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.07, 0.25, 0.39), trough * 0.30 * uWaterDetail);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.62, 0.76), band * 0.20 * uWaterDetail);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.68, 0.82, 0.82), foam * 0.18 * uWaterDetail);
   diffuseColor.rgb += vec3(0.18, 0.30, 0.36) * glint * 0.35 * uWaterDetail;
+}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+if (uWaterDetail > 0.05) {
+  float roughRipple = sin(dot(vWaterWorldPos.xz, vec2(0.74, 0.62)) + uWaterTime * 1.3);
+  roughnessFactor = clamp(roughnessFactor + (0.025 + 0.035 * (0.5 + 0.5 * roughRipple)) * uWaterDetail, 0.06, 0.4);
 }`
       )
       .replace(
@@ -2549,9 +2559,9 @@ if (uOcclEnabled > 0.5) {
     }
     const targetEnv =
       quality === 'ultra'
-        ? baseEnv * (mat.metalness >= 0.6 ? 1.2 : 1.08)
+        ? baseEnv * (mat.metalness >= 0.6 ? 1.28 : 1.1)
         : quality === 'high'
-        ? baseEnv * (mat.metalness >= 0.6 ? 1.12 : 1.02)
+        ? baseEnv * (mat.metalness >= 0.6 ? 1.18 : 1.04)
         : baseEnv * 0.9;
     if (Math.abs(mat.envMapIntensity - targetEnv) > 0.01) {
       mat.envMapIntensity = targetEnv;
