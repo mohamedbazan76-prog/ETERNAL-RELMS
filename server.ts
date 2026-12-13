@@ -55,6 +55,9 @@ import {
   getUtcDateKey,
   getZoneAt,
   isHighRarity,
+  isJunkItem,
+  isLevelAppropriateLoot,
+  isNonCombatExcludedItem,
   isInSafeZone,
   levelFromXp,
   migrateLegacyEquipment,
@@ -1258,6 +1261,7 @@ function applyDailyLoginReward(char: CharacterData, now = Date.now()): DailyLogi
   for (const rewardItem of tier.items) {
     const def = ITEMS[rewardItem.itemId];
     if (!def) continue;
+    if (isNonCombatExcludedItem(def)) continue;
     const addedToBag = addItemToBackpack(char, rewardItem.itemId, rewardItem.qty, true);
     if (!addedToBag) {
       addItemToList(char.depot, 40, rewardItem.itemId, rewardItem.qty);
@@ -1611,7 +1615,12 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   const gold = Math.max(1, Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate));
   const droppedItems: WorldLootItem[] = [];
   for (const entry of tpl.lootTable) {
-    if (!ITEMS[entry.itemId]) continue;
+    const def = ITEMS[entry.itemId];
+    if (!def) continue;
+    if (isNonCombatExcludedItem(def)) continue;
+    // Level-appropriate monster loot scaling:
+    // Low-level monsters only drop low-level combat equipment; high-tier gear is reserved for high-level monsters/bosses
+    if (!isLevelAppropriateLoot(tpl, def)) continue;
     if (Math.random() <= Math.min(0.98, entry.chance * cfgRate.lootRate)) {
       droppedItems.push({ uid: nextId('inst'), itemId: entry.itemId, qty: 1 });
     }
@@ -1620,7 +1629,13 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   if (tpl.isBoss) {
     const hasHigh = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
     if (!hasHigh) {
-      const rarePool = tpl.lootTable.filter((e) => isHighRarity(ITEMS[e.itemId]?.rarity));
+      const rarePool = tpl.lootTable.filter((e) => {
+        const def = ITEMS[e.itemId];
+        if (!def) return false;
+        if (isNonCombatExcludedItem(def)) return false;
+        if (!isLevelAppropriateLoot(tpl, def)) return false;
+        return isHighRarity(def.rarity);
+      });
       if (rarePool.length > 0) {
         const pick = rarePool[randInt(0, rarePool.length - 1)];
         droppedItems.push({ uid: nextId('inst'), itemId: pick.itemId, qty: 1 });
@@ -4434,21 +4449,20 @@ export class ErrorOverlay {}
         case 'target': {
           const tid = typeof msg.targetId === 'string' ? msg.targetId : null;
           const kind = msg.targetKind === 'player' ? 'player' : msg.targetKind === 'monster' ? 'monster' : null;
-          const changedTarget = p.targetId !== tid;
           p.targetId = tid;
           p.targetKind = tid ? kind : null;
           p.chasePath = [];
           if (typeof msg.autoAttack === 'boolean') {
             p.autoAttack = Boolean(tid && msg.autoAttack);
-            if (p.autoAttack) {
-              p.followSuspended = false;
-              p.clickPath = [];
-            }
           } else if (!tid) {
             p.autoAttack = false;
-          } else if (changedTarget) {
-            // Left-clicking another monster switches target cleanly without forcing attack unless already requested
-            p.autoAttack = false;
+          } else {
+            // When switching targets while auto-attacking, seamlessly continue auto-attack on the new target
+            p.autoAttack = Boolean(tid && p.autoAttack);
+          }
+          if (p.autoAttack) {
+            p.followSuspended = false;
+            p.clickPath = [];
           }
           p.dirtySync = true;
           break;
@@ -5197,6 +5211,10 @@ export class ErrorOverlay {}
           const itemId = typeof msg.itemId === 'string' ? msg.itemId : '';
           const def = ITEMS[itemId];
           if (!def) return;
+          if (isNonCombatExcludedItem(def)) {
+            sendSystemMessage(p, `${def.name} is not available in combat shops.`, 'system');
+            return;
+          }
           const maxBatch = def.stackable ? 100 : 10;
           const qty = Math.max(1, Math.min(maxBatch, Math.floor(Number(msg.qty) || 1)));
           const cost = def.price * qty;
@@ -5220,6 +5238,42 @@ export class ErrorOverlay {}
           break;
         }
 
+        case 'shop_sell_all_junk': {
+          let totalGold = 0;
+          let totalCount = 0;
+          const remainingSlots: typeof p.char.backpack = [];
+          for (const slot of p.char.backpack) {
+            if (isItemTradeLocked(p.id, slot.uid)) {
+              remainingSlots.push(slot);
+              continue;
+            }
+            const def = ITEMS[slot.itemId];
+            if (def && isJunkItem(def)) {
+              const count = Math.max(1, slot.qty);
+              const sellPrice = getItemSellValue(def) * count;
+              totalGold += sellPrice;
+              totalCount += count;
+            } else {
+              remainingSlots.push(slot);
+            }
+          }
+          if (totalCount > 0) {
+            p.char.backpack = remainingSlots;
+            p.char.gold += totalGold;
+            sendSystemMessage(
+              p,
+              `Sold all junk (${totalCount} item${totalCount > 1 ? 's' : ''}) to merchant for ${totalGold} gp.`,
+              'system'
+            );
+            p.dirtySync = true;
+            savedSessions.set(p.id, cloneCharacterData(p.char));
+            flushWorldStateSync(true);
+          } else {
+            sendSystemMessage(p, 'No junk items in your backpack to sell.', 'system');
+          }
+          break;
+        }
+
         case 'shop_sell': {
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
           if (isItemTradeLocked(p.id, uid)) {
@@ -5231,11 +5285,12 @@ export class ErrorOverlay {}
           const slot = p.char.backpack[idx];
           const def = ITEMS[slot.itemId];
           if (!def) return;
-          const sellPrice = getItemSellValue(def);
+          const qtyToSell = typeof msg.qty === 'number' && msg.qty > 0 ? Math.min(msg.qty, slot.qty) : 1;
+          const sellPrice = getItemSellValue(def) * qtyToSell;
           p.char.gold += sellPrice;
-          slot.qty -= 1;
+          slot.qty -= qtyToSell;
           if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
-          sendSystemMessage(p, `Sold ${def.name} for ${sellPrice} gp.`, 'system');
+          sendSystemMessage(p, `Sold ${def.name}${qtyToSell > 1 ? ` x${qtyToSell}` : ''} for ${sellPrice} gp.`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
           flushWorldStateSync(true);

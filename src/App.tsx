@@ -730,6 +730,11 @@ export default function App() {
   const [targetId, setTargetId] = useState<string | null>(null);
   const [targetKind, setTargetKind] = useState<'monster' | 'player' | null>(null);
   const [autoAttack, setAutoAttack] = useState(false);
+  const autoAttackRef = useRef(false);
+  autoAttackRef.current = autoAttack;
+  useEffect(() => {
+    engineRef.current?.setAutoAttack(autoAttack);
+  }, [autoAttack]);
   const initialGameplayPrefs = useMemo(() => readInitialGameplayPrefs(), []);
   const [chaseMode, setChaseMode] = useState<'follow' | 'stand'>(initialGameplayPrefs.chaseMode);
   const [autoTargetNext, setAutoTargetNext] = useState<boolean>(initialGameplayPrefs.autoTargetNext);
@@ -1056,19 +1061,24 @@ export default function App() {
       startAttack: boolean
     ) => {
       if (entityType === 'monster') {
-        if (startAttack) soundEngine.playWeaponDraw();
+        // Seamless auto-attack continuation: if player is already auto-attacking or clicked with startAttack, keep attacking
+        const shouldAttack = startAttack || autoAttackRef.current;
+        if (shouldAttack) soundEngine.playWeaponDraw();
         setTargetId(entityId);
         setTargetKind('monster');
-        setAutoAttack(startAttack);
+        setAutoAttack(shouldAttack);
         engineRef.current?.setTargetId(entityId);
-        sendWs({ type: 'target', targetId: entityId, targetKind: 'monster', autoAttack: startAttack });
+        engineRef.current?.setAutoAttack(shouldAttack);
+        sendWs({ type: 'target', targetId: entityId, targetKind: 'monster', autoAttack: shouldAttack });
       } else if (entityType === 'player') {
-        if (startAttack) soundEngine.playWeaponDraw();
+        const shouldAttack = startAttack || (autoAttackRef.current && targetKind === 'player');
+        if (shouldAttack) soundEngine.playWeaponDraw();
         setTargetId(entityId);
         setTargetKind('player');
-        setAutoAttack(startAttack);
+        setAutoAttack(shouldAttack);
         engineRef.current?.setTargetId(entityId);
-        sendWs({ type: 'target', targetId: entityId, targetKind: 'player', autoAttack: startAttack });
+        engineRef.current?.setAutoAttack(shouldAttack);
+        sendWs({ type: 'target', targetId: entityId, targetKind: 'player', autoAttack: shouldAttack });
       } else if (entityType === 'loot') {
         const bag = lootBagsRef.current.find((b) => b.id === entityId);
         soundEngine.playLootPickup();
@@ -4161,6 +4171,10 @@ export default function App() {
             onSellItem={(uid) => {
               soundEngine.playShopCoin();
               sendWs({ type: 'shop_sell', uid });
+            }}
+            onSellAllJunk={() => {
+              soundEngine.playShopCoin();
+              sendWs({ type: 'shop_sell_all_junk' });
             }}
             onBankDeposit={(amount) => {
               soundEngine.playShopCoin();

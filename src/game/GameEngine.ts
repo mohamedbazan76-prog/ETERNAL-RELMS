@@ -410,10 +410,12 @@ const _seenBags = new Set<string>();
 const _emptyFloaters: FloatingCombatText[] = [];
 const _emptyBubbles: FloatingSpeechBubble[] = [];
 const _shadowDummy = new THREE.Object3D();
+const _batchDummy = new THREE.Object3D();
 const _flameDummy = new THREE.Object3D();
 const _sunScreenPos = new THREE.Vector3();
 const _csmLightDirection = new THREE.Vector3();
 const MAX_POOLED_CONTACT_SHADOWS = 160;
+const MAX_BATCHED_MONSTERS_PER_GROUP = 48;
 const _sharedHasteRingGeo = new THREE.RingGeometry(0.68, 0.88, 18);
 const _sharedShieldShellGeo = new THREE.IcosahedronGeometry(1.08, 1);
 
@@ -715,6 +717,8 @@ export class GameEngine {
     {
       rig: AnimatedActorRig;
       data: NetworkMonster;
+      lodKey1: string;
+      lodKey2: string;
       deathTimer: number;
       speed: number;
       shadowsActive: boolean;
@@ -728,6 +732,17 @@ export class GameEngine {
       hitFlashColor: [number, number, number];
     }
   >();
+  private monsterBatches = new Map<
+    string,
+    {
+      inst: THREE.InstancedMesh;
+      entries: Array<{
+        rig: AnimatedActorRig;
+        data: NetworkMonster;
+      }>;
+    }
+  >();
+  private monsterBatchKeys: string[] = [];
   private lootMeshes = new Map<
     string,
     { group: THREE.Group; hitProxy: THREE.Mesh; ring: THREE.Mesh; data: WorldLootBag }
@@ -2018,11 +2033,46 @@ export class GameEngine {
         }
       }
     }
-    for (const entry of this.monsterRigs.values()) {
-      setRigShadowCasting(entry.rig, shadowsOn);
-      applyMonsterLodDistances(entry.rig.lod, q);
-      entry.shadowsActive = shadowsOn;
+    for (const [mid, entry] of this.monsterRigs.entries()) {
+      const m = entry.data;
+      const pos = entry.rig.group.position.clone();
+      const rotY = entry.rig.group.rotation.y;
+      const wasVisible = entry.rig.group.visible;
+      const lastHp = entry.rig.lastHp;
+      const attackAnim = entry.rig.attackAnim;
+      const hitAnim = entry.rig.hitAnim;
+      const deathAnim = entry.rig.deathAnim;
+      const spawnAnim = entry.rig.spawnAnim ?? 0;
+
+      this.scene.remove(entry.rig.group);
+      this.unregisterCsmMaterials(entry.rig.group);
+      disposeActorRig(entry.rig, this.libs);
+
+      const rebuilt = createMonsterModel(m.templateId, this.libs, m.id, true, q);
+      applyMonsterLodDistances(rebuilt.lod, q);
+      rebuilt.lastHp = lastHp;
+      rebuilt.attackAnim = attackAnim;
+      rebuilt.hitAnim = hitAnim;
+      rebuilt.deathAnim = deathAnim;
+      rebuilt.spawnAnim = spawnAnim;
+      rebuilt.group.position.copy(pos);
+      rebuilt.group.rotation.y = rotY;
+      rebuilt.group.visible = wasVisible;
+      setRigShadowCasting(rebuilt, shadowsOn);
+      this.scene.add(rebuilt.group);
+      this.registerCsmMaterials(rebuilt.group);
+      this.monsterRigs.set(mid, {
+        ...entry,
+        rig: rebuilt,
+        shadowsActive: shadowsOn,
+      });
     }
+    for (const batch of this.monsterBatches.values()) {
+      this.scene.remove(batch.inst);
+      batch.inst.dispose();
+    }
+    this.monsterBatches.clear();
+    this.monsterBatchKeys.length = 0;
 
     this.disposeCinematicPass(this.ssrPass);
     this.ssrPass = null;
@@ -2153,8 +2203,14 @@ export class GameEngine {
     this.snapGameplayCamera(x, gy, z);
   }
 
+  private autoAttackActive = false;
+
   public setTargetId(id: string | null) {
     this.selectedTargetId = id;
+  }
+
+  public setAutoAttack(active: boolean) {
+    this.autoAttackActive = active;
   }
 
   public setQuestGuideTarget(target: QuestGuideTarget | null) {
@@ -2310,7 +2366,7 @@ export class GameEngine {
       const mFloor = normalizeFloor(m.floor);
       let entry = this.monsterRigs.get(m.id);
       if (!entry) {
-        const rig = createMonsterModel(m.templateId, this.libs, m.id, true);
+        const rig = createMonsterModel(m.templateId, this.libs, m.id, true, this.quality);
         applyMonsterLodDistances(rig.lod, this.quality);
         rig.lastHp = m.hp;
         rig.group.position.set(m.x, groundHeightAt(m.x, m.z, mFloor), m.z);
@@ -2323,6 +2379,8 @@ export class GameEngine {
         entry = {
           rig,
           data: m,
+          lodKey1: `${m.templateId}__1`,
+          lodKey2: `${m.templateId}__2`,
           deathTimer: m.state === 'dead' ? 2.0 : 0,
           speed: 0,
           shadowsActive: shadowsOn,
@@ -2666,11 +2724,13 @@ export class GameEngine {
     for (const entry of this.playerRigs.values()) {
       if (Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ) < 1.6) {
         entry.rig.attackAnim = 1.0;
+        entry.rig.attackVariant = ((entry.rig.attackVariant ?? 0) + 1) & 1;
       }
     }
     for (const entry of this.monsterRigs.values()) {
       if (Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ) < 1.8) {
         entry.rig.attackAnim = 1.0;
+        entry.rig.attackVariant = ((entry.rig.attackVariant ?? 0) + 1) & 1;
       }
     }
   }
@@ -2791,7 +2851,9 @@ export class GameEngine {
     if (hits.length > 0) {
       const ud = hits[0].object.userData;
       if (ud.entityType && ud.entityId) {
-        this.callbacks.onSelectEntity(ud.entityType, ud.entityId, isRightClick);
+        // If player is already auto-attacking or right-clicked, seamlessly continue/start attacking clicked entity
+        const startAttack = isRightClick || (ud.entityType === 'monster' && this.autoAttackActive);
+        this.callbacks.onSelectEntity(ud.entityType, ud.entityId, startAttack);
         return;
       }
     }
@@ -2985,9 +3047,30 @@ export class GameEngine {
     isDead: boolean,
     time: number,
     dt: number,
-    hitFlashColor: [number, number, number] = [0.65, 0.06, 0.04]
+    hitFlashColor: [number, number, number] = [0.65, 0.06, 0.04],
+    hpRatio = 1,
+    wetnessTarget = 0
   ) {
     const blendDamp = 1 - Math.exp(-12 * dt);
+
+    if (rig.mixer && dt > 0) {
+      rig.mixer.update(dt);
+    }
+
+    // 0. Smooth Spawn / Emerge Blend + Per-Instance Damage/Grime/Wetness Uniform Update (zero alloc)
+    if (rig.spawnAnim && rig.spawnAnim > 0) {
+      rig.spawnAnim = Math.max(0, rig.spawnAnim - dt * 2.8);
+    }
+    if (rig.damageWeatherUniform) {
+      const dw = rig.damageWeatherUniform.value;
+      const targetBlood = isDead
+        ? 0.9
+        : Math.min(1, Math.max(0, (1 - hpRatio) * 0.85 + rig.hitAnim * 0.45));
+      const targetGrime = Math.min(0.8, 0.14 + (1 - hpRatio) * 0.35);
+      dw.x += (targetBlood - dw.x) * Math.min(1, dt * 8);
+      dw.y += (targetGrime - dw.y) * Math.min(1, dt * 3);
+      dw.z += (wetnessTarget - dw.z) * Math.min(1, dt * 4);
+    }
 
     // 1. Hit reaction decay + elemental/crit emissive pulse (preserved during hit-stop when dt === 0)
     if (rig.hitAnim > 0) {
@@ -3032,7 +3115,7 @@ export class GameEngine {
       rig.attackAnim = Math.max(0, rig.attackAnim - dt * 3.4);
     }
 
-    // 4. Smooth Idle <-> Walk <-> Run blending (archetype-aware creature locomotion)
+    // 4. Smooth Idle <-> Walk <-> Run blending (velocity-locked stride to eliminate foot sliding)
     const motion = rig.motionType ?? (rig.isQuadruped ? 'quadruped' : 'default');
     const isQuad = motion === 'quadruped';
     const isArachnid = motion === 'arachnid';
@@ -3046,21 +3129,19 @@ export class GameEngine {
     rig.moveBlend += (targetMove - rig.moveBlend) * blendDamp;
     rig.runBlend += (targetRun - rig.runBlend) * (1 - Math.exp(-8 * dt));
 
-    const phaseSpeed = isArachnid
-      ? 12.2 + rig.runBlend * 4.6
-      : isQuad
-      ? 9.5 + rig.runBlend * 4.5
-      : 6.2 + rig.runBlend * 4.4;
+    const effectiveSpeed = speed > 0.35 ? speed : isArachnid ? 5.6 : isQuad ? 5.2 : 4.2;
+    const strideFreqScale = isArachnid ? 2.1 : isQuad ? 1.85 : 1.48;
     if (rig.moveBlend > 0.02) {
-      rig.animPhase += dt * phaseSpeed * (0.4 + 0.6 * rig.moveBlend);
+      rig.animPhase += dt * effectiveSpeed * strideFreqScale * (0.45 + 0.55 * rig.moveBlend);
     }
 
     const strideAmp = (isQuad ? 0.56 + rig.runBlend * 0.28 : isArachnid ? 0.34 + rig.runBlend * 0.16 : isHover ? 0.14 : 0.44 + rig.runBlend * 0.32) * rig.moveBlend;
     const stride = Math.sin(rig.animPhase) * strideAmp;
     const breath = Math.sin(time * (isQuad || isArachnid ? 3.8 : 2.3)) * (1 - rig.moveBlend * 0.6);
     const hitRecoil = rig.hitAnim > 0 ? Math.sin(rig.hitAnim * Math.PI) : 0;
+    const atkVariant = rig.attackVariant ?? 0;
 
-    // Two-bone human legs + knee flexion / arachnid scuttling legs
+    // Two-bone legs + knee/elbow/hock flexion (quadrupeds map front wrists to knees & hind hocks to elbows)
     if (rig.leftLeg) {
       const lTargetX = isArachnid ? Math.sin(rig.animPhase) * strideAmp : stride;
       rig.leftLeg.rotation.x += (lTargetX - rig.leftLeg.rotation.x) * blendDamp;
@@ -3082,40 +3163,42 @@ export class GameEngine {
       }
     }
     if (rig.leftKnee) {
-      const lKneeTarget =
-        rig.moveBlend * Math.max(0, -Math.cos(rig.animPhase)) * (0.65 + rig.runBlend * 0.35);
+      const lKneeTarget = isQuad
+        ? rig.moveBlend * Math.max(0, -Math.cos(rig.animPhase)) * 0.48
+        : rig.moveBlend * Math.max(0, -Math.cos(rig.animPhase)) * (0.65 + rig.runBlend * 0.35);
       rig.leftKnee.rotation.x += (lKneeTarget - rig.leftKnee.rotation.x) * blendDamp;
     }
     if (rig.rightKnee) {
-      const rKneeTarget =
-        rig.moveBlend * Math.max(0, Math.cos(rig.animPhase)) * (0.65 + rig.runBlend * 0.35);
+      const rKneeTarget = isQuad
+        ? rig.moveBlend * Math.max(0, -Math.cos(rig.animPhase + 0.85)) * 0.48
+        : rig.moveBlend * Math.max(0, Math.cos(rig.animPhase)) * (0.65 + rig.runBlend * 0.35);
       rig.rightKnee.rotation.x += (rKneeTarget - rig.rightKnee.rotation.x) * blendDamp;
     }
 
-    // Torso lean & archetype squash/stretch/sway
+    // Torso lean & archetype squash/stretch/sway + attack variant twist
     const atkSin = rig.attackAnim > 0 ? Math.sin(rig.attackAnim * Math.PI) : 0;
     const atkSlash = rig.attackAnim > 0 ? Math.sin((1 - rig.attackAnim) * Math.PI * 1.15) : 0;
     if (rig.torso) {
       const targetTorsoX = isQuad
-        ? Math.sin(rig.animPhase) * 0.1 * rig.moveBlend - hitRecoil * 0.18 + atkSin * 0.22
+        ? Math.sin(rig.animPhase) * 0.1 * rig.moveBlend - hitRecoil * 0.18 + atkSin * (atkVariant === 1 ? 0.14 : 0.24)
         : isArachnid
         ? Math.sin(rig.animPhase * 2) * 0.05 * rig.moveBlend - hitRecoil * 0.14 + atkSin * 0.28
         : isHover
         ? -0.06 + rig.moveBlend * 0.16 - hitRecoil * 0.16 + atkSin * 0.18
         : isSlime
         ? rig.moveBlend * 0.18 - hitRecoil * 0.24 + atkSin * 0.32
-        : rig.runBlend * 0.15 + rig.moveBlend * 0.04 - hitRecoil * 0.22 + (rig.vocation ? atkSin * 0.11 : atkSin * 0.24);
+        : rig.runBlend * 0.15 + rig.moveBlend * 0.04 - hitRecoil * 0.22 + (rig.vocation ? atkSin * 0.11 : atkSin * (atkVariant === 1 ? 0.14 : 0.26));
       const targetTorsoY = isQuad
-        ? Math.cos(rig.animPhase) * 0.08 * rig.moveBlend
+        ? Math.cos(rig.animPhase) * 0.08 * rig.moveBlend + (atkVariant === 1 ? atkSin * 0.28 : 0)
         : isHover
         ? Math.sin(time * 1.6) * 0.08
         : isKraken
         ? Math.sin(time * 2.1) * 0.14
         : rig.vocation === 'knight'
-        ? (0.5 - rig.attackAnim) * atkSin * 0.52
+        ? (0.5 - rig.attackAnim) * atkSin * (atkVariant === 1 ? -0.58 : 0.52)
         : rig.vocation === 'paladin'
         ? -atkSin * 0.38
-        : Math.sin(rig.animPhase) * 0.06 * rig.moveBlend;
+        : Math.sin(rig.animPhase) * 0.06 * rig.moveBlend + (rig.attackAnim > 0 ? (atkVariant === 1 ? -0.42 : 0.16) * atkSin : 0);
       rig.torso.rotation.x += (targetTorsoX - rig.torso.rotation.x) * blendDamp;
       rig.torso.rotation.y += (targetTorsoY - rig.torso.rotation.y) * blendDamp;
 
@@ -3136,12 +3219,12 @@ export class GameEngine {
     if (rig.head) {
       const idleFactor = 1 - rig.moveBlend;
       const sniffPitch = isQuad
-        ? (Math.sin(time * 9.5) * 0.045 + Math.sin(time * 2.3) * 0.08) * idleFactor - rig.moveBlend * 0.08
+        ? (Math.sin(time * 9.5) * 0.045 + Math.sin(time * 2.3) * 0.08) * idleFactor - rig.moveBlend * 0.08 + atkSin * 0.18
         : isDragon
         ? Math.sin(time * 2.6) * 0.05 + atkSin * 0.24
         : breath * 0.018;
       const sniffYaw = isQuad
-        ? Math.sin(time * 2.1) * 0.18 * idleFactor + Math.sin(time * 6.4) * 0.04 * idleFactor
+        ? Math.sin(time * 2.1) * 0.18 * idleFactor + Math.sin(time * 6.4) * 0.04 * idleFactor + (atkVariant === 1 ? atkSin * 0.24 : 0)
         : isDragon
         ? Math.sin(time * 1.9 + rig.animPhase * 0.25) * 0.14
         : Math.sin(time * 1.1) * 0.055 * idleFactor;
@@ -3168,8 +3251,10 @@ export class GameEngine {
       rig.cloakLower.rotation.x += (targetLowerCapeX - rig.cloakLower.rotation.x) * blendDamp;
     }
 
-    // Left shoulder + left elbow (two-bone arm swing, shield brace, bow aim, kraken tentacle sweep)
-    let targetLeftElbowX = -0.18 - Math.max(0, -stride) * 0.42;
+    // Left shoulder + left elbow (two-bone arm swing / hind leg hock on quadrupeds / shield brace)
+    let targetLeftElbowX = isQuad
+      ? -rig.moveBlend * Math.max(0, Math.cos(rig.animPhase + 0.3)) * 0.55
+      : -0.18 - Math.max(0, -stride) * 0.42;
     let targetLeftHandX = 0;
     if (rig.leftArm) {
       let targetLeftX = isQuad
@@ -3187,14 +3272,16 @@ export class GameEngine {
           targetLeftElbowX = -0.22 * atkSin;
           targetLeftHandX = 1.24 * atkSin;
         } else if (rig.vocation === 'knight') {
-          targetLeftX = -0.52 * atkSin; // brace shield forward
+          targetLeftX = -0.52 * atkSin;
           targetLeftZ = 0.2 * atkSin;
           targetLeftElbowX = -0.92 * atkSin;
         } else if (isKraken) {
           targetLeftX = -0.78 * atkSin;
           targetLeftZ = -0.32 * atkSin;
         } else if (!rig.vocation && !isQuad) {
-          targetLeftX = -1.1 * atkSin;
+          targetLeftX = atkVariant === 1 ? -0.62 * atkSin : -1.05 * atkSin;
+          targetLeftZ = 0.18 * atkSin;
+          targetLeftElbowX = -0.78 * atkSin;
         }
       }
       rig.leftArm.rotation.x += (targetLeftX - rig.leftArm.rotation.x) * blendDamp;
@@ -3207,8 +3294,10 @@ export class GameEngine {
       rig.leftHand.rotation.x += (targetLeftHandX - rig.leftHand.rotation.x) * blendDamp;
     }
 
-    // Right shoulder + right elbow (weapon cleave / staff cast / bowstring draw / kraken tentacles)
-    let targetRightElbowX = -0.22 - Math.max(0, stride) * 0.42;
+    // Right shoulder + right elbow (2 attack variants: overhead chop vs horizontal cross-slash)
+    let targetRightElbowX = isQuad
+      ? -rig.moveBlend * Math.max(0, Math.cos(rig.animPhase + 1.15)) * 0.55
+      : -0.22 - Math.max(0, stride) * 0.42;
     let targetRightHandX = 0;
     if (rig.rightArm) {
       let targetRightX = isQuad
@@ -3221,10 +3310,17 @@ export class GameEngine {
       let targetRightZ = rig.vocation ? 0.06 : isKraken ? -Math.cos(time * 2.1 + 1.4) * 0.14 : 0;
       if (rig.attackAnim > 0) {
         if (rig.vocation === 'knight') {
-          targetRightX = -1.72 * atkSlash + 0.3;
-          targetRightZ = -0.32 * atkSin;
-          targetRightElbowX = -0.48 * atkSin - 0.16;
-          targetRightHandX = 0.25 * atkSlash;
+          if (atkVariant === 1) {
+            targetRightX = -0.92 * atkSin;
+            targetRightZ = (0.65 - 1.35 * atkSlash) * atkSin;
+            targetRightElbowX = -0.35 * atkSin;
+            targetRightHandX = 0.28 * atkSlash;
+          } else {
+            targetRightX = -1.72 * atkSlash + 0.3;
+            targetRightZ = -0.32 * atkSin;
+            targetRightElbowX = -0.48 * atkSin - 0.16;
+            targetRightHandX = 0.25 * atkSlash;
+          }
         } else if (rig.vocation === 'paladin') {
           targetRightX = -1.06 * atkSin;
           targetRightZ = -0.14 * atkSin;
@@ -3237,7 +3333,17 @@ export class GameEngine {
           targetRightX = -0.82 * atkSin;
           targetRightZ = 0.34 * atkSin;
         } else if (!isQuad) {
-          targetRightX = -1.35 * atkSin;
+          if (atkVariant === 1) {
+            targetRightX = -0.95 * atkSin;
+            targetRightZ = (0.55 - 1.2 * atkSlash) * atkSin;
+            targetRightElbowX = -0.45 * atkSin;
+            targetRightHandX = 0.25 * atkSlash;
+          } else {
+            targetRightX = -1.52 * atkSlash + 0.22;
+            targetRightZ = -0.24 * atkSin;
+            targetRightElbowX = -0.48 * atkSin - 0.14;
+            targetRightHandX = 0.2 * atkSlash;
+          }
         }
       }
       rig.rightArm.rotation.x += (targetRightX - rig.rightArm.rotation.x) * blendDamp;
@@ -3277,7 +3383,10 @@ export class GameEngine {
       }
     }
 
-    // Vertical stride bounce / levitation glide / gelatinous hop
+    // Vertical stride bounce / levitation glide / gelatinous hop + smooth spawn settle
+    const spawnFactor = rig.spawnAnim ?? 0;
+    const spawnScale = 1 - spawnFactor * 0.14;
+    rig.body.scale.setScalar(rig.baseScale * spawnScale);
     if (isHover) {
       rig.body.position.y = 0.22 + Math.sin(time * 2.5) * 0.13 + Math.abs(Math.sin(rig.animPhase)) * 0.03 * rig.moveBlend;
     } else if (isSlime) {
@@ -3285,7 +3394,7 @@ export class GameEngine {
     } else {
       const walkBob = Math.abs(Math.sin(rig.animPhase)) * (isQuad || isArachnid ? 0.055 : 0.065 + rig.runBlend * 0.045) * rig.moveBlend;
       const idleBob = breath * (isQuad ? 0.015 : 0.018);
-      rig.body.position.y = walkBob + idleBob;
+      rig.body.position.y = walkBob + idleBob - spawnFactor * 0.08;
     }
   }
 
@@ -4102,7 +4211,17 @@ export class GameEngine {
       }
     }
 
-    // 4. Smoothly update all monsters with Floor Filter, Distance + Frustum Culling, Animation LOD & Dynamic Shadow Gating
+    // 4. Reset reusable distant monster batch queues (zero per-frame heap allocations)
+    for (let bi = 0; bi < this.monsterBatchKeys.length; bi++) {
+      const b = this.monsterBatches.get(this.monsterBatchKeys[bi]);
+      if (b) {
+        b.entries.length = 0;
+        b.inst.count = 0;
+        b.inst.visible = false;
+      }
+    }
+
+    // Smoothly update all monsters with Floor Filter, Distance + Frustum Culling, Animation LOD, Instanced LOD1/LOD2 Batching & Shadow Gating
     for (const [id, entry] of this.monsterRigs) {
       const g = entry.rig.group;
       const mFloor = normalizeFloor(entry.data.floor);
@@ -4120,11 +4239,12 @@ export class GameEngine {
             g.visible = true;
             visibleCount++;
             if (entry.rig.lod) {
+              entry.rig.lod.visible = true;
               entry.rig.body.visible = true;
               if (entry.rig.lod1Object) entry.rig.lod1Object.visible = false;
               if (entry.rig.lod2Object) entry.rig.lod2Object.visible = false;
             }
-            this.animateRig(entry.rig, false, 0, true, elapsed, dt);
+            this.animateRig(entry.rig, false, 0, true, elapsed, dt, entry.hitFlashColor, 0, 0);
           } else {
             g.visible = false;
           }
@@ -4199,6 +4319,7 @@ export class GameEngine {
 
       let monsterLodLevel = 0;
       if (entry.rig.lod) {
+        entry.rig.lod.visible = true;
         entry.rig.lod.update(this.camera);
         monsterLodLevel = entry.rig.lod.getCurrentLevel();
       }
@@ -4211,6 +4332,38 @@ export class GameEngine {
         entry.shadowsActive = nextShadowsActive;
       }
 
+      const hpRatio = entry.data.maxHp > 0 ? entry.data.hp / entry.data.maxHp : 1;
+      const tileKind = getTileAtWorld(g.position.x, g.position.z, mFloor).kind;
+      const wetnessTarget = tileKind === 'water' ? 0.45 : 0;
+
+      // Queue distant static-pose LOD1/LOD2 monsters for InstancedMesh batching when repeated
+      if (monsterLodLevel > 0 && !isSelected && entry.rig.hitAnim <= 0 && entry.rig.attackAnim <= 0) {
+        const lodMeshObj = monsterLodLevel === 1 ? entry.rig.lod1Object : entry.rig.lod2Object;
+        if (lodMeshObj instanceof THREE.Mesh) {
+          const bKey = monsterLodLevel === 1 ? entry.lodKey1 : entry.lodKey2;
+          let batch = this.monsterBatches.get(bKey);
+          if (!batch) {
+            const inst = new THREE.InstancedMesh(
+              lodMeshObj.geometry,
+              lodMeshObj.material as THREE.Material,
+              MAX_BATCHED_MONSTERS_PER_GROUP
+            );
+            inst.frustumCulled = false;
+            inst.castShadow = false;
+            inst.receiveShadow = false;
+            this.scene.add(inst);
+            batch = { inst, entries: [] };
+            this.monsterBatches.set(bKey, batch);
+            this.monsterBatchKeys.push(bKey);
+          }
+          if (batch.entries.length < MAX_BATCHED_MONSTERS_PER_GROUP) {
+            batch.entries.push(entry);
+          }
+        }
+        entry.animAccumDt = 0;
+        continue;
+      }
+
       const stepSpeed = dt > 0.0001 ? Math.hypot(g.position.x - prevX, g.position.z - prevZ) / dt : 0;
       entry.speed += (stepSpeed - entry.speed) * lerpFactor;
       const moved = entry.speed > 0.4 || entry.data.state === 'chase';
@@ -4220,25 +4373,24 @@ export class GameEngine {
       const urgentAnim = isSelected || entry.rig.attackAnim > 0 || entry.rig.hitAnim > 0 || entry.hitStopTimer > 0;
 
       if (monsterLodLevel > 0 && !urgentAnim) {
-        // LOD1/LOD2 distant creatures skip skeletal bone transforms (minimal CPU cost)
         if (entry.rig.hitAnim > 0) entry.rig.hitAnim = Math.max(0, entry.rig.hitAnim - dt * 4.5);
         if (entry.rig.attackAnim > 0) entry.rig.attackAnim = Math.max(0, entry.rig.attackAnim - dt * 3.4);
         entry.animAccumDt = 0;
       } else if (!urgentAnim && distSq > animFarLodSq) {
         entry.animAccumDt += dt;
         if ((this.frameCount + entry.animTickOffset) % 3 === 0) {
-          this.animateRig(entry.rig, moved, entry.speed, false, elapsed, entry.animAccumDt, entry.hitFlashColor);
+          this.animateRig(entry.rig, moved, entry.speed, false, elapsed, entry.animAccumDt, entry.hitFlashColor, hpRatio, wetnessTarget);
           entry.animAccumDt = 0;
         }
       } else if (!urgentAnim && distSq > animLodSq) {
         entry.animAccumDt += dt;
         if (((this.frameCount + entry.animTickOffset) & 1) === 0) {
-          this.animateRig(entry.rig, moved, entry.speed, false, elapsed, entry.animAccumDt, entry.hitFlashColor);
+          this.animateRig(entry.rig, moved, entry.speed, false, elapsed, entry.animAccumDt, entry.hitFlashColor, hpRatio, wetnessTarget);
           entry.animAccumDt = 0;
         }
       } else {
         const animDt = entry.hitStopTimer > 0 ? 0 : dt + entry.animAccumDt;
-        this.animateRig(entry.rig, moved, entry.speed, false, elapsed, animDt, entry.hitFlashColor);
+        this.animateRig(entry.rig, moved, entry.speed, false, elapsed, animDt, entry.hitFlashColor, hpRatio, wetnessTarget);
         entry.animAccumDt = 0;
       }
 
@@ -4268,6 +4420,27 @@ export class GameEngine {
       if (now >= entry.nextIdleSoundAt && distSq <= 169) {
         entry.nextIdleSoundAt = now + 8500 + Math.random() * 6500;
         soundEngine.playMonsterIdle(id, entry.data.templateId, g.position.x, g.position.z);
+      }
+    }
+
+    // Flush distant repeated LOD1/LOD2 monster batches (>= 2 identical creatures -> 1 draw call)
+    for (let bi = 0; bi < this.monsterBatchKeys.length; bi++) {
+      const batch = this.monsterBatches.get(this.monsterBatchKeys[bi]);
+      if (!batch) continue;
+      const count = batch.entries.length;
+      if (count >= 2) {
+        for (let i = 0; i < count; i++) {
+          const be = batch.entries[i];
+          if (be.rig.lod) be.rig.lod.visible = false;
+          _batchDummy.position.copy(be.rig.group.position);
+          _batchDummy.rotation.set(0, be.rig.group.rotation.y, 0);
+          _batchDummy.scale.setScalar(be.rig.baseScale);
+          _batchDummy.updateMatrix();
+          batch.inst.setMatrixAt(i, _batchDummy.matrix);
+        }
+        batch.inst.count = count;
+        batch.inst.instanceMatrix.needsUpdate = true;
+        batch.inst.visible = true;
       }
     }
 
@@ -4678,6 +4851,12 @@ export class GameEngine {
       disposeActorRig(entry.rig, this.libs);
     }
     this.monsterRigs.clear();
+    for (const batch of this.monsterBatches.values()) {
+      this.scene.remove(batch.inst);
+      batch.inst.dispose();
+    }
+    this.monsterBatches.clear();
+    this.monsterBatchKeys.length = 0;
     for (const bag of this.lootMeshes.values()) {
       this.scene.remove(bag.group);
       this.disposeLootGroup(bag.group);

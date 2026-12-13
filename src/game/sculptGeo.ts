@@ -427,6 +427,295 @@ export function createBeveledSwordBladeGeo(
   return geo;
 }
 
+export interface ForgedSwordBladeOptions {
+  length: number;
+  baseWidth: number;
+  tipLength?: number;
+  thickness?: number;
+  fuller?: boolean;
+  fullerLenFrac?: number;
+  singleEdgedCurve?: number;
+  flambergeWaves?: number;
+  slices?: number;
+}
+
+/**
+ * Parameterized forged blade lofted along +Z with true beveled diamond/hex cross-section,
+ * recessed central fuller channel, flared ricasso shoulders, and optional sabre curve or flamberge wave.
+ */
+export function createForgedSwordBladeGeo(opts: ForgedSwordBladeOptions): THREE.BufferGeometry {
+  const {
+    length,
+    baseWidth,
+    tipLength = length * 0.22,
+    thickness = 0.016,
+    fuller = true,
+    fullerLenFrac = 0.68,
+    singleEdgedCurve = 0,
+    flambergeWaves = 0,
+    slices = 14,
+  } = opts;
+
+  const bodyLen = Math.max(0.12, length - tipLength);
+  // 10-point cross-section loop: right edge -> top-right bevel -> top fuller-lip -> top center -> top-left lip -> top-left bevel -> left edge -> bottom-left bevel -> bottom fuller-lip -> bottom center -> bottom-right lip -> bottom-right bevel
+  const ringPts = 12;
+  const cols = ringPts + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= slices; i++) {
+    const t = i / slices;
+    const z = t * length;
+
+    let halfW: number;
+    if (z <= bodyLen) {
+      const bt = z / bodyLen;
+      // Subtle ricasso swell near base then gentle distal taper
+      const ricasso = bt < 0.14 ? 1.04 - bt * 0.28 : 1.0 - (bt - 0.14) * 0.22;
+      halfW = baseWidth * 0.5 * ricasso;
+    } else {
+      const tt = (z - bodyLen) / Math.max(0.02, length - bodyLen);
+      const rootW = baseWidth * 0.5 * 0.81;
+      halfW = Math.max(0.0015, rootW * (1 - Math.pow(tt, 1.35)));
+    }
+
+    const waveX =
+      flambergeWaves > 0 && t > 0.1 && t < 0.88
+        ? Math.sin((t - 0.1) * Math.PI * 2 * flambergeWaves) * (baseWidth * 0.16)
+        : 0;
+    const curveShiftX = singleEdgedCurve * Math.pow(t, 1.65);
+
+    const halfT = thickness * 0.5 * (1 - t * 0.62);
+    const inFuller = fuller && t > 0.06 && t < fullerLenFrac;
+    const fullerAmt = inFuller
+      ? Math.sin(((t - 0.06) / (fullerLenFrac - 0.06)) * Math.PI)
+      : 0;
+
+    const spineT = halfT * (1 - fullerAmt * 0.56);
+    const shoulderT = halfT * (inFuller ? 0.96 : 0.72);
+    const lipW = halfW * 0.26;
+    const bevelW = halfW * 0.58;
+    const edgeBackOffset = singleEdgedCurve !== 0 ? -halfW * 0.15 : 0;
+
+    // Cross section vertices (CCW looking down -Z)
+    const cx = curveShiftX + waveX;
+    const loop: [number, number][] = [
+      [cx + halfW + edgeBackOffset, 0], // 0: right cutting edge
+      [cx + bevelW, shoulderT],         // 1: top-right bevel
+      [cx + lipW, halfT],               // 2: top-right fuller ridge
+      [cx, spineT],                     // 3: top center (recessed inside fuller or sharp ridge)
+      [cx - lipW, halfT],               // 4: top-left fuller ridge
+      [cx - bevelW, shoulderT],         // 5: top-left bevel
+      [cx - halfW, 0],                  // 6: left cutting/back edge
+      [cx - bevelW, -shoulderT],        // 7: bottom-left bevel
+      [cx - lipW, -halfT],              // 8: bottom-left fuller ridge
+      [cx, -spineT],                    // 9: bottom center
+      [cx + lipW, -halfT],              // 10: bottom-right fuller ridge
+      [cx + bevelW, -shoulderT],        // 11: bottom-right bevel
+    ];
+
+    for (let k = 0; k <= ringPts; k++) {
+      const pt = loop[k % ringPts];
+      positions.push(pt[0], pt[1], z);
+      uvs.push(k / ringPts, t * 2.2);
+    }
+  }
+
+  for (let i = 0; i < slices; i++) {
+    for (let k = 0; k < ringPts; k++) {
+      const a = i * cols + k;
+      const b = (i + 1) * cols + k;
+      const c = (i + 1) * cols + (k + 1);
+      const d = i * cols + (k + 1);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
+    }
+  }
+
+  // Cap hilt root cleanly
+  const rootCenter = positions.length / 3;
+  positions.push(0, 0, 0);
+  uvs.push(0.5, 0);
+  for (let k = 0; k < ringPts; k++) {
+    indices.push(rootCenter, k, k + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Cord/leather-wrapped ergonomic hilt grip along Z with subtle waisted ribs.
+ */
+export function createWrappedGripGeo(
+  startZ: number,
+  endZ: number,
+  rx = 0.022,
+  rz = 0.024,
+  ribs = 7,
+  radialSegs = 8
+): THREE.BufferGeometry {
+  const rings: LoftRing[] = [];
+  const total = Math.max(4, ribs * 2 + 1);
+  for (let i = 0; i <= total; i++) {
+    const t = i / total;
+    const z = startZ + (endZ - startZ) * t;
+    const waist = 1.0 + Math.sin(t * Math.PI) * 0.14;
+    const rib = i % 2 === 1 ? 1.09 : 0.94;
+    rings.push({
+      pos: [0, 0, z],
+      rx: rx * waist * rib,
+      rz: rz * waist * rib,
+    });
+  }
+  return createOrganicLoftGeo(rings, radialSegs, 'z', true);
+}
+
+/**
+ * Multi-faceted jeweler-cut crystal / focus gem (pointed pavilion + girdle + crown bezel + table).
+ */
+export function createFacetedGemGeo(
+  radius = 0.06,
+  heightScale = 1.45,
+  sides = 8
+): THREE.BufferGeometry {
+  const h = radius * heightScale;
+  const profile = [
+    new THREE.Vector2(0.001, -h),
+    new THREE.Vector2(radius * 0.96, -h * 0.22),
+    new THREE.Vector2(radius * 1.02, h * 0.12),
+    new THREE.Vector2(radius * 0.72, h * 0.72),
+    new THREE.Vector2(0.001, h),
+  ];
+  const geo = new THREE.LatheGeometry(profile, sides);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export interface AnatomicalSkullOptions {
+  species: 'human' | 'orc' | 'rat';
+  detail?: number;
+  width?: number;
+  height?: number;
+  depth?: number;
+}
+
+/**
+ * Vertex-sculpted anatomical cranium with brow ridge, recessed orbital sockets, cheekbones,
+ * nasal aperture/bridge, and jaw contour. Produces far stronger top/front silhouettes than spheres.
+ */
+export function createSkullGeo(opts: AnatomicalSkullOptions): THREE.BufferGeometry {
+  const { species, detail = 2, width = 0.18, height = 0.21, depth = 0.2 } = opts;
+  const sub = detail >= 4 ? 3 : detail >= 2 ? 2 : 1;
+  const geo = new THREE.IcosahedronGeometry(1, sub);
+  const pos = geo.attributes.position;
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    if (species === 'rat') {
+      // Elongated narrow rodent skull tapering cleanly to snout (+Z) with wide cheek arches
+      const snoutFactor = Math.max(0, z);
+      const jawTuck = y < -0.15 ? 0.68 : 1.0;
+      x *= width * (1 - snoutFactor * 0.52) * jawTuck;
+      y *= height * (1 - snoutFactor * 0.36);
+      if (y > 0.04 && z > 0.2) y -= snoutFactor * 0.03;
+      z *= depth * (z > 0 ? 1.38 : 0.92);
+      // Slight orbital indentation
+      if (z > 0.02 && y > -0.02 && Math.abs(x) > width * 0.34) {
+        const dEye = Math.hypot(Math.abs(x) - width * 0.45, y - height * 0.18);
+        if (dEye < width * 0.32) {
+          x *= 0.88;
+        }
+      }
+      pos.setXYZ(i, x, y, z);
+      continue;
+    }
+
+    const isOrc = species === 'orc';
+    // Cranium vault widens above ear line, narrows into jaw below y = -0.1
+    const upperVault = y > 0.05 ? 1.0 + Math.sin(Math.min(1, y) * Math.PI) * (isOrc ? 0.08 : 0.14) : 1.0;
+    const jawScaleX = y < -0.12 ? (isOrc ? 0.92 : 0.62) : upperVault;
+    const jawPushZ = y < -0.12 && z > 0.1 ? (isOrc ? 0.26 : 0.06) : 0;
+
+    let nx = x * width * jawScaleX;
+    let ny = y * height;
+    let nz = z * depth + jawPushZ * depth;
+
+    if (z > 0.18) {
+      // Heavy overhanging supraorbital brow ridge
+      if (y > 0.12 && y < 0.36) {
+        nz += depth * (isOrc ? 0.24 : 0.13) * Math.cos(((y - 0.24) / 0.14) * Math.PI * 0.5);
+      }
+      // Deep recessed orbital eye sockets (two pockets at +/- x)
+      const eyeCenterX = width * (isOrc ? 0.36 : 0.34);
+      const eyeCenterY = height * (isOrc ? 0.04 : 0.02);
+      const dEye = Math.hypot((Math.abs(nx) - eyeCenterX) / (width * 0.26), (ny - eyeCenterY) / (height * 0.2));
+      if (dEye < 1.0) {
+        const carve = (1 - dEye * dEye) * depth * (isOrc ? 0.2 : 0.26);
+        nz -= carve;
+      }
+      // Cheekbone zygomatic flare
+      if (y > -0.25 && y < 0.02 && Math.abs(x) > 0.42 && Math.abs(x) < 0.85) {
+        nx *= 1.09;
+        nz += depth * 0.07;
+      }
+      // Nasal bridge / recessed nasal cavity
+      if (Math.abs(nx) < width * 0.18 && ny < height * 0.08 && ny > -height * 0.22) {
+        if (ny > -height * 0.06) {
+          nz += depth * (isOrc ? 0.08 : 0.14);
+        } else if (!isOrc) {
+          nz -= depth * 0.14;
+        }
+      }
+    }
+
+    // Flatten lower jaw chin base cleanly
+    if (ny < -height * 0.72) {
+      ny = -height * 0.72 + (ny + height * 0.72) * 0.45;
+    }
+
+    pos.setXYZ(i, nx, ny, nz);
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Anatomical long bone (femur / humerus / tibia) aligned along -Y from joint pivot (0,0,0) to (0,-length,0)
+ * with realistic flared condyle knuckles at top & bottom rather than a straight cylinder.
+ */
+export function createFlangedBoneGeo(
+  length: number,
+  midRadius = 0.042,
+  condyleScale = 1.68,
+  radialSegs = 8
+): THREE.BufferGeometry {
+  const cr = midRadius * condyleScale;
+  return createOrganicLoftGeo(
+    [
+      { pos: [0, 0.015, 0], rx: cr * 0.92, rz: cr * 0.82 },
+      { pos: [0, -length * 0.09, 0.008], rx: cr, rz: cr * 0.85 },
+      { pos: [0, -length * 0.25, 0.012], rx: midRadius * 1.05, rz: midRadius * 1.02 },
+      { pos: [0, -length * 0.52, 0.016], rx: midRadius * 0.92, rz: midRadius * 0.96 },
+      { pos: [0, -length * 0.8, 0.008], rx: midRadius * 1.08, rz: midRadius * 1.04 },
+      { pos: [0, -length * 0.94, 0], rx: cr * 1.02, rz: cr * 0.86 },
+      { pos: [0, -length - 0.01, 0], rx: cr * 0.72, rz: cr * 0.66 },
+    ],
+    radialSegs,
+    'y',
+    true
+  );
+}
+
 /**
  * Beveled curved fantasy battleaxe / serrated orc cleaver blade aligned along +Z (haft along Z).
  */

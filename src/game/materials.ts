@@ -1,6 +1,85 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../shared/gameData';
 
+export interface DamageWeatherUniformRef {
+  value: THREE.Vector3; // x = blood/damage [0..1], y = battle grime/soot [0..1], z = wetness [0..1]
+}
+
+/**
+ * Attaches a mobile-cheap per-material blood, battle-grime, and wetness shader modifier
+ * via onBeforeCompile with customProgramCacheKey. Zero extra draw calls or meshes.
+ */
+export function applyDamageWeatherShader(
+  mat: THREE.MeshStandardMaterial,
+  sharedRef?: DamageWeatherUniformRef
+): DamageWeatherUniformRef {
+  if (mat.userData?.damageWeatherUniform) {
+    return mat.userData.damageWeatherUniform as DamageWeatherUniformRef;
+  }
+  const uniformRef: DamageWeatherUniformRef = sharedRef ?? { value: new THREE.Vector3(0, 0, 0) };
+  const prevCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+
+  mat.customProgramCacheKey = function () {
+    const base = prevCacheKey ? prevCacheKey.call(this) : '';
+    return base ? `${base}|er_dw_v1` : 'er_dw_v1';
+  };
+
+  mat.onBeforeCompile = function (shader, rendererRef) {
+    if (prevCompile) prevCompile.call(this, shader, rendererRef);
+    shader.uniforms.uDamageWeather = uniformRef;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vDwPos;
+varying vec3 vDwNorm;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vDwPos = position;
+vDwNorm = normal;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec3 uDamageWeather;
+varying vec3 vDwPos;
+varying vec3 vDwNorm;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+if (uDamageWeather.x + uDamageWeather.y + uDamageWeather.z > 0.01) {
+  float dwSeed = sin(vDwPos.x * 19.7 + vDwPos.y * 13.3 + vDwPos.z * 23.1);
+  float dwStreak = smoothstep(0.05, 0.78, 0.5 + 0.5 * sin(vDwPos.y * 9.5 + dwSeed * 2.4));
+  // Battle grime/soot settles near lower body & crevices
+  float grimeMask = clamp((1.0 - smoothstep(-0.1, 1.35, vDwPos.y)) * 0.68 + max(0.0, -vDwNorm.y) * 0.45 + dwSeed * 0.14, 0.0, 1.0);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.46, 0.42, 0.36), uDamageWeather.y * grimeMask * 0.65);
+  // Crimson-brown wound splatter streaks
+  float bloodMask = smoothstep(0.32, 0.88, dwStreak * 0.72 + (0.5 + 0.5 * cos(vDwPos.x * 14.0 - vDwPos.z * 11.0)) * 0.35);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.035, 0.025), uDamageWeather.x * bloodMask * 0.78);
+  // Rain/marsh wetness darkens porous albedo slightly
+  diffuseColor.rgb *= (1.0 - uDamageWeather.z * 0.16);
+}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+if (uDamageWeather.z > 0.01 || uDamageWeather.x > 0.05) {
+  float wetBoost = clamp(uDamageWeather.z * 0.55 + uDamageWeather.x * 0.2, 0.0, 0.72);
+  roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), wetBoost);
+}`
+      );
+  };
+
+  mat.userData = { ...mat.userData, damageWeatherUniform: uniformRef };
+  mat.needsUpdate = true;
+  return uniformRef;
+}
+
 export interface ProceduralMaterialLibrary {
   cobblestone: THREE.MeshStandardMaterial;
   stoneWall: THREE.MeshStandardMaterial;
@@ -22,7 +101,9 @@ export interface ProceduralMaterialLibrary {
   goldMetal: THREE.MeshStandardMaterial;
   steelMetal: THREE.MeshStandardMaterial;
   darkIron: THREE.MeshStandardMaterial;
+  bladeDamascusMat: THREE.MeshStandardMaterial;
   furMat: THREE.MeshStandardMaterial;
+  ratSkinMat: THREE.MeshStandardMaterial;
   trollHideMat: THREE.MeshStandardMaterial;
   orcSkinMat: THREE.MeshStandardMaterial;
   leatherMat: THREE.MeshStandardMaterial;
@@ -46,6 +127,7 @@ export interface ProceduralMaterialLibrary {
   obsidianSteel: THREE.MeshStandardMaterial;
   darkLeatherMat: THREE.MeshStandardMaterial;
   boneMat: THREE.MeshStandardMaterial;
+  weatheredBoneMat: THREE.MeshStandardMaterial;
   skinTemplateMat: THREE.MeshStandardMaterial;
   hairTemplateMat: THREE.MeshStandardMaterial;
   velvetClothMat: THREE.MeshStandardMaterial;
@@ -1073,24 +1155,38 @@ function createBoneHornTextures(maxAniso: number) {
   const [c, ctx] = makeCanvas(size, size);
   const [b, bctx] = makeCanvas(size, size);
 
-  ctx.fillStyle = '#dcd4be';
+  ctx.fillStyle = '#cfc3a7';
   ctx.fillRect(0, 0, size, size);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 420; i++) {
+  // Subtle organic ochre & marrow aging blotches so bone never reads like white plastic
+  for (let i = 0; i < 48; i++) {
+    const px = hash2(i, 4) * size;
+    const py = hash2(i, 9) * size;
+    const r = 12 + hash2(i, 15) * 28;
+    const grad = ctx.createRadialGradient(px, py, 2, px, py, r);
+    grad.addColorStop(0, i % 2 === 0 ? 'rgba(134, 108, 72, 0.24)' : 'rgba(226, 218, 198, 0.18)');
+    grad.addColorStop(1, 'rgba(207, 195, 167, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = 0; i < 520; i++) {
     const x = hash2(i * 3, 5) * size;
     const y = hash2(i * 7, 13) * size;
-    const len = 18 + hash2(i, 19) * 52;
-    const bright = hash2(i, 23) > 0.45;
-    ctx.strokeStyle = bright ? 'rgba(246, 242, 230, 0.22)' : 'rgba(118, 102, 82, 0.22)';
-    ctx.lineWidth = 1.2;
+    const len = 16 + hash2(i, 19) * 48;
+    const bright = hash2(i, 23) > 0.48;
+    ctx.strokeStyle = bright ? 'rgba(242, 236, 222, 0.26)' : 'rgba(98, 82, 62, 0.28)';
+    ctx.lineWidth = 1.15;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + (hash2(i, 31) - 0.5) * 6, y + len);
     ctx.stroke();
 
-    const bv = bright ? 156 : 102;
+    const bv = bright ? 162 : 96;
     bctx.strokeStyle = `rgb(${bv},${bv},${bv})`;
     bctx.lineWidth = 1.2;
     bctx.beginPath();
@@ -1099,9 +1195,127 @@ function createBoneHornTextures(maxAniso: number) {
     bctx.stroke();
   }
 
-  const pbr = createNormalAndRoughnessFromHeight(b, 1.4, 0.62, 0.26, maxAniso, 1.5, 1.5);
+  // Fine hairline bone fractures & osteon pitting
+  for (let i = 0; i < 22; i++) {
+    let cx = hash2(i, 41) * size;
+    let cy = hash2(i, 43) * size;
+    ctx.strokeStyle = 'rgba(72, 58, 44, 0.44)';
+    ctx.lineWidth = 1.1;
+    bctx.strokeStyle = '#363636';
+    bctx.lineWidth = 1.4;
+    ctx.beginPath();
+    bctx.beginPath();
+    ctx.moveTo(cx, cy);
+    bctx.moveTo(cx, cy);
+    for (let s = 0; s < 3; s++) {
+      cx += (hash2(i, s + 51) - 0.5) * 18;
+      cy += 6 + hash2(i, s + 61) * 14;
+      ctx.lineTo(cx, cy);
+      bctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+    bctx.stroke();
+  }
+
+  const pbr = createNormalAndRoughnessFromHeight(b, 1.85, 0.72, 0.28, maxAniso, 1.5, 1.5);
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
+    normalMap: pbr.normalMap,
+    roughnessMap: pbr.roughnessMap,
+  };
+}
+
+function createBladeDamascusTextures(maxAniso: number) {
+  const size = 256;
+  const [c, ctx] = makeCanvas(size, size);
+  const [b, bctx] = makeCanvas(size, size);
+
+  ctx.fillStyle = '#c8d0da';
+  ctx.fillRect(0, 0, size, size);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, size, size);
+
+  // Subtle folded Damascus bands along weapon length + edge polish contrast
+  for (let i = 0; i < 64; i++) {
+    const y = (i / 64) * size;
+    const wave = Math.sin(i * 0.45) * 12;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(242, 246, 252, 0.16)' : 'rgba(88, 96, 110, 0.18)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.bezierCurveTo(size * 0.33, y + wave, size * 0.66, y - wave, size, y);
+    ctx.stroke();
+
+    bctx.strokeStyle = i % 2 === 0 ? 'rgba(154,154,154,0.45)' : 'rgba(104,104,104,0.45)';
+    bctx.lineWidth = 2.4;
+    bctx.beginPath();
+    bctx.moveTo(0, y);
+    bctx.bezierCurveTo(size * 0.33, y + wave, size * 0.66, y - wave, size, y);
+    bctx.stroke();
+  }
+
+  // Fine sharpening striations & battle nicks
+  for (let i = 0; i < 420; i++) {
+    const x = hash2(i * 3, 7) * size;
+    const y = hash2(i * 5, 11) * size;
+    const len = 10 + hash2(i, 13) * 28;
+    const bright = hash2(i, 17) > 0.45;
+    ctx.strokeStyle = bright ? 'rgba(255,255,255,0.16)' : 'rgba(54,60,72,0.16)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 6);
+    ctx.stroke();
+
+    bctx.strokeStyle = bright ? 'rgba(180,180,180,0.5)' : 'rgba(84,84,84,0.5)';
+    bctx.lineWidth = 0.9;
+    bctx.beginPath();
+    bctx.moveTo(x, y);
+    bctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 6);
+    bctx.stroke();
+  }
+
+  const pbr = createNormalAndRoughnessFromHeight(b, 1.9, 0.32, 0.38, maxAniso, 1.5, 1.5);
+  return {
+    map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
+    normalMap: pbr.normalMap,
+    roughnessMap: pbr.roughnessMap,
+  };
+}
+
+function createRatSkinTextures(maxAniso: number) {
+  const size = 256;
+  const [c, ctx] = makeCanvas(size, size);
+  const [b, bctx] = makeCanvas(size, size);
+
+  // Smoky brown-taupe dermal hide with fine scaly rings (for tail, ears, snout, paws)
+  ctx.fillStyle = '#755c52';
+  ctx.fillRect(0, 0, size, size);
+  bctx.fillStyle = '#787878';
+  bctx.fillRect(0, 0, size, size);
+
+  for (let y = 0; y < size; y += 8) {
+    const shade = (hash2(y, 3) - 0.5) * 18;
+    ctx.fillStyle = `rgba(${Math.round(108 + shade)}, ${Math.round(82 + shade)}, ${Math.round(74 + shade)}, 0.45)`;
+    ctx.fillRect(0, y, size, 6);
+    ctx.fillStyle = 'rgba(42, 30, 26, 0.32)';
+    ctx.fillRect(0, y + 6, size, 2);
+
+    bctx.fillStyle = '#a4a4a4';
+    bctx.fillRect(0, y, size, 6);
+    bctx.fillStyle = '#4a4a4a';
+    bctx.fillRect(0, y + 6, size, 2);
+  }
+  for (let i = 0; i < 650; i++) {
+    const x = hash2(i * 3, 17) * size;
+    const y = hash2(i * 5, 23) * size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(46, 34, 30, 0.25)' : 'rgba(148, 122, 112, 0.2)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  const pbr = createNormalAndRoughnessFromHeight(b, 1.65, 0.78, 0.22, maxAniso, 2, 2);
+  return {
+    map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 2, 2),
     normalMap: pbr.normalMap,
     roughnessMap: pbr.roughnessMap,
   };
@@ -2186,13 +2400,47 @@ if (uWaterDetail > 0.05) {
   const boneTex = createBoneHornTextures(maxAniso);
   textures.push(boneTex.map, boneTex.normalMap, boneTex.roughnessMap);
   const boneMat = new THREE.MeshStandardMaterial({
-    color: 0xe5dec9,
+    color: 0xd8ceb4,
     map: boneTex.map,
     normalMap: boneTex.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: boneTex.roughnessMap,
-    roughness: 0.62,
+    roughness: 0.68,
     metalness: 0.04,
+  });
+
+  const weatheredBoneMat = new THREE.MeshStandardMaterial({
+    color: 0xbda98a,
+    map: boneTex.map,
+    normalMap: boneTex.normalMap,
+    normalScale: new THREE.Vector2(0.98, 0.98),
+    roughnessMap: boneTex.roughnessMap,
+    roughness: 0.78,
+    metalness: 0.04,
+  });
+
+  const bladeDamascusTex = createBladeDamascusTextures(maxAniso);
+  textures.push(bladeDamascusTex.map, bladeDamascusTex.normalMap, bladeDamascusTex.roughnessMap);
+  const bladeDamascusMat = new THREE.MeshStandardMaterial({
+    color: 0xc2ccd6,
+    map: bladeDamascusTex.map,
+    normalMap: bladeDamascusTex.normalMap,
+    normalScale: new THREE.Vector2(0.82, 0.82),
+    roughnessMap: bladeDamascusTex.roughnessMap,
+    roughness: 0.26,
+    metalness: 0.92,
+  });
+
+  const ratSkinTex = createRatSkinTextures(maxAniso);
+  textures.push(ratSkinTex.map, ratSkinTex.normalMap, ratSkinTex.roughnessMap);
+  const ratSkinMat = new THREE.MeshStandardMaterial({
+    color: 0x876b60,
+    map: ratSkinTex.map,
+    normalMap: ratSkinTex.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: ratSkinTex.roughnessMap,
+    roughness: 0.78,
+    metalness: 0.03,
   });
 
   const aetherMarbleTex = createStoneBrickTextures(
@@ -2426,7 +2674,9 @@ if (uOcclEnabled > 0.5) {
     goldMetal,
     steelMetal,
     darkIron,
+    bladeDamascusMat,
     furMat,
+    ratSkinMat,
     trollHideMat,
     orcSkinMat,
     leatherMat,
@@ -2453,6 +2703,7 @@ if (uOcclEnabled > 0.5) {
     obsidianSteel,
     darkLeatherMat,
     boneMat,
+    weatheredBoneMat,
     aetherMarbleMat,
     aetherRoofAzureMat,
     mossBarkMat,
@@ -2618,7 +2869,9 @@ if (uOcclEnabled > 0.5) {
     goldMetal,
     steelMetal,
     darkIron,
+    bladeDamascusMat,
     furMat,
+    ratSkinMat,
     trollHideMat,
     orcSkinMat,
     leatherMat,
@@ -2645,6 +2898,7 @@ if (uOcclEnabled > 0.5) {
     obsidianSteel,
     darkLeatherMat,
     boneMat,
+    weatheredBoneMat,
     aetherMarbleMat,
     aetherRoofAzureMat,
     mossBarkMat,

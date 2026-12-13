@@ -6,18 +6,29 @@ import {
   VOCATIONS,
   sanitizeAppearance,
   type CharacterAppearance,
+  type GraphicsQuality,
   type VocationId,
 } from '../shared/gameData';
-import type { ProceduralMaterialLibrary } from './materials';
+import {
+  applyDamageWeatherShader,
+  type DamageWeatherUniformRef,
+  type ProceduralMaterialLibrary,
+} from './materials';
+import { countObjectTriangles, tryHydrateMonsterGltfRig } from './monsterManifest';
 import {
   createBatWingMembraneGeo,
   createBeveledAxeBladeGeo,
   createBeveledSwordBladeGeo,
   createCurvedCapeGeo,
+  createFacetedGemGeo,
+  createFlangedBoneGeo,
+  createForgedSwordBladeGeo,
   createHeraldicShieldGeo,
   createOpenHoodGeo,
   createOrganicLoftGeo,
+  createSkullGeo,
   createTaperedTubeGeo,
+  createWrappedGripGeo,
   mergeStaticChildrenByMaterial,
 } from './sculptGeo';
 import {
@@ -62,12 +73,18 @@ export interface AnimatedActorRig {
   hitProxy: THREE.Mesh;
   hitMaterials: THREE.MeshStandardMaterial[];
   dynamicMaterials?: THREE.MeshStandardMaterial[];
+  damageWeatherUniform?: DamageWeatherUniformRef;
   lod?: THREE.LOD;
   lod1Object?: THREE.Object3D;
   lod2Object?: THREE.Object3D;
+  mixer?: THREE.AnimationMixer;
+  actions?: Record<string, THREE.AnimationAction>;
+  activeActionKey?: string;
   attackAnim: number;
+  attackVariant?: number;
   hitAnim: number;
   deathAnim: number;
+  spawnAnim?: number;
   moveBlend: number;
   runBlend: number;
   animPhase: number;
@@ -174,6 +191,7 @@ function optimizeArticulatedRig(rig: {
 }
 
 interface CachedMonsterPrototype {
+  templateId: string;
   body: THREE.Group;
   lod1Geo: THREE.BufferGeometry;
   lod1Mat: THREE.MeshStandardMaterial;
@@ -184,8 +202,14 @@ interface CachedMonsterPrototype {
     head?: number[];
     leftLeg?: number[];
     rightLeg?: number[];
+    leftKnee?: number[];
+    rightKnee?: number[];
     leftArm?: number[];
     rightArm?: number[];
+    leftElbow?: number[];
+    rightElbow?: number[];
+    leftHand?: number[];
+    rightHand?: number[];
     wingL?: number[];
     wingR?: number[];
     tail?: number[];
@@ -217,7 +241,9 @@ function buildMonsterLodGeos(
   primaryColor: number,
   secondaryColor: number,
   accentColor: number,
-  isQuadruped: boolean
+  isQuadruped: boolean,
+  lod0Tris = 3000,
+  archetype: 'rat' | 'orc' | 'skeleton' | 'default' = 'default'
 ): { lod1Geo: THREE.BufferGeometry; lod2Geo: THREE.BufferGeometry } {
   body.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(body);
@@ -228,53 +254,383 @@ function buildMonsterLodGeos(
   const sz = Math.max(0.35, size.z);
   const minY = Math.max(0, box.min.y);
 
-  // LOD1 (~110-150 tris): recognizable silhouette hull in 1 draw call
+  // Target ~40% of LOD0 tris for LOD1 and ~10% of LOD0 tris for LOD2 with species-true silhouettes
+  const target1 = Math.max(420, Math.round(lod0Tris * 0.4));
+  const target2 = Math.max(120, Math.round(lod0Tris * 0.1));
+  const radial1 = Math.max(8, Math.min(28, Math.round(target1 / 120)));
+  const radial2 = Math.max(5, Math.min(16, Math.round(target2 / 44)));
+
   const parts1: THREE.BufferGeometry[] = [];
-  if (isQuadruped) {
-    const torso = new THREE.CylinderGeometry(sx * 0.34, sx * 0.38, sz * 0.72, 6);
-    torso.rotateX(Math.PI / 2);
-    torso.translate(center.x, minY + sy * 0.52, center.z);
+  const parts2: THREE.BufferGeometry[] = [];
+
+  if (archetype === 'rat') {
+    const skullDetail1 = target1 > 2100 ? 4 : target1 > 800 ? 2 : 1;
+    const skullTris1 = skullDetail1 === 4 ? 320 : skullDetail1 === 2 ? 180 : 80;
+    const rem1 = Math.max(320, target1 - skullTris1);
+    const rBody1 = Math.max(10, Math.min(46, Math.round(rem1 / 74)));
+
+    const torso1 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.36, center.z - sz * 0.18], rx: sx * 0.12, rz: sy * 0.12 },
+        { pos: [center.x, minY + sy * 0.56, center.z - sz * 0.04], rx: sx * 0.3, rz: sy * 0.32, topRidge: sy * 0.08 },
+        { pos: [center.x, minY + sy * 0.52, center.z + sz * 0.12], rx: sx * 0.24, rz: sy * 0.26, topRidge: sy * 0.05 },
+        { pos: [center.x, minY + sy * 0.42, center.z + sz * 0.24], rx: sx * 0.17, rz: sy * 0.19 },
+        { pos: [center.x, minY + sy * 0.36, center.z + sz * 0.35], rx: sx * 0.09, rz: sy * 0.09 },
+      ],
+      rBody1,
+      'z'
+    );
+    parts1.push(paintVertexColor(torso1, 0x6f6356));
+
+    const head1 = createSkullGeo({
+      species: 'rat',
+      detail: skullDetail1,
+      width: sx * 0.18,
+      height: sy * 0.15,
+      depth: sz * 0.22,
+    });
+    head1.translate(center.x, minY + sy * 0.42, center.z + sz * 0.32);
+    parts1.push(paintVertexColor(head1, 0x76695b));
+
+    const tail1 = createTaperedTubeGeo(
+      [
+        [center.x, minY + sy * 0.36, center.z - sz * 0.16],
+        [center.x + sx * 0.08, minY + sy * 0.18, center.z - sz * 0.34],
+        [center.x - sx * 0.06, minY + sy * 0.12, center.z - sz * 0.52],
+      ],
+      sx * 0.06,
+      sx * 0.012,
+      Math.max(8, Math.round(rBody1 * 0.65)),
+      Math.max(6, Math.round(rBody1 * 0.5))
+    );
+    parts1.push(paintVertexColor(tail1, 0xa8827c));
+
+    for (const s of [-1, 1]) {
+      const ear1 = new THREE.SphereGeometry(
+        sx * 0.12,
+        Math.max(6, Math.round(rBody1 * 0.55)),
+        Math.max(5, Math.round(rBody1 * 0.35))
+      );
+      ear1.scale(0.85, 1.1, 0.42);
+      ear1.translate(center.x + s * sx * 0.14, minY + sy * 0.68, center.z + sz * 0.22);
+      parts1.push(paintVertexColor(ear1, 0x8d6e68));
+
+      for (const lz of [-0.08, 0.16]) {
+        const leg1 = createTaperedTubeGeo(
+          [
+            [center.x + s * sx * 0.19, minY + sy * 0.34, center.z + lz * sz],
+            [center.x + s * sx * 0.19, minY + sy * 0.18, center.z + (lz - 0.02) * sz],
+            [center.x + s * sx * 0.19, minY + sy * 0.04, center.z + (lz + 0.04) * sz],
+          ],
+          sx * 0.07,
+          sx * 0.038,
+          4,
+          Math.max(5, Math.round(rBody1 * 0.45))
+        );
+        parts1.push(paintVertexColor(leg1, 0x7b6d5e));
+      }
+    }
+
+    const skullDetail2 = target2 >= 500 ? 2 : 1;
+    const skullTris2 = skullDetail2 === 2 ? 180 : 80;
+    const rem2 = Math.max(110, target2 - skullTris2);
+    const rBody2 = Math.max(6, Math.min(28, Math.round(rem2 / 24)));
+    const hull2 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.3, center.z - sz * 0.22], rx: sx * 0.12, rz: sy * 0.12 },
+        { pos: [center.x, minY + sy * 0.48, center.z - sz * 0.04], rx: sx * 0.28, rz: sy * 0.3 },
+        { pos: [center.x, minY + sy * 0.45, center.z + sz * 0.2], rx: sx * 0.18, rz: sy * 0.2 },
+        { pos: [center.x, minY + sy * 0.36, center.z + sz * 0.34], rx: sx * 0.08, rz: sy * 0.09 },
+      ],
+      rBody2,
+      'z'
+    );
+    parts2.push(paintVertexColor(hull2, 0x6f6356));
+    const head2 = createSkullGeo({
+      species: 'rat',
+      detail: skullDetail2,
+      width: sx * 0.17,
+      height: sy * 0.14,
+      depth: sz * 0.21,
+    });
+    head2.translate(center.x, minY + sy * 0.41, center.z + sz * 0.32);
+    parts2.push(paintVertexColor(head2, 0x76695b));
+    const tail2 = createTaperedTubeGeo(
+      [
+        [center.x, minY + sy * 0.3, center.z - sz * 0.2],
+        [center.x, minY + sy * 0.14, center.z - sz * 0.52],
+      ],
+      sx * 0.055,
+      sx * 0.012,
+      Math.max(4, Math.round(rBody2 * 0.45)),
+      Math.max(4, Math.round(rBody2 * 0.4))
+    );
+    parts2.push(paintVertexColor(tail2, 0xa8827c));
+    for (const s of [-1, 1]) {
+      const ear2 = new THREE.ConeGeometry(sx * 0.09, sy * 0.24, Math.max(4, Math.round(rBody2 * 0.4)));
+      ear2.translate(center.x + s * sx * 0.14, minY + sy * 0.68, center.z + sz * 0.22);
+      parts2.push(paintVertexColor(ear2, 0x9c7b74));
+    }
+  } else if (archetype === 'skeleton') {
+    const skullDetail1 = target1 > 2100 ? 4 : target1 > 800 ? 2 : 1;
+    const skullTris1 = skullDetail1 === 4 ? 320 : skullDetail1 === 2 ? 180 : 80;
+    const rem1 = Math.max(320, target1 - skullTris1 - 220);
+    const rSkel1 = Math.max(9, Math.min(44, Math.round(rem1 / 78)));
+
+    const ribcage1 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.42, center.z], rx: sx * 0.18, rz: sz * 0.15 },
+        { pos: [center.x, minY + sy * 0.62, center.z + sz * 0.02], rx: sx * 0.24, rz: sz * 0.2 },
+        { pos: [center.x, minY + sy * 0.76, center.z], rx: sx * 0.2, rz: sz * 0.17 },
+      ],
+      rSkel1
+    );
+    parts1.push(paintVertexColor(ribcage1, 0xcbc2ad));
+
+    const pelvis1 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.36, center.z], rx: sx * 0.17, rz: sz * 0.12 },
+        { pos: [center.x, minY + sy * 0.43, center.z], rx: sx * 0.2, rz: sz * 0.14 },
+      ],
+      Math.max(6, Math.round(rSkel1 * 0.75))
+    );
+    parts1.push(paintVertexColor(pelvis1, 0xcbc2ad));
+
+    const skull1 = createSkullGeo({ species: 'human', detail: skullDetail1, width: sx * 0.18, height: sy * 0.12, depth: sz * 0.18 });
+    skull1.translate(center.x, minY + sy * 0.9, center.z + sz * 0.03);
+    parts1.push(paintVertexColor(skull1, 0xd4cbb5));
+
+    const helm1 = new THREE.SphereGeometry(sx * 0.19, rSkel1, Math.max(5, Math.round(rSkel1 * 0.45)), 0, Math.PI * 2, 0, Math.PI * 0.55);
+    helm1.translate(center.x, minY + sy * 0.91, center.z + sz * 0.02);
+    parts1.push(paintVertexColor(helm1, 0x4b535e));
+
+    for (const s of [-1, 1]) {
+      const leg1 = createFlangedBoneGeo(sy * 0.4, sx * 0.045, 1.5, Math.max(6, Math.round(rSkel1 * 0.55)));
+      leg1.translate(center.x + s * sx * 0.15, minY + sy * 0.4, center.z);
+      parts1.push(paintVertexColor(leg1, 0xc7bea9));
+
+      const arm1 = createFlangedBoneGeo(sy * 0.34, sx * 0.038, 1.45, Math.max(6, Math.round(rSkel1 * 0.5)));
+      arm1.translate(center.x + s * sx * 0.32, minY + sy * 0.74, center.z);
+      parts1.push(paintVertexColor(arm1, 0xc7bea9));
+    }
+    const shield1 = createHeraldicShieldGeo(sx * 0.32, sy * 0.26, sz * 0.04, 'heater');
+    shield1.rotateY(-Math.PI * 0.42);
+    shield1.translate(center.x - sx * 0.35, minY + sy * 0.56, center.z + sz * 0.14);
+    parts1.push(paintVertexColor(shield1, 0x464e59));
+
+    const sword1 = createBeveledSwordBladeGeo(sy * 0.44, sx * 0.06, sz * 0.1, 0.014);
+    sword1.translate(center.x + sx * 0.34, minY + sy * 0.44, center.z + sz * 0.2);
+    parts1.push(paintVertexColor(sword1, 0x94a3b8));
+
+    // LOD2 Skeleton (~10% tris): ribcage hull + skull + legs + shield + sword
+    const skullDetail2 = target2 >= 500 ? 2 : 1;
+    const skullTris2 = skullDetail2 === 2 ? 180 : 80;
+    const rem2 = Math.max(120, target2 - skullTris2 - 24);
+    const rSkel2 = Math.max(6, Math.min(28, Math.round(rem2 / 22)));
+    const body2 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.38, center.z], rx: sx * 0.17, rz: sz * 0.13 },
+        { pos: [center.x, minY + sy * 0.62, center.z], rx: sx * 0.23, rz: sz * 0.17 },
+        { pos: [center.x, minY + sy * 0.77, center.z], rx: sx * 0.21, rz: sz * 0.16 },
+      ],
+      rSkel2
+    );
+    parts2.push(paintVertexColor(body2, 0xc7bea9));
+    for (const s of [-1, 1]) {
+      const leg2 = createOrganicLoftGeo(
+        [
+          { pos: [center.x + s * sx * 0.15, minY + sy * 0.02, center.z], rx: sx * 0.055, rz: sz * 0.055 },
+          { pos: [center.x + s * sx * 0.15, minY + sy * 0.4, center.z], rx: sx * 0.06, rz: sz * 0.06 },
+        ],
+        Math.max(5, Math.round(rSkel2 * 0.6))
+      );
+      parts2.push(paintVertexColor(leg2, 0xc7bea9));
+    }
+    const head2 = createSkullGeo({ species: 'human', detail: skullDetail2, width: sx * 0.17, height: sy * 0.11, depth: sz * 0.17 });
+    head2.translate(center.x, minY + sy * 0.9, center.z + sz * 0.03);
+    parts2.push(paintVertexColor(head2, 0xd4cbb5));
+    const sw2 = new THREE.BoxGeometry(sx * 0.05, sy * 0.05, sz * 0.52);
+    sw2.translate(center.x + sx * 0.34, minY + sy * 0.46, center.z + sz * 0.24);
+    parts2.push(paintVertexColor(sw2, 0x94a3b8));
+    const sh2 = new THREE.BoxGeometry(sx * 0.06, sy * 0.28, sz * 0.24);
+    sh2.translate(center.x - sx * 0.34, minY + sy * 0.54, center.z + sz * 0.1);
+    parts2.push(paintVertexColor(sh2, 0x464e59));
+  } else if (archetype === 'orc') {
+    const skullDetail1 = target1 > 2100 ? 4 : target1 > 800 ? 2 : 1;
+    const skullTris1 = skullDetail1 === 4 ? 320 : skullDetail1 === 2 ? 180 : 80;
+    const rem1 = Math.max(320, target1 - skullTris1 - 140);
+    const rOrc1 = Math.max(10, Math.min(46, Math.round(rem1 / 68)));
+
+    const torso1 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.38, center.z], rx: sx * 0.24, rz: sz * 0.2 },
+        { pos: [center.x, minY + sy * 0.62, center.z + sz * 0.03], rx: sx * 0.34, rz: sz * 0.26 },
+        { pos: [center.x, minY + sy * 0.78, center.z], rx: sx * 0.26, rz: sz * 0.21 },
+      ],
+      rOrc1
+    );
+    parts1.push(paintVertexColor(torso1, primaryColor));
+
+    const skull1 = createSkullGeo({ species: 'orc', detail: skullDetail1, width: sx * 0.19, height: sy * 0.13, depth: sz * 0.19 });
+    skull1.translate(center.x, minY + sy * 0.9, center.z + sz * 0.05);
+    parts1.push(paintVertexColor(skull1, primaryColor));
+
+    const pauldron1 = new THREE.SphereGeometry(sx * 0.18, rOrc1, Math.max(5, Math.round(rOrc1 * 0.45)));
+    pauldron1.translate(center.x - sx * 0.36, minY + sy * 0.74, center.z);
+    parts1.push(paintVertexColor(pauldron1, 0x3b424d));
+
+    for (const s of [-1, 1]) {
+      const leg1 = createOrganicLoftGeo(
+        [
+          { pos: [center.x + s * sx * 0.16, minY + sy * 0.4, center.z], rx: sx * 0.12, rz: sz * 0.12 },
+          { pos: [center.x + s * sx * 0.16, minY + sy * 0.22, center.z], rx: sx * 0.11, rz: sz * 0.11 },
+          { pos: [center.x + s * sx * 0.16, minY + sy * 0.04, center.z], rx: sx * 0.1, rz: sz * 0.12 },
+        ],
+        Math.max(6, Math.round(rOrc1 * 0.6))
+      );
+      parts1.push(paintVertexColor(leg1, secondaryColor));
+      const arm1 = createOrganicLoftGeo(
+        [
+          { pos: [center.x + s * sx * 0.36, minY + sy * 0.72, center.z], rx: sx * 0.11, rz: sz * 0.11 },
+          { pos: [center.x + s * sx * 0.36, minY + sy * 0.54, center.z + sz * 0.02], rx: sx * 0.1, rz: sz * 0.1 },
+          { pos: [center.x + s * sx * 0.36, minY + sy * 0.38, center.z + sz * 0.04], rx: sx * 0.09, rz: sz * 0.1 },
+        ],
+        Math.max(6, Math.round(rOrc1 * 0.55))
+      );
+      parts1.push(paintVertexColor(arm1, primaryColor));
+    }
+    const buckler1 = new THREE.CylinderGeometry(sx * 0.22, sx * 0.22, sx * 0.05, Math.max(8, Math.round(rOrc1 * 0.7)));
+    buckler1.rotateZ(Math.PI / 2);
+    buckler1.translate(center.x - sx * 0.44, minY + sy * 0.48, center.z + sz * 0.08);
+    parts1.push(paintVertexColor(buckler1, secondaryColor));
+
+    const cleaver1 = createBeveledAxeBladeGeo(sy * 0.34, sx * 0.22, sz * 0.03, false, true);
+    cleaver1.translate(center.x + sx * 0.38, minY + sy * 0.42, center.z + sz * 0.34);
+    parts1.push(paintVertexColor(cleaver1, 0x94a3b8));
+
+    // LOD2 Orc (~10% tris): muscular torso + legs + pauldron + horned skull + cleaver wedge
+    const skullDetail2 = target2 >= 500 ? 2 : 1;
+    const skullTris2 = skullDetail2 === 2 ? 180 : 80;
+    const rem2 = Math.max(120, target2 - skullTris2 - 36);
+    const rOrc2 = Math.max(6, Math.min(28, Math.round(rem2 / 22)));
+    const body2 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.38, center.z], rx: sx * 0.24, rz: sz * 0.2 },
+        { pos: [center.x, minY + sy * 0.58, center.z], rx: sx * 0.28, rz: sz * 0.22 },
+        { pos: [center.x, minY + sy * 0.76, center.z], rx: sx * 0.34, rz: sz * 0.24 },
+      ],
+      rOrc2
+    );
+    parts2.push(paintVertexColor(body2, primaryColor));
+    for (const s of [-1, 1]) {
+      const leg2 = createOrganicLoftGeo(
+        [
+          { pos: [center.x + s * sx * 0.16, minY + sy * 0.04, center.z], rx: sx * 0.1, rz: sz * 0.1 },
+          { pos: [center.x + s * sx * 0.16, minY + sy * 0.38, center.z], rx: sx * 0.11, rz: sz * 0.11 },
+        ],
+        Math.max(5, Math.round(rOrc2 * 0.6))
+      );
+      parts2.push(paintVertexColor(leg2, secondaryColor));
+    }
+    const head2 = createSkullGeo({ species: 'orc', detail: skullDetail2, width: sx * 0.18, height: sy * 0.12, depth: sz * 0.18 });
+    head2.translate(center.x, minY + sy * 0.9, center.z + sz * 0.04);
+    parts2.push(paintVertexColor(head2, primaryColor));
+    const pauld2 = new THREE.DodecahedronGeometry(sx * 0.16, 0);
+    pauld2.translate(center.x - sx * 0.34, minY + sy * 0.74, center.z);
+    parts2.push(paintVertexColor(pauld2, 0x3b424d));
+    const cl2 = new THREE.BoxGeometry(sx * 0.04, sy * 0.24, sz * 0.28);
+    cl2.translate(center.x + sx * 0.38, minY + sy * 0.42, center.z + sz * 0.3);
+    parts2.push(paintVertexColor(cl2, 0x94a3b8));
+  } else if (isQuadruped) {
+    const torso = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.48, center.z - sz * 0.32], rx: sx * 0.26, rz: sy * 0.26 },
+        { pos: [center.x, minY + sy * 0.56, center.z], rx: sx * 0.34, rz: sy * 0.34 },
+        { pos: [center.x, minY + sy * 0.54, center.z + sz * 0.3], rx: sx * 0.26, rz: sy * 0.26 },
+      ],
+      radial1,
+      'z'
+    );
     parts1.push(paintVertexColor(torso, primaryColor));
-
-    const head = new THREE.ConeGeometry(sx * 0.24, sy * 0.45, 5);
-    head.rotateX(Math.PI * 0.44);
-    head.translate(center.x, minY + sy * 0.62, center.z + sz * 0.36);
+    const head = new THREE.ConeGeometry(sx * 0.22, sz * 0.42, Math.max(6, radial1));
+    head.rotateX(Math.PI * 0.46);
+    head.translate(center.x, minY + sy * 0.62, center.z + sz * 0.4);
     parts1.push(paintVertexColor(head, secondaryColor));
-
     for (const lx of [-0.26, 0.26]) {
       for (const lz of [-0.24, 0.24]) {
-        const leg = new THREE.BoxGeometry(sx * 0.14, sy * 0.42, sz * 0.12);
-        leg.translate(center.x + lx * sx, minY + sy * 0.21, center.z + lz * sz);
+        const leg = createTaperedTubeGeo(
+          [
+            [center.x + lx * sx, minY + sy * 0.42, center.z + lz * sz],
+            [center.x + lx * sx, minY + sy * 0.04, center.z + lz * sz],
+          ],
+          sx * 0.08,
+          sx * 0.05,
+          3,
+          Math.max(5, Math.round(radial1 * 0.5))
+        );
         parts1.push(paintVertexColor(leg, secondaryColor));
       }
     }
+    const q2 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.42, center.z - sz * 0.35], rx: sx * 0.22, rz: sy * 0.22 },
+        { pos: [center.x, minY + sy * 0.5, center.z], rx: sx * 0.34, rz: sy * 0.32 },
+        { pos: [center.x, minY + sy * 0.48, center.z + sz * 0.36], rx: sx * 0.16, rz: sy * 0.18 },
+      ],
+      radial2,
+      'z'
+    );
+    parts2.push(paintVertexColor(q2, primaryColor));
   } else {
-    const legs = new THREE.BoxGeometry(sx * 0.44, sy * 0.42, sz * 0.36);
-    legs.translate(center.x, minY + sy * 0.21, center.z);
-    parts1.push(paintVertexColor(legs, secondaryColor));
+    const hull = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.04, center.z], rx: sx * 0.24, rz: sz * 0.2 },
+        { pos: [center.x, minY + sy * 0.42, center.z], rx: sx * 0.22, rz: sz * 0.18 },
+        { pos: [center.x, minY + sy * 0.72, center.z], rx: sx * 0.34, rz: sz * 0.24 },
+        { pos: [center.x, minY + sy * 0.92, center.z + sz * 0.02], rx: sx * 0.18, rz: sz * 0.18 },
+      ],
+      radial1
+    );
+    parts1.push(paintVertexColor(hull, primaryColor));
+    for (const s of [-1, 1]) {
+      const arm = createTaperedTubeGeo(
+        [
+          [center.x + s * sx * 0.34, minY + sy * 0.72, center.z],
+          [center.x + s * sx * 0.36, minY + sy * 0.34, center.z + sz * 0.06],
+        ],
+        sx * 0.09,
+        sx * 0.06,
+        3,
+        Math.max(5, Math.round(radial1 * 0.5))
+      );
+      parts1.push(paintVertexColor(arm, secondaryColor));
+    }
 
-    const torso = new THREE.CylinderGeometry(sx * 0.36, sx * 0.26, sy * 0.42, 6);
-    torso.translate(center.x, minY + sy * 0.58, center.z);
-    parts1.push(paintVertexColor(torso, primaryColor));
-
-    const head = new THREE.DodecahedronGeometry(Math.min(sx, sy) * 0.22, 0);
-    head.translate(center.x, minY + sy * 0.86, center.z + sz * 0.04);
-    parts1.push(paintVertexColor(head, accentColor));
+    const hull2 = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.04, center.z], rx: sx * 0.24, rz: sz * 0.18 },
+        { pos: [center.x, minY + sy * 0.55, center.z], rx: sx * 0.32, rz: sz * 0.22 },
+        { pos: [center.x, minY + sy * 0.9, center.z], rx: sx * 0.16, rz: sz * 0.16 },
+      ],
+      radial2
+    );
+    parts2.push(paintVertexColor(hull2, primaryColor));
+    const head2 = new THREE.DodecahedronGeometry(Math.min(sx, sy) * 0.18, 0);
+    head2.translate(center.x, minY + sy * 0.9, center.z + sz * 0.04);
+    parts2.push(paintVertexColor(head2, accentColor));
   }
+
   const mergedLod1 = mergeGeometries(parts1, false) ?? paintVertexColor(new THREE.BoxGeometry(sx, sy, sz), primaryColor);
   parts1.forEach((g) => g.dispose());
   mergedLod1.computeBoundingSphere();
   mergedLod1.userData = { sharedCached: true };
 
-  // LOD2 (~16 tris): lightweight faceted silhouette diamond/prism proxy
-  const rawLod2 = new THREE.OctahedronGeometry(0.5, 0);
-  rawLod2.scale(sx * 0.72, sy * 0.96, sz * 0.72);
-  rawLod2.translate(center.x, minY + sy * 0.5, center.z);
-  const lod2Geo = paintVertexColor(rawLod2, primaryColor);
-  lod2Geo.computeBoundingSphere();
-  lod2Geo.userData = { sharedCached: true };
+  const mergedLod2 = mergeGeometries(parts2, false) ?? paintVertexColor(new THREE.OctahedronGeometry(0.5, 0), primaryColor);
+  parts2.forEach((g) => g.dispose());
+  mergedLod2.computeBoundingSphere();
+  mergedLod2.userData = { sharedCached: true };
 
-  return { lod1Geo: mergedLod1, lod2Geo };
+  return { lod1Geo: mergedLod1, lod2Geo: mergedLod2 };
 }
 
 const monsterPrototypeCache = new WeakMap<
@@ -318,7 +674,12 @@ function clonePrototypeMonsterRig(
   const group = new THREE.Group();
   const body = proto.body.clone(true) as THREE.Group;
 
-  // Clone ONLY hit-flashable materials per instance so each monster flashes red independently on hit;
+  // Per-instance blood/grime/wetness shader uniform ref shared across this monster's cloned materials
+  const damageWeatherUniform: DamageWeatherUniformRef = {
+    value: new THREE.Vector3(0, 0.14, 0),
+  };
+
+  // Clone ONLY hit-flashable materials per instance so each monster flashes red & weathers independently;
   // all geometries and non-flashing shared materials stay 100% shared across instances!
   const clonedHitMap = new Map<THREE.Material, THREE.MeshStandardMaterial>();
   const hitMaterials: THREE.MeshStandardMaterial[] = [];
@@ -330,6 +691,7 @@ function clonePrototypeMonsterRig(
         let cloned = clonedHitMap.get(m);
         if (!cloned) {
           cloned = (m as THREE.MeshStandardMaterial).clone();
+          applyDamageWeatherShader(cloned, damageWeatherUniform);
           clonedHitMap.set(m, cloned);
           hitMaterials.push(cloned);
         }
@@ -342,8 +704,14 @@ function clonePrototypeMonsterRig(
   const head = resolveChildPath(body, proto.partPaths.head);
   const leftLeg = resolveChildPath(body, proto.partPaths.leftLeg);
   const rightLeg = resolveChildPath(body, proto.partPaths.rightLeg);
+  const leftKnee = resolveChildPath(body, proto.partPaths.leftKnee);
+  const rightKnee = resolveChildPath(body, proto.partPaths.rightKnee);
   const leftArm = resolveChildPath(body, proto.partPaths.leftArm);
   const rightArm = resolveChildPath(body, proto.partPaths.rightArm);
+  const leftElbow = resolveChildPath(body, proto.partPaths.leftElbow);
+  const rightElbow = resolveChildPath(body, proto.partPaths.rightElbow);
+  const leftHand = resolveChildPath(body, proto.partPaths.leftHand);
+  const rightHand = resolveChildPath(body, proto.partPaths.rightHand);
   const wingL = resolveChildPath(body, proto.partPaths.wingL);
   const wingR = resolveChildPath(body, proto.partPaths.wingR);
   const wings: [THREE.Object3D, THREE.Object3D] | undefined = wingL && wingR ? [wingL, wingR] : undefined;
@@ -368,7 +736,7 @@ function clonePrototypeMonsterRig(
   });
   group.add(hitProxy);
 
-  return {
+  const rig: AnimatedActorRig = {
     group,
     body,
     lod,
@@ -378,15 +746,24 @@ function clonePrototypeMonsterRig(
     head,
     leftLeg,
     rightLeg,
+    leftKnee,
+    rightKnee,
     leftArm,
     rightArm,
+    leftElbow,
+    rightElbow,
+    leftHand,
+    rightHand,
     wings,
     tail,
     hitProxy,
     hitMaterials,
+    damageWeatherUniform,
     attackAnim: 0,
+    attackVariant: 0,
     hitAnim: 0,
     deathAnim: 0,
+    spawnAnim: 1.0,
     moveBlend: 0,
     runBlend: 0,
     animPhase: Math.random() * Math.PI * 2,
@@ -394,6 +771,14 @@ function clonePrototypeMonsterRig(
     motionType: proto.motionType,
     baseScale: proto.baseScale,
   };
+
+  tryHydrateMonsterGltfRig(proto.templateId, body, (state) => {
+    rig.mixer = state.mixer;
+    rig.actions = state.actions;
+    rig.activeActionKey = state.activeKey;
+  });
+
+  return rig;
 }
 
 export function disposeActorRig(rig: AnimatedActorRig, libs: ProceduralMaterialLibrary) {
@@ -422,6 +807,8 @@ export function disposeActorRig(rig: AnimatedActorRig, libs: ProceduralMaterialL
     libs.furMat,
     libs.trollHideMat,
     libs.orcSkinMat,
+    libs.ratSkinMat,
+    libs.bladeDamascusMat,
     libs.leatherMat,
     libs.chainmailMat,
     libs.clothMat,
@@ -443,6 +830,7 @@ export function disposeActorRig(rig: AnimatedActorRig, libs: ProceduralMaterialL
     libs.obsidianSteel,
     libs.darkLeatherMat,
     libs.boneMat,
+    libs.weatheredBoneMat,
     libs.aetherMarbleMat,
     libs.aetherRoofAzureMat,
     libs.mossBarkMat,
@@ -1850,7 +2238,13 @@ export function createCharacterModel(
   const rightHand = rightArmParts.hand;
 
   // Distinct 3D Weapon (hand mount), Shield (forearm mount), Quiver, Backpack, Amulet & Signet Ring
-  const { bowString, drawnAmmo } = attachEquipmentWeapon(equipment.weaponId, leftHand, rightHand, libs);
+  const { bowString, drawnAmmo } = attachEquipmentWeapon(
+    equipment.weaponId,
+    leftHand,
+    rightHand,
+    libs,
+    Boolean(equipment?.lowDetail)
+  );
   attachEquipmentOffhand(equipment.shieldId, equipment.weaponId, vocation, leftElbow, torso, libs, equipment.ammoId);
   attachEquipmentBackpack(equipment.backpackId, torso, libs);
   attachEquipmentAccessories(equipment.amuletId, equipment.ringId, torso, rightHand, libs);
@@ -1926,15 +2320,20 @@ export function createMonsterModel(
   templateId: string,
   libs: ProceduralMaterialLibrary,
   entityId: string,
-  skipContactShadow = false
+  skipContactShadow = false,
+  quality: GraphicsQuality = 'high'
 ): AnimatedActorRig {
   const tpl = MONSTER_TEMPLATES[templateId] || MONSTER_TEMPLATES.rat;
+  const detailTier: 'low' | 'med' | 'high' =
+    quality === 'low' ? 'low' : quality === 'medium' ? 'med' : 'high';
+  const detailLevel = detailTier === 'high' ? 3 : detailTier === 'med' ? 2 : 1;
+  const cacheKey = `${templateId}__${detailTier}`;
   let libCache = monsterPrototypeCache.get(libs);
   if (!libCache) {
     libCache = new Map<string, CachedMonsterPrototype>();
     monsterPrototypeCache.set(libs, libCache);
   }
-  const existingProto = libCache.get(templateId);
+  const existingProto = libCache.get(cacheKey);
   if (existingProto) {
     return clonePrototypeMonsterRig(existingProto, libs, entityId, skipContactShadow);
   }
@@ -1954,7 +2353,7 @@ export function createMonsterModel(
   const accentMat = new THREE.MeshStandardMaterial({
     color: tpl.accentColor,
     emissive: tpl.accentColor,
-    emissiveIntensity: templateId === 'rat' ? 0.2 : 1.05,
+    emissiveIntensity: templateId === 'rat' || templateId === 'cave_rat' ? 0.2 : 1.05,
     roughness: 0.26,
     metalness: 0.22,
   });
@@ -1964,181 +2363,226 @@ export function createMonsterModel(
   let head: THREE.Object3D | undefined;
   let leftLeg: THREE.Object3D | undefined;
   let rightLeg: THREE.Object3D | undefined;
+  let leftKnee: THREE.Object3D | undefined;
+  let rightKnee: THREE.Object3D | undefined;
   let leftArm: THREE.Object3D | undefined;
   let rightArm: THREE.Object3D | undefined;
+  let leftElbow: THREE.Object3D | undefined;
+  let rightElbow: THREE.Object3D | undefined;
+  let leftHand: THREE.Object3D | undefined;
+  let rightHand: THREE.Object3D | undefined;
   let wings: [THREE.Object3D, THREE.Object3D] | undefined;
   let tail: THREE.Object3D | undefined;
+  let lodArchetype: 'rat' | 'orc' | 'skeleton' | 'default' = 'default';
 
   // ============================================================================
-  // SHOWCASE CREATURE 1: SEWER RAT (Natural Feral Rodent Anatomy, Matted Fur, Sinuous Tail)
+  // SHOWCASE CREATURE 1: SEWER / CAVE RAT (Original Articulated Rodent Anatomy)
   // ============================================================================
-  if (templateId === 'rat') {
+  if (templateId === 'rat' || templateId === 'cave_rat') {
+    lodArchetype = 'rat';
+    const isCaveRat = templateId === 'cave_rat';
+    const d = detailLevel;
+    const rBody = d === 3 ? 28 : d === 2 ? 20 : 11;
+    const rPart = d === 3 ? 17 : d === 2 ? 12 : 7;
+
     const ratFurMat = libs.furMat.clone();
-    ratFurMat.color.setHex(0x9a8f82); // Weathered ash-umber sewer pelt (not flat chocolate brown)
+    ratFurMat.color.setHex(isCaveRat ? 0x4f463e : 0x76695b);
     const bellyFurMat = libs.furMat.clone();
-    bellyFurMat.color.setHex(0xb8aea0); // Dusty grey-tan underbelly
-    const tailLeatherMat = libs.leatherMat.clone();
-    tailLeatherMat.color.setHex(0xa88a82); // Muted dusky grey-pink scaly rodent skin
-    tailLeatherMat.roughness = 0.68;
+    bellyFurMat.color.setHex(isCaveRat ? 0x72685e : 0xa59a8a);
+    const tailSkinMat = libs.ratSkinMat.clone();
+    tailSkinMat.color.setHex(isCaveRat ? 0x8f6b65 : 0xa58079);
     const darkEyeMat = new THREE.MeshStandardMaterial({
-      color: 0x110a0a,
-      emissive: 0x260808,
-      emissiveIntensity: 0.22,
-      roughness: 0.14,
+      color: 0x160707,
+      emissive: 0x450909,
+      emissiveIntensity: 0.34,
+      roughness: 0.12,
       metalness: 0.25,
     });
-    const ratLegMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.82,
-      metalness: 0.04,
-    });
-    const toothMat = new THREE.MeshStandardMaterial({ color: 0xded2b2, roughness: 0.42 });
-    hitMaterials.push(ratFurMat, bellyFurMat, ratLegMat);
+    const toothMat = new THREE.MeshStandardMaterial({ color: 0xdfd3b4, roughness: 0.38 });
+    const whiskerMat = new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.72 });
+    hitMaterials.push(ratFurMat, bellyFurMat, tailSkinMat);
 
     const torsoGroup = new THREE.Group();
-    torsoGroup.position.y = 0.39;
+    torsoGroup.position.y = 0.4;
 
-    // Sleek, hunched predatory rodent torso: arched muscular haunches -> tucked waist -> bony shoulders
     const ratBodyGeo = createOrganicLoftGeo(
       [
-        { pos: [0, -0.05, -0.66], rx: 0.1, rz: 0.095 },
-        { pos: [0, 0.05, -0.46], rx: 0.29, rz: 0.275, topRidge: 0.065, flatBottom: 0.12 },
-        { pos: [0, 0.11, -0.18], rx: 0.32, rz: 0.305, topRidge: 0.085, flatBottom: 0.22 },
-        { pos: [0, 0.06, 0.14], rx: 0.235, rz: 0.225, topRidge: 0.05, flatBottom: 0.26 },
-        { pos: [0, 0.025, 0.38], rx: 0.195, rz: 0.18, topRidge: 0.035 },
-        { pos: [0, -0.005, 0.52], rx: 0.135, rz: 0.125 },
+        { pos: [0, -0.05, -0.68], rx: 0.09, rz: 0.088 },
+        { pos: [0, 0.03, -0.52], rx: 0.25, rz: 0.24, topRidge: 0.052, flatBottom: 0.12 },
+        { pos: [0, 0.09, -0.34], rx: 0.31, rz: 0.295, topRidge: 0.072, flatBottom: 0.16 },
+        { pos: [0, 0.11, -0.14], rx: 0.325, rz: 0.31, topRidge: 0.085, flatBottom: 0.22 },
+        { pos: [0, 0.08, 0.04], rx: 0.265, rz: 0.25, topRidge: 0.06, flatBottom: 0.24 },
+        { pos: [0, 0.05, 0.22], rx: 0.225, rz: 0.21, topRidge: 0.048, flatBottom: 0.24 },
+        { pos: [0, 0.025, 0.39], rx: 0.19, rz: 0.175, topRidge: 0.036 },
+        { pos: [0, -0.005, 0.52], rx: 0.132, rz: 0.122 },
       ],
-      14,
+      rBody,
       'z'
     );
     const ratBody = new THREE.Mesh(ratBodyGeo, ratFurMat);
     ratBody.castShadow = true;
     torsoGroup.add(ratBody);
 
-    // Subtle paler underbelly fur sweep
     const bellyMesh = new THREE.Mesh(
       createOrganicLoftGeo(
         [
-          { pos: [0, -0.11, -0.36], rx: 0.18, rz: 0.08 },
-          { pos: [0, -0.13, -0.06], rx: 0.2, rz: 0.09 },
-          { pos: [0, -0.1, 0.24], rx: 0.15, rz: 0.075 },
+          { pos: [0, -0.1, -0.44], rx: 0.15, rz: 0.07 },
+          { pos: [0, -0.13, -0.18], rx: 0.2, rz: 0.095 },
+          { pos: [0, -0.12, 0.06], rx: 0.18, rz: 0.085 },
+          { pos: [0, -0.09, 0.28], rx: 0.14, rz: 0.07 },
         ],
-        10,
+        rPart,
         'z'
       ),
       bellyFurMat
     );
     torsoGroup.add(bellyMesh);
 
-    // Scruffy dorsal shoulder hackles along hunched spine
     const hackles = new THREE.Mesh(
       createOrganicLoftGeo(
         [
-          { pos: [0, 0.12, 0.08], rx: 0.18, rz: 0.14, topRidge: 0.07 },
-          { pos: [0, 0.09, 0.28], rx: 0.16, rz: 0.13, topRidge: 0.055 },
-          { pos: [0, 0.04, 0.44], rx: 0.11, rz: 0.09, topRidge: 0.025 },
+          { pos: [0, 0.11, -0.02], rx: 0.15, rz: 0.12, topRidge: 0.075 },
+          { pos: [0, 0.11, 0.16], rx: 0.18, rz: 0.14, topRidge: 0.082 },
+          { pos: [0, 0.08, 0.34], rx: 0.15, rz: 0.12, topRidge: 0.055 },
+          { pos: [0, 0.03, 0.47], rx: 0.1, rz: 0.085, topRidge: 0.024 },
         ],
-        10,
+        rPart,
         'z'
       ),
       ratFurMat
     );
     torsoGroup.add(hackles);
 
-    // Anatomical Rodent Head (sculpted brow, full cheeks, tapered narrow muzzle, cupped ears, fine whiskers)
+    if (d >= 2) {
+      // Sculpted dorsal spine fur tufts & muscular flank ridges on Medium/High
+      const tuftCount = d === 3 ? 6 : 4;
+      for (let ti = 0; ti < tuftCount; ti++) {
+        const tz = -0.32 + ti * 0.13;
+        const tuft = new THREE.Mesh(
+          createTaperedTubeGeo(
+            [
+              [0, 0.19 - Math.abs(tz) * 0.12, tz + 0.04],
+              [0, 0.25 - Math.abs(tz) * 0.12, tz - 0.06],
+            ],
+            0.038,
+            0.008,
+            4,
+            d === 3 ? 7 : 5
+          ),
+          ratFurMat
+        );
+        torsoGroup.add(tuft);
+      }
+    }
+
+    // Anatomical Rodent Head using createSkullGeo('rat') + lower jaw + notched cupped ears + swept whiskers
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, -0.01, 0.5);
+    headGroup.position.set(0, 0.0, 0.5);
 
-    const ratHeadGeo = createOrganicLoftGeo(
-      [
-        { pos: [0, 0.025, -0.06], rx: 0.145, rz: 0.135 },
-        { pos: [0, 0.04, 0.07], rx: 0.175, rz: 0.145, topRidge: 0.032, flatBottom: 0.14 },
-        { pos: [0, 0.01, 0.23], rx: 0.118, rz: 0.098, topRidge: 0.018 },
-        { pos: [0, -0.025, 0.39], rx: 0.062, rz: 0.054 },
-        { pos: [0, -0.036, 0.5], rx: 0.03, rz: 0.026 },
-      ],
-      12,
-      'z'
+    const ratCranium = new THREE.Mesh(
+      createSkullGeo({
+        species: 'rat',
+        detail: d === 3 ? 4 : 2,
+        width: 0.172,
+        height: 0.144,
+        depth: 0.245,
+      }),
+      ratFurMat
     );
-    const ratHeadMesh = new THREE.Mesh(ratHeadGeo, ratFurMat);
-    ratHeadMesh.castShadow = true;
-    headGroup.add(ratHeadMesh);
+    ratCranium.position.set(0, 0.025, 0.14);
+    ratCranium.castShadow = true;
+    headGroup.add(ratCranium);
 
-    // Subtle lower mandible & chin under muzzle
     const jaw = new THREE.Mesh(
       createOrganicLoftGeo(
         [
-          { pos: [0, -0.065, 0.12], rx: 0.095, rz: 0.042 },
-          { pos: [0, -0.068, 0.32], rx: 0.052, rz: 0.03 },
-          { pos: [0, -0.062, 0.42], rx: 0.026, rz: 0.02 },
+          { pos: [0, -0.052, 0.08], rx: 0.11, rz: 0.052 },
+          { pos: [0, -0.064, 0.22], rx: 0.075, rz: 0.038 },
+          { pos: [0, -0.065, 0.34], rx: 0.048, rz: 0.026 },
+          { pos: [0, -0.058, 0.44], rx: 0.024, rz: 0.018 },
         ],
-        8,
+        rPart,
         'z'
       ),
-      ratFurMat
+      bellyFurMat
     );
     headGroup.add(jaw);
 
-    // Wet dusky-rose rodent nose tip
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), tailLeatherMat);
-    nose.scale.set(1.12, 0.85, 1.2);
-    nose.position.set(0, -0.034, 0.51);
+    // Wet rodent nose pad + nostril slit indentations
+    const nose = new THREE.Mesh(
+      new THREE.SphereGeometry(0.034, d === 3 ? 12 : 8, d === 3 ? 8 : 6),
+      tailSkinMat
+    );
+    nose.scale.set(1.14, 0.86, 1.24);
+    nose.position.set(0, -0.025, 0.485);
     headGroup.add(nose);
 
     for (const s of [-1, 1]) {
-      const incisor = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.056, 0.014), toothMat);
-      incisor.position.set(s * 0.014, -0.078, 0.425);
-      incisor.rotation.x = 0.25;
+      const incisor = new THREE.Mesh(
+        createTaperedTubeGeo(
+          [
+            [s * 0.013, -0.056, 0.42],
+            [s * 0.013, -0.095, 0.435],
+          ],
+          0.009,
+          0.003,
+          4,
+          d === 3 ? 6 : 4
+        ),
+        toothMat
+      );
       headGroup.add(incisor);
     }
 
-    // Cupped folded rodent ears, hooded dark eyes, & splayed whiskers
+    // Large asymmetric cupped rodent ears + hooded brow + glossy dark eyes + backward-swept whiskers
+    const wSeg = d === 3 ? 8 : 5;
+    const wRad = d === 3 ? 6 : 4;
+    const wCount = d === 3 ? 4 : 3;
     for (const s of [-1, 1]) {
       const earGroup = new THREE.Group();
-      earGroup.position.set(s * 0.132, 0.128, -0.015);
-      earGroup.rotation.set(-0.42, s * 0.58, -s * 0.52);
+      earGroup.position.set(s * 0.145, 0.155, 0.0);
+      earGroup.rotation.set(-0.28, s * 0.48, -s * (s < 0 ? 0.44 : 0.36));
 
       const outerEar = new THREE.Mesh(
-        new THREE.SphereGeometry(0.088, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        new THREE.SphereGeometry(0.115, rPart, Math.max(5, Math.round(rPart * 0.6)), 0, Math.PI * 2, 0, Math.PI * 0.64),
         ratFurMat
       );
-      outerEar.scale.set(0.92, 0.42, 1.08);
+      outerEar.scale.set(1.0, 0.48, 1.18);
       outerEar.rotation.x = -Math.PI * 0.48;
       const innerEar = new THREE.Mesh(
-        new THREE.SphereGeometry(0.07, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.52),
-        tailLeatherMat
+        new THREE.SphereGeometry(0.09, rPart, Math.max(5, Math.round(rPart * 0.55)), 0, Math.PI * 2, 0, Math.PI * 0.56),
+        tailSkinMat
       );
-      innerEar.scale.set(0.86, 0.36, 1.02);
+      innerEar.scale.set(0.92, 0.38, 1.12);
       innerEar.rotation.x = -Math.PI * 0.48;
-      innerEar.position.z = 0.008;
+      innerEar.position.z = 0.01;
       earGroup.add(outerEar, innerEar);
       headGroup.add(earGroup);
 
-      // Subtle brow ridge shading over glossy dark eye
-      const brow = new THREE.Mesh(new THREE.SphereGeometry(0.038, 7, 5), ratFurMat);
-      brow.scale.set(0.85, 0.45, 1.25);
-      brow.position.set(s * 0.118, 0.076, 0.165);
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), darkEyeMat);
-      eye.position.set(s * 0.122, 0.052, 0.175);
+      const brow = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), ratFurMat);
+      brow.scale.set(0.92, 0.4, 1.3);
+      brow.position.set(s * 0.125, 0.086, 0.195);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.031, d === 3 ? 10 : 8, 7), darkEyeMat);
+      eye.position.set(s * 0.132, 0.052, 0.212);
       headGroup.add(brow, eye);
 
-      for (let w = 0; w < 3; w++) {
-        const wy = -0.034 + (w - 1) * 0.02;
-        const wz = 0.37 + w * 0.024;
+      // Tapered curved whiskers angled backward along the cheeks (never stiff horizontal spikes)
+      for (let w = 0; w < wCount; w++) {
+        const wy = -0.025 + (w - (wCount - 1) * 0.5) * 0.016;
+        const wz = 0.36 + w * 0.018;
         const whisker = new THREE.Mesh(
           createTaperedTubeGeo(
             [
               [s * 0.044, wy, wz],
-              [s * 0.15, wy - 0.01, wz + 0.018],
-              [s * 0.25, wy - 0.03, wz - 0.032],
+              [s * 0.125, wy - 0.012, wz - 0.045],
+              [s * 0.195, wy - 0.032, wz - 0.135],
             ],
-            0.0042,
-            0.0016,
-            5,
-            4
+            0.0038,
+            0.001,
+            wSeg,
+            wRad
           ),
-          darkEyeMat
+          whiskerMat
         );
         headGroup.add(whisker);
       }
@@ -2146,24 +2590,24 @@ export function createMonsterModel(
     torsoGroup.add(headGroup);
     head = headGroup;
 
-    // Long natural tapered leathery/scaly sewer rat tail trailing low with graceful S-curve
+    // Long natural tapered scaly rodent tail using libs.ratSkinMat
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, -0.045, -0.62);
     const tailMesh = new THREE.Mesh(
       createTaperedTubeGeo(
         [
           [0, 0, 0],
-          [0.05, -0.14, -0.34],
-          [-0.08, -0.25, -0.74],
-          [0.04, -0.27, -1.16],
-          [0.14, -0.22, -1.48],
+          [0.055, -0.14, -0.34],
+          [-0.085, -0.25, -0.74],
+          [0.045, -0.27, -1.16],
+          [0.145, -0.22, -1.48],
         ],
         0.058,
         0.01,
-        18,
-        8
+        d === 3 ? 28 : d === 2 ? 20 : 16,
+        d === 3 ? 14 : d === 2 ? 10 : 8
       ),
-      tailLeatherMat
+      tailSkinMat
     );
     tailMesh.castShadow = true;
     tailPivot.add(tailMesh);
@@ -2173,65 +2617,93 @@ export function createMonsterModel(
     body.add(torsoGroup);
     torso = torsoGroup;
 
-    // 4 Articulated Crouched Digitigrade Rodent Legs (vertex-colored fur haunch + dusky paw = 1 draw call per leg)
+    // 4 Articulated 2-Bone Digitigrade Rodent Legs (Shoulder/Hip + Elbow/Hock + Clawed Paw grounded cleanly at y = 0)
     const makeRatLeg = (x: number, z: number, isHind: boolean) => {
-      const p = new THREE.Group();
-      p.position.set(x, isHind ? 0.37 : 0.31, z);
+      const upperPivot = new THREE.Group();
+      const hipY = isHind ? 0.38 : 0.3;
+      upperPivot.position.set(x, hipY, z);
 
-      const parts: THREE.BufferGeometry[] = [];
       const upperGeo = createOrganicLoftGeo(
         [
-          { pos: [0, 0.08, 0], rx: isHind ? 0.118 : 0.088, rz: isHind ? 0.145 : 0.095 },
-          { pos: [0, -0.11, isHind ? -0.05 : 0.015], rx: isHind ? 0.085 : 0.06, rz: isHind ? 0.1 : 0.065 },
-          { pos: [0, -0.22, isHind ? -0.08 : 0.008], rx: 0.048, rz: 0.052 },
+          { pos: [0, 0.085, 0], rx: isHind ? 0.068 : 0.042, rz: isHind ? 0.082 : 0.046 },
+          { pos: [0, 0.03, 0], rx: isHind ? 0.118 : 0.076, rz: isHind ? 0.14 : 0.084 },
+          { pos: [0, -0.08, isHind ? -0.045 : 0.012], rx: isHind ? 0.084 : 0.058, rz: isHind ? 0.1 : 0.064 },
+          { pos: [0, -0.19, isHind ? -0.075 : 0.008], rx: 0.048, rz: 0.052 },
         ],
-        8
+        rPart
       );
-      parts.push(paintVertexColor(upperGeo, 0x9a8f82));
+      const upperMesh = new THREE.Mesh(upperGeo, ratFurMat);
+      upperMesh.castShadow = true;
+      const shoulderCap = new THREE.Mesh(
+        new THREE.SphereGeometry(isHind ? 0.095 : 0.068, Math.max(6, Math.round(rPart * 0.6)), 5),
+        ratFurMat
+      );
+      shoulderCap.position.set(0, 0.03, 0);
+      upperPivot.add(upperMesh, shoulderCap);
 
+      const lowerPivot = new THREE.Group();
+      const jointY = -0.18;
+      const jointZ = isHind ? -0.072 : 0.008;
+      lowerPivot.position.set(0, jointY, jointZ);
+      upperPivot.add(lowerPivot);
+
+      const lowerDy = -(hipY + jointY); // reaches exact y = 0 floor in world space
       const lowerGeo = createTaperedTubeGeo(
         [
-          [0, -0.2, isHind ? -0.07 : 0.008],
-          [0, isHind ? -0.34 : -0.3, isHind ? 0.02 : 0.035],
+          [0, 0.01, 0],
+          [0, lowerDy * 0.55, isHind ? 0.045 : 0.02],
+          [0, lowerDy + 0.022, isHind ? 0.088 : 0.04],
         ],
-        0.038,
-        0.024,
-        6,
-        6
+        0.04,
+        0.025,
+        d === 3 ? 10 : 6,
+        rPart
       );
-      parts.push(paintVertexColor(lowerGeo, 0xa88a82));
+      const lowerMesh = new THREE.Mesh(lowerGeo, tailSkinMat);
+      lowerMesh.castShadow = true;
+      lowerPivot.add(lowerMesh);
 
-      const pawY = isHind ? -0.35 : -0.305;
-      const pawZ = isHind ? 0.045 : 0.052;
-      const pawGeo = new THREE.SphereGeometry(0.04, 7, 5);
-      pawGeo.scale(1.02, 0.44, 1.48);
-      pawGeo.translate(0, pawY, pawZ);
-      parts.push(paintVertexColor(pawGeo, 0xa88a82));
+      const pawZ = isHind ? 0.115 : 0.06;
+      const pawGeo = new THREE.SphereGeometry(0.042, rPart, Math.max(5, Math.round(rPart * 0.6)));
+      pawGeo.scale(1.06, 0.42, 1.5);
+      const pawMesh = new THREE.Mesh(pawGeo, tailSkinMat);
+      pawMesh.position.set(0, lowerDy + 0.018, pawZ);
+      lowerPivot.add(pawMesh);
 
+      const toeSegs = d === 3 ? 6 : 4;
       for (const tx of [-0.024, 0, 0.024]) {
-        const toeGeo = new THREE.ConeGeometry(0.01, 0.052, 4);
-        toeGeo.rotateX(Math.PI / 2);
-        toeGeo.translate(tx, pawY - 0.005, pawZ + 0.06);
-        parts.push(paintVertexColor(toeGeo, 0xa88a82));
+        const toeMesh = new THREE.Mesh(
+          createTaperedTubeGeo(
+            [
+              [tx, lowerDy + 0.018, pawZ + 0.032],
+              [tx * 1.15, lowerDy + 0.008, pawZ + 0.082],
+            ],
+            0.01,
+            0.003,
+            3,
+            toeSegs
+          ),
+          toothMat
+        );
+        lowerPivot.add(toeMesh);
       }
 
-      const mergedLegGeo = mergeGeometries(parts, false) ?? parts[0];
-      parts.forEach((g) => g.dispose());
-      const legMesh = new THREE.Mesh(mergedLegGeo, ratLegMat);
-      legMesh.castShadow = true;
-      p.add(legMesh);
-      return p;
+      return { upperPivot, lowerPivot };
     };
 
-    const fl = makeRatLeg(-0.175, 0.26, false);
-    const fr = makeRatLeg(0.175, 0.26, false);
-    const bl = makeRatLeg(-0.225, -0.35, true);
-    const br = makeRatLeg(0.225, -0.35, true);
-    body.add(fl, fr, bl, br);
-    leftLeg = fl;
-    rightLeg = fr;
-    leftArm = br;
-    rightArm = bl;
+    const fl = makeRatLeg(-0.145, 0.25, false);
+    const fr = makeRatLeg(0.145, 0.25, false);
+    const bl = makeRatLeg(-0.215, -0.35, true);
+    const br = makeRatLeg(0.215, -0.35, true);
+    body.add(fl.upperPivot, fr.upperPivot, bl.upperPivot, br.upperPivot);
+    leftLeg = fl.upperPivot;
+    rightLeg = fr.upperPivot;
+    leftKnee = fl.lowerPivot;
+    rightKnee = fr.lowerPivot;
+    leftArm = br.upperPivot;
+    rightArm = bl.upperPivot;
+    leftElbow = br.lowerPivot;
+    rightElbow = bl.lowerPivot;
   }
   // ============================================================================
   // SHOWCASE CREATURE 2: CAVE TROLL (Hulking Muscular Hunched Brute, Rough Skin, Oversized Arms)
@@ -2543,6 +3015,12 @@ export function createMonsterModel(
     templateId === 'orc_warlord' ||
     templateId === 'aether_orc_warlord'
   ) {
+    lodArchetype = 'orc';
+    const d = detailLevel;
+    const rBody = d === 3 ? 23 : d === 2 ? 17 : 9;
+    const rPart = d === 3 ? 14 : d === 2 ? 10 : 6;
+    const tSeg = d === 3 ? 12 : d === 2 ? 9 : 6;
+
     const isOrcShaman = templateId === 'orc_shaman';
     const isAetherWarlord = templateId === 'aether_orc_warlord';
     const isOrcWarlord = templateId === 'orc_warlord' || isAetherWarlord;
@@ -2550,71 +3028,100 @@ export function createMonsterModel(
     if (isAetherWarlord) orcSkin.color.setHex(0x213b1f);
     else if (isOrcWarlord) orcSkin.color.setHex(0x284b26);
     if (isOrcShaman) orcSkin.color.setHex(0x46632b);
+
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x181513, roughness: 0.92 });
-    const tuskMat = new THREE.MeshStandardMaterial({ color: 0xf1e8cf, roughness: 0.36 });
+    const tuskMat = libs.weatheredBoneMat.clone();
+    tuskMat.color.setHex(0xf1e8cf);
     const eyeMat = new THREE.MeshStandardMaterial({
       color: isAetherWarlord ? 0xff4500 : isOrcShaman ? 0xfb923c : 0xff6b35,
       emissive: isAetherWarlord ? 0xea580c : isOrcShaman ? 0xea580c : 0xdc2626,
-      emissiveIntensity: isAetherWarlord ? 2.1 : 1.55,
+      emissiveIntensity: isAetherWarlord ? 1.85 : 1.35,
       roughness: 0.18,
     });
     hitMaterials.push(orcSkin);
 
-    // Muscular Orc Legs with Fur-Trimmed War Boots
+    // 2-Bone Articulated Muscular Orc Legs with Knee Guards & Fur-Trimmed War Boots grounded at y = 0
     const makeOrcLeg = (xOff: number) => {
-      const p = new THREE.Group();
-      p.position.set(xOff, 0.84, 0);
+      const hip = new THREE.Group();
+      hip.position.set(xOff, 0.84, 0);
 
       const thigh = new THREE.Mesh(
         createOrganicLoftGeo(
           [
-            { pos: [0, 0.02, 0], rx: 0.17, rz: 0.175 },
-            { pos: [0, -0.22, 0.02], rx: 0.16, rz: 0.168, frontBulge: 0.03 },
-            { pos: [0, -0.44, 0], rx: 0.125, rz: 0.13 },
+            { pos: [0, 0.04, 0], rx: 0.17, rz: 0.178 },
+            { pos: [0, -0.16, 0.025], rx: 0.162, rz: 0.17, frontBulge: 0.032 },
+            { pos: [0, -0.36, 0.01], rx: 0.132, rz: 0.136 },
+            { pos: [0, -0.44, 0], rx: 0.118, rz: 0.122 },
           ],
-          10
+          rPart
         ),
         orcSkin
       );
       thigh.castShadow = true;
+      hip.add(thigh);
+
+      const kneePivot = new THREE.Group();
+      kneePivot.position.set(0, -0.43, 0);
+      hip.add(kneePivot);
+
+      const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.118, rPart, Math.max(5, Math.round(rPart * 0.6))), libs.darkIron);
+      kneeCap.scale.set(1.02, 0.95, 1.12);
+      kneeCap.position.set(0, 0.01, 0.04);
+      kneePivot.add(kneeCap);
+
+      const furCuff = new THREE.Mesh(
+        new THREE.TorusGeometry(0.138, 0.04, Math.max(5, Math.round(rPart * 0.5)), rPart),
+        libs.furMat
+      );
+      furCuff.rotation.x = Math.PI / 2;
+      furCuff.position.y = -0.02;
 
       const boot = new THREE.Mesh(
         createOrganicLoftGeo(
           [
-            { pos: [0, -0.42, 0], rx: 0.14, rz: 0.145 },
-            { pos: [0, -0.62, -0.01], rx: 0.125, rz: 0.135 },
-            { pos: [0, -0.78, 0.01], rx: 0.115, rz: 0.125 },
+            { pos: [0, -0.01, 0], rx: 0.136, rz: 0.142 },
+            { pos: [0, -0.18, -0.01], rx: 0.124, rz: 0.134 },
+            { pos: [0, -0.35, 0.01], rx: 0.112, rz: 0.122 },
           ],
-          10
+          rPart
         ),
         libs.leatherMat
       );
       boot.castShadow = true;
 
-      const furCuff = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.042, 6, 10), libs.furMat);
-      furCuff.rotation.x = Math.PI / 2;
-      furCuff.position.y = -0.44;
+      const bootStrap = new THREE.Mesh(
+        new THREE.TorusGeometry(0.12, 0.018, 5, rPart),
+        libs.darkIron
+      );
+      bootStrap.rotation.x = Math.PI / 2;
+      bootStrap.position.y = -0.22;
 
       const foot = new THREE.Mesh(
         createOrganicLoftGeo(
           [
-            { pos: [0, -0.78, -0.1], rx: 0.115, rz: 0.08, flatBottom: 0.55 },
-            { pos: [0, -0.78, 0.14], rx: 0.125, rz: 0.075, flatBottom: 0.55 },
-            { pos: [0, -0.8, 0.24], rx: 0.08, rz: 0.045, flatBottom: 0.55 },
+            { pos: [0, -0.35, -0.1], rx: 0.115, rz: 0.078, flatBottom: 0.55 },
+            { pos: [0, -0.35, 0.13], rx: 0.126, rz: 0.072, flatBottom: 0.55 },
+            { pos: [0, -0.37, 0.24], rx: 0.082, rz: 0.044, flatBottom: 0.55 },
           ],
-          9,
+          rPart,
           'z'
         ),
         libs.darkIron
       );
-      p.add(thigh, boot, furCuff, foot);
-      return p;
+      foot.castShadow = true;
+
+      kneePivot.add(furCuff, boot, bootStrap, foot);
+      return { hip, knee: kneePivot };
     };
-    leftLeg = makeOrcLeg(-0.21);
-    rightLeg = makeOrcLeg(0.21);
+    const lLegRig = makeOrcLeg(-0.21);
+    const rLegRig = makeOrcLeg(0.21);
+    leftLeg = lLegRig.hip;
+    leftKnee = lLegRig.knee;
+    rightLeg = rLegRig.hip;
+    rightKnee = rLegRig.knee;
     body.add(leftLeg, rightLeg);
 
-    // Broad Muscular V-Tapered Orc Torso
+    // Broad Muscular V-Tapered Orc Torso + Trapezius Ridge
     const torsoGroup = new THREE.Group();
     torsoGroup.position.y = 0.84;
     body.add(torsoGroup);
@@ -2624,79 +3131,104 @@ export function createMonsterModel(
       createOrganicLoftGeo(
         [
           { pos: [0, 0.0, 0], rx: 0.3, rz: 0.24 },
-          { pos: [0, 0.18, 0.02], rx: 0.32, rz: 0.26, frontBulge: 0.05 },
-          { pos: [0, 0.44, 0.04], rx: 0.44, rz: 0.32, frontBulge: 0.1, backBulge: 0.06 },
-          { pos: [0, 0.68, 0.03], rx: 0.49, rz: 0.34, frontBulge: 0.08, backBulge: 0.09 },
-          { pos: [0, 0.84, 0.0], rx: 0.34, rz: 0.25 },
+          { pos: [0, 0.16, 0.02], rx: 0.32, rz: 0.26, frontBulge: 0.05 },
+          { pos: [0, 0.38, 0.035], rx: 0.42, rz: 0.31, frontBulge: 0.09, backBulge: 0.06 },
+          { pos: [0, 0.58, 0.04], rx: 0.48, rz: 0.34, frontBulge: 0.1, backBulge: 0.08 },
+          { pos: [0, 0.72, 0.025], rx: 0.46, rz: 0.32, frontBulge: 0.06, backBulge: 0.09 },
+          { pos: [0, 0.84, 0.0], rx: 0.33, rz: 0.24 },
         ],
-        14
+        rBody
       ),
       orcSkin
     );
     orcChest.castShadow = true;
     torsoGroup.add(orcChest);
 
-    // Crossed Studded Leather War Harness wrapping cleanly over outer pectorals + Iron Medallion + Belt + War-Kilt
+    // Tight-fitting crossed studded leather war harness hugging pectoral & back contour
     const strap1 = new THREE.Mesh(
       createTaperedTubeGeo(
         [
-          [-0.36, 0.78, 0.22],
-          [-0.14, 0.6, 0.44],
-          [0.02, 0.42, 0.46],
-          [0.24, 0.22, 0.35],
-          [0.32, 0.12, 0.24],
+          [-0.27, 0.79, 0.26],
+          [-0.14, 0.58, 0.47],
+          [0.02, 0.43, 0.45],
+          [0.24, 0.24, 0.34],
+          [0.31, 0.13, 0.23],
         ],
-        0.054,
-        0.054,
-        12,
-        6
+        0.048,
+        0.046,
+        tSeg,
+        Math.max(5, Math.round(rPart * 0.5))
       ),
       libs.leatherMat
     );
     const strap2 = new THREE.Mesh(
       createTaperedTubeGeo(
         [
-          [0.36, 0.78, 0.22],
-          [0.14, 0.6, 0.44],
-          [-0.02, 0.42, 0.46],
-          [-0.24, 0.22, 0.35],
-          [-0.32, 0.12, 0.24],
+          [0.27, 0.79, 0.26],
+          [0.14, 0.58, 0.47],
+          [-0.02, 0.43, 0.45],
+          [-0.24, 0.24, 0.34],
+          [-0.31, 0.13, 0.23],
         ],
-        0.05,
-        0.05,
-        12,
-        6
+        0.046,
+        0.044,
+        tSeg,
+        Math.max(5, Math.round(rPart * 0.5))
       ),
       libs.leatherMat
     );
-    const chestMedallion = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.04, 8), libs.darkIron);
+    const chestMedallion = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.04, rPart), libs.darkIron);
     chestMedallion.rotation.x = Math.PI / 2;
-    chestMedallion.position.set(0, 0.46, 0.47);
-    const chestSpike = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.1, 5), libs.steelMetal);
+    chestMedallion.position.set(0, 0.45, 0.47);
+    const chestSpike = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.095, Math.max(5, Math.round(rPart * 0.5))), libs.steelMetal);
     chestSpike.rotation.x = Math.PI / 2;
-    chestSpike.position.set(0, 0.46, 0.52);
+    chestSpike.position.set(0, 0.45, 0.52);
 
-    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.065, 7, 14), libs.leatherMat);
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.062, Math.max(6, Math.round(rPart * 0.5)), rBody), libs.leatherMat);
     belt.rotation.x = Math.PI / 2;
     belt.scale.set(1.02, 0.84, 1);
     belt.position.y = 0.1;
 
-    const skullBuckle = new THREE.Mesh(new THREE.DodecahedronGeometry(0.105, 0), libs.goldMetal);
-    skullBuckle.scale.set(1, 1.15, 0.55);
+    const skullBuckle = new THREE.Mesh(
+      createSkullGeo({ species: 'human', detail: d >= 2 ? 2 : 1, width: 0.09, height: 0.095, depth: 0.06 }),
+      libs.goldMetal
+    );
     skullBuckle.position.set(0, 0.1, 0.31);
 
-    const kiltFront = new THREE.Mesh(createCurvedCapeGeo(0.32, 0.42, 0.44, 0.03, 6, 5), libs.leatherMat);
-    kiltFront.position.set(0, 0.08, 0.29);
+    const kiltFront = new THREE.Mesh(
+      createCurvedCapeGeo(0.32, 0.42, 0.44, 0.03, Math.max(5, Math.round(rPart * 0.6)), 5),
+      libs.leatherMat
+    );
+    kiltFront.position.set(0, 0.08, 0.28);
     kiltFront.rotation.y = Math.PI;
-    const kiltBack = new THREE.Mesh(createCurvedCapeGeo(0.36, 0.46, 0.44, 0.03, 6, 5), libs.leatherMat);
-    kiltBack.position.set(0, 0.08, -0.25);
+    const kiltBack = new THREE.Mesh(
+      createCurvedCapeGeo(0.36, 0.46, 0.44, 0.03, Math.max(5, Math.round(rPart * 0.6)), 5),
+      libs.leatherMat
+    );
+    kiltBack.position.set(0, 0.08, -0.24);
+    for (const s of [-1, 1]) {
+      const tasset = new THREE.Mesh(
+        createOrganicLoftGeo(
+          [
+            { pos: [0, -0.26, 0], rx: 0.045, rz: 0.15 },
+            { pos: [-s * 0.02, -0.12, 0], rx: 0.048, rz: 0.145 },
+            { pos: [-s * 0.04, 0.02, 0], rx: 0.04, rz: 0.12 },
+          ],
+          Math.max(6, Math.round(rPart * 0.6))
+        ),
+        libs.darkIron
+      );
+      tasset.position.set(s * 0.36, 0.06, 0.01);
+      tasset.rotation.z = s * 0.12;
+      torsoGroup.add(tasset);
+    }
 
     torsoGroup.add(strap1, strap2, chestMedallion, chestSpike, belt, skullBuckle, kiltFront, kiltBack);
 
-    // Asymmetric Brutal Layered Spiked Iron Pauldron (Left) & Hide Guard (Right)
+    // Asymmetric Layered Spiked Iron Pauldron (Left)
     const leftPauld = new THREE.Group();
-    leftPauld.position.set(-0.5, 0.74, 0);
-    leftPauld.rotation.z = 0.28;
+    leftPauld.position.set(-0.48, 0.74, 0);
+    leftPauld.rotation.z = 0.26;
     const pPlate = new THREE.Mesh(
       createOrganicLoftGeo(
         [
@@ -2704,117 +3236,118 @@ export function createMonsterModel(
           { pos: [-0.03, 0.02, 0], rx: 0.22, rz: 0.24 },
           { pos: [0, 0.15, 0], rx: 0.11, rz: 0.13 },
         ],
-        10
+        rPart
       ),
       libs.darkIron
     );
     pPlate.castShadow = true;
-    leftPauld.add(pPlate);
+    const pRim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 5, rPart), libs.steelMetal);
+    pRim.rotation.x = Math.PI / 2;
+    pRim.position.y = -0.12;
+    leftPauld.add(pPlate, pRim);
     for (const sz of [-0.11, 0, 0.11]) {
-      const sp = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.24, 5), libs.steelMetal);
+      const sp = new THREE.Mesh(new THREE.ConeGeometry(0.044, 0.23, Math.max(5, Math.round(rPart * 0.5))), libs.steelMetal);
       sp.position.set(-0.08, 0.18, sz);
       sp.rotation.z = 0.42;
       leftPauld.add(sp);
     }
-    const rightGuard = new THREE.Mesh(
-      createOrganicLoftGeo(
-        [
-          { pos: [0.48, 0.62, 0], rx: 0.18, rz: 0.2 },
-          { pos: [0.5, 0.74, 0], rx: 0.17, rz: 0.19 },
-          { pos: [0.45, 0.82, 0], rx: 0.08, rz: 0.1 },
-        ],
-        9
-      ),
-      libs.leatherMat
-    );
-    torsoGroup.add(leftPauld, rightGuard);
+    torsoGroup.add(leftPauld);
 
-    // Recognizable Fierce Orc Head (square prognathous jaw, curved ivory tusks, brow ridge, topknot, swept ears)
+    // Recognizable Fierce Orc Head (createSkullGeo('orc') + prognathous jaw + curved ivory tusks + topknot + swept ears)
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.84, 0.08);
 
     const orcSkull = new THREE.Mesh(
+      createSkullGeo({
+        species: 'orc',
+        detail: 2,
+        width: 0.225,
+        height: 0.22,
+        depth: 0.24,
+      }),
+      orcSkin
+    );
+    orcSkull.position.set(0, 0.21, 0.04);
+    orcSkull.castShadow = true;
+
+    const orcJaw = new THREE.Mesh(
       createOrganicLoftGeo(
         [
-          { pos: [0, 0.02, 0.08], rx: 0.19, rz: 0.18, frontBulge: 0.1 },
-          { pos: [0, 0.14, 0.05], rx: 0.22, rz: 0.21, frontBulge: 0.07 },
-          { pos: [0, 0.28, 0.02], rx: 0.23, rz: 0.23, frontBulge: 0.05 },
-          { pos: [0, 0.39, 0], rx: 0.18, rz: 0.19 },
-          { pos: [0, 0.45, -0.01], rx: 0.08, rz: 0.09 },
+          { pos: [0, 0.01, 0.09], rx: 0.175, rz: 0.165, frontBulge: 0.085 },
+          { pos: [0, 0.095, 0.08], rx: 0.195, rz: 0.175, frontBulge: 0.065 },
         ],
-        12
+        rPart
       ),
       orcSkin
     );
-    orcSkull.castShadow = true;
 
-    // Sculpted furrowed V-angled orc brow + flat nose + visible snarling mouth cavity
     const browRidge = new THREE.Mesh(
       createTaperedTubeGeo(
         [
-          [-0.19, 0.295, 0.23],
-          [0, 0.275, 0.335],
-          [0.19, 0.295, 0.23],
+          [-0.185, 0.295, 0.21],
+          [0, 0.27, 0.315],
+          [0.185, 0.295, 0.21],
         ],
         0.042,
         0.042,
-        8,
-        6
+        Math.max(6, Math.round(rPart * 0.6)),
+        Math.max(5, Math.round(rPart * 0.45))
       ),
       orcSkin
     );
-    const flatNose = new THREE.Mesh(new THREE.DodecahedronGeometry(0.065, 0), orcSkin);
-    flatNose.scale.set(1.25, 0.78, 1.0);
-    flatNose.position.set(0, 0.19, 0.315);
+    const flatNose = new THREE.Mesh(new THREE.DodecahedronGeometry(0.064, d >= 2 ? 1 : 0), orcSkin);
+    flatNose.scale.set(1.22, 0.76, 1.0);
+    flatNose.position.set(0, 0.19, 0.295);
     const mouthCavity = new THREE.Mesh(
-      new THREE.SphereGeometry(0.115, 8, 6),
+      new THREE.SphereGeometry(0.112, rPart, Math.max(5, Math.round(rPart * 0.5))),
       new THREE.MeshStandardMaterial({ color: 0x240e0e, roughness: 0.92 })
     );
-    mouthCavity.scale.set(1.28, 0.38, 0.65);
-    mouthCavity.position.set(0, 0.09, 0.31);
+    mouthCavity.scale.set(1.26, 0.36, 0.62);
+    mouthCavity.position.set(0, 0.095, 0.29);
     const orcSocketMat = new THREE.MeshStandardMaterial({ color: 0x1e2c14, roughness: 0.92 });
 
     // Iron-ringed braided war-topknot
-    const hairRing = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.022, 6, 10), libs.darkIron);
+    const hairRing = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.022, 6, rPart), libs.darkIron);
     hairRing.rotation.x = Math.PI / 2;
-    hairRing.position.set(0, 0.46, -0.04);
+    hairRing.position.set(0, 0.45, -0.04);
     const topknot = new THREE.Mesh(
       createTaperedTubeGeo(
         [
-          [0, 0.46, -0.04],
-          [0, 0.58, -0.12],
-          [0, 0.46, -0.28],
-          [0, 0.22, -0.34],
+          [0, 0.45, -0.04],
+          [0, 0.57, -0.12],
+          [0, 0.45, -0.28],
+          [0, 0.21, -0.34],
         ],
-        0.07,
-        0.02,
-        12,
-        6
+        0.068,
+        0.018,
+        tSeg,
+        Math.max(5, Math.round(rPart * 0.5))
       ),
       hairMat
     );
-    headGroup.add(orcSkull, browRidge, flatNose, mouthCavity, hairRing, topknot);
+    headGroup.add(orcSkull, orcJaw, browRidge, flatNose, mouthCavity, hairRing, topknot);
 
     for (const s of [-1, 1]) {
-      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.056, 7, 6), orcSocketMat);
+      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.055, rPart, 6), orcSocketMat);
       socket.scale.set(1.15, 0.8, 0.65);
-      socket.position.set(s * 0.1, 0.24, 0.275);
+      socket.position.set(s * 0.098, 0.238, 0.26);
 
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.036, 7, 6), eyeMat);
-      eye.position.set(s * 0.1, 0.24, 0.302);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, rPart, 6), eyeMat);
+      eye.position.set(s * 0.098, 0.238, 0.286);
 
-      // Thick curved ivory lower tusks sweeping outward & upward cleanly past the jaw corners
+      // Asymmetric curved & battle-chipped ivory lower tusks
+      const tuskLenScale = s < 0 ? 1.08 : 0.92;
       const tusk = new THREE.Mesh(
         createTaperedTubeGeo(
           [
-            [s * 0.115, 0.055, 0.29],
-            [s * 0.165, 0.12, 0.365],
-            [s * 0.145, 0.215, 0.345],
+            [s * 0.112, 0.052, 0.27],
+            [s * 0.162, 0.118 * tuskLenScale, 0.345],
+            [s * 0.142, 0.215 * tuskLenScale, 0.325],
           ],
           0.038,
           0.008,
-          8,
-          6
+          Math.max(6, Math.round(rPart * 0.6)),
+          Math.max(5, Math.round(rPart * 0.5))
         ),
         tuskMat
       );
@@ -2822,14 +3355,14 @@ export function createMonsterModel(
       const ear = new THREE.Mesh(
         createTaperedTubeGeo(
           [
-            [s * 0.2, 0.23, 0.0],
-            [s * 0.34, 0.28, -0.06],
-            [s * 0.42, 0.31, -0.14],
+            [s * 0.195, 0.23, 0.0],
+            [s * 0.335, 0.28, -0.06],
+            [s * 0.415, 0.31, -0.14],
           ],
-          0.055,
+          0.054,
           0.01,
           6,
-          5
+          Math.max(5, Math.round(rPart * 0.45))
         ),
         orcSkin
       );
@@ -2838,12 +3371,12 @@ export function createMonsterModel(
     torsoGroup.add(headGroup);
     head = headGroup;
 
-    // Muscular Scarred Orc Arms with Rounded Deltoid Caps & Riveted Iron Vambraces
+    // 2-Bone Articulated Scarred Orc Arms (Shoulder -> Upper Arm -> Elbow -> Bracer -> Hand Grip)
     const makeOrcArm = (xOff: number) => {
-      const arm = new THREE.Group();
-      arm.position.set(xOff, 0.72, 0.02);
+      const shoulder = new THREE.Group();
+      shoulder.position.set(xOff, 0.72, 0.02);
 
-      const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.175, 10, 8), orcSkin);
+      const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.172, rPart, Math.max(6, Math.round(rPart * 0.7))), orcSkin);
       deltoid.position.set(0, 0.02, 0);
       deltoid.castShadow = true;
 
@@ -2854,78 +3387,132 @@ export function createMonsterModel(
             { pos: [0, -0.18, 0.01], rx: 0.145, rz: 0.15 },
             { pos: [0, -0.34, 0], rx: 0.115, rz: 0.12 },
           ],
-          10
+          rPart
         ),
         orcSkin
       );
       upper.castShadow = true;
+      shoulder.add(deltoid, upper);
 
+      const elbowPivot = new THREE.Group();
+      elbowPivot.position.set(0, -0.34, 0.01);
+      shoulder.add(elbowPivot);
+
+      const elbowCap = new THREE.Mesh(new THREE.SphereGeometry(0.112, rPart, Math.max(5, Math.round(rPart * 0.6))), orcSkin);
       const bracer = new THREE.Mesh(
         createOrganicLoftGeo(
           [
-            { pos: [0, -0.34, 0], rx: 0.125, rz: 0.13 },
-            { pos: [0, -0.56, 0.02], rx: 0.105, rz: 0.11 },
+            { pos: [0, 0, 0], rx: 0.125, rz: 0.13 },
+            { pos: [0, -0.24, 0.015], rx: 0.105, rz: 0.11 },
           ],
-          10
+          rPart
         ),
         libs.darkIron
       );
       bracer.castShadow = true;
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.106, 0.018, 5, rPart), libs.steelMetal);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.set(0, -0.23, 0.015);
+      elbowPivot.add(elbowCap, bracer, cuff);
 
-      const fist = new THREE.Mesh(new THREE.DodecahedronGeometry(0.115, 0), orcSkin);
-      fist.position.set(0, -0.64, 0.03);
-      arm.add(deltoid, upper, bracer, fist);
-      return arm;
+      const handPivot = new THREE.Group();
+      handPivot.position.set(0, -0.29, 0.025);
+      elbowPivot.add(handPivot);
+
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.088, rPart, Math.max(5, Math.round(rPart * 0.6))), orcSkin);
+      palm.scale.set(0.95, 1.05, 1.18);
+      handPivot.add(palm);
+
+      const curl = new THREE.Mesh(
+        new THREE.TorusGeometry(0.056, 0.028, 5, Math.max(6, Math.round(rPart * 0.5)), Math.PI * 1.3),
+        orcSkin
+      );
+      curl.rotation.y = Math.PI / 2;
+      curl.position.set(0, -0.01, 0.025);
+      handPivot.add(curl);
+
+      return { shoulder, elbow: elbowPivot, hand: handPivot };
     };
-    leftArm = makeOrcArm(-0.52);
-    rightArm = makeOrcArm(0.52);
+    const lArmRig = makeOrcArm(-0.52);
+    const rArmRig = makeOrcArm(0.52);
+    leftArm = lArmRig.shoulder;
+    leftElbow = lArmRig.elbow;
+    leftHand = lArmRig.hand;
+    rightArm = rArmRig.shoulder;
+    rightElbow = rArmRig.elbow;
+    rightHand = rArmRig.hand;
+
+    // Fur-trimmed hide guard mounted cleanly on right shoulder pivot (no deltoid clipping)
+    const rightGuard = new THREE.Mesh(
+      createOrganicLoftGeo(
+        [
+          { pos: [0.02, -0.09, 0], rx: 0.205, rz: 0.21 },
+          { pos: [0.01, 0.04, 0], rx: 0.215, rz: 0.22 },
+          { pos: [-0.01, 0.16, 0], rx: 0.155, rz: 0.16 },
+          { pos: [-0.03, 0.2, 0], rx: 0.08, rz: 0.09 },
+        ],
+        rPart
+      ),
+      libs.leatherMat
+    );
+    rightArm.add(rightGuard);
 
     if (templateId === 'orc_shaman') {
-      // Orc Shaman bone totem staff + bone mask crest
-      const shamanMask = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.08), libs.boneMat);
-      shamanMask.position.set(0, 0.28, 0.25);
-      const featherL = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.26, 4), libs.crimsonSteel);
+      // Orc Shaman carved skull mask + feathers + bone totem staff held cleanly inside rightHand
+      const shamanMask = new THREE.Mesh(
+        createSkullGeo({ species: 'orc', detail: d >= 2 ? 2 : 1, width: 0.17, height: 0.13, depth: 0.06 }),
+        tuskMat
+      );
+      shamanMask.position.set(0, 0.27, 0.24);
+      const featherL = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.26, 5), libs.crimsonSteel);
       featherL.position.set(-0.18, 0.44, 0.08);
       featherL.rotation.z = 0.35;
-      const featherR = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.26, 4), libs.crimsonSteel);
+      const featherR = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.26, 5), libs.crimsonSteel);
       featherR.position.set(0.18, 0.44, 0.08);
       featherR.rotation.z = -0.35;
       headGroup.add(shamanMask, featherL, featherR);
 
+      const totemGroup = new THREE.Group();
       const totemShaft = new THREE.Mesh(
         createTaperedTubeGeo(
           [
-            [0, -0.78, -0.18],
-            [0, -0.42, 0.24],
-            [0, 0.18, 0.72],
+            [0, -0.32, -0.32],
+            [0, -0.04, 0.02],
+            [0, 0.56, 0.56],
           ],
-          0.044,
-          0.034,
-          8,
-          6
+          0.042,
+          0.032,
+          tSeg,
+          Math.max(5, Math.round(rPart * 0.5))
         ),
         libs.bark
       );
-      const skullCap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), libs.boneMat);
-      skullCap.position.set(0, 0.22, 0.76);
-      const runeOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), accentMat);
-      runeOrb.position.set(0, 0.36, 0.82);
-      rightArm.add(totemShaft, skullCap, runeOrb);
+      const staffGrip = new THREE.Mesh(createWrappedGripGeo(-0.12, 0.12, 0.044, 0.044, 6, rPart), libs.leatherMat);
+      staffGrip.rotation.x = -Math.PI * 0.25;
+      const skullCap = new THREE.Mesh(
+        createSkullGeo({ species: 'human', detail: d >= 2 ? 2 : 1, width: 0.12, height: 0.12, depth: 0.14 }),
+        tuskMat
+      );
+      skullCap.position.set(0, 0.62, 0.6);
+      const runeOrb = new THREE.Mesh(createFacetedGemGeo(0.11, 1.4, d >= 2 ? 8 : 6), accentMat);
+      runeOrb.position.set(0, 0.76, 0.66);
+      totemGroup.add(totemShaft, staffGrip, skullCap, runeOrb);
+      rightHand.add(totemGroup);
     } else if (isOrcWarlord) {
-      // Warlord / Ironcrown Warlord spiked helm + crimson pauldron + twin-edge executioner greataxe
+      // Warlord / Ironcrown Warlord spiked helm + crimson pauldron + twin-edge executioner greataxe in rightHand
       const helm = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.27, isAetherWarlord ? 0.24 : 0.2, 10),
+        new THREE.CylinderGeometry(0.24, 0.27, isAetherWarlord ? 0.24 : 0.2, rPart),
         isAetherWarlord ? libs.obsidianSteel : libs.darkIron
       );
       helm.position.set(0, 0.34, 0.01);
       const helmHornL = new THREE.Mesh(
-        new THREE.ConeGeometry(0.058, isAetherWarlord ? 0.38 : 0.28, 5),
+        new THREE.ConeGeometry(0.058, isAetherWarlord ? 0.38 : 0.28, 6),
         isAetherWarlord ? libs.goldMetal : tuskMat
       );
       helmHornL.position.set(-0.27, 0.44, 0.04);
       helmHornL.rotation.z = 0.65;
       const helmHornR = new THREE.Mesh(
-        new THREE.ConeGeometry(0.058, isAetherWarlord ? 0.38 : 0.28, 5),
+        new THREE.ConeGeometry(0.058, isAetherWarlord ? 0.38 : 0.28, 6),
         isAetherWarlord ? libs.goldMetal : tuskMat
       );
       helmHornR.position.set(0.27, 0.44, 0.04);
@@ -2933,16 +3520,15 @@ export function createMonsterModel(
       headGroup.add(helm, helmHornL, helmHornR);
 
       if (isAetherWarlord) {
-        // Ironcrown brow crest + twin crimson war-banners mounted behind pauldrons + skull trophies
-        const crownBand = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.032, 6, 12), libs.goldMetal);
+        const crownBand = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.032, 6, rPart), libs.goldMetal);
         crownBand.rotation.x = Math.PI / 2;
         crownBand.position.set(0, 0.42, 0.01);
-        const browSpike = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.22, 4), accentMat);
+        const browSpike = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.22, 5), accentMat);
         browSpike.position.set(0, 0.47, 0.22);
         headGroup.add(crownBand, browSpike);
 
         for (const s of [-1, 1]) {
-          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.35, 6), libs.darkIron);
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.35, 7), libs.darkIron);
           pole.position.set(s * 0.36, 1.16, -0.28);
           pole.rotation.z = -s * 0.14;
           const banner = new THREE.Mesh(
@@ -2951,85 +3537,95 @@ export function createMonsterModel(
           );
           banner.position.set(s * 0.42, 1.76, -0.3);
           banner.rotation.z = -s * 0.14;
-          const skullTrophy = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14, 0), libs.boneMat);
+          const skullTrophy = new THREE.Mesh(
+            createSkullGeo({ species: 'human', detail: 1, width: 0.12, height: 0.12, depth: 0.14 }),
+            tuskMat
+          );
           skullTrophy.position.set(s * 0.54, 0.94, 0.05);
           torsoGroup.add(pole, banner, skullTrophy);
         }
       }
 
       const warlordPauldR = new THREE.Mesh(
-        new THREE.SphereGeometry(0.25, 8, 6),
+        new THREE.SphereGeometry(0.25, rPart, Math.max(6, Math.round(rPart * 0.6))),
         isAetherWarlord ? libs.obsidianSteel : libs.crimsonSteel
       );
       warlordPauldR.scale.set(1.15, 0.9, 1.15);
       warlordPauldR.position.set(0.5, 0.76, 0);
       torsoGroup.add(warlordPauldR);
 
+      const greatAxeGroup = new THREE.Group();
       const greatHaft = new THREE.Mesh(
         createTaperedTubeGeo(
           [
-            [0, -0.76, -0.22],
-            [0, -0.45, 0.42],
-            [0, -0.04, 1.24],
+            [0, -0.14, -0.34],
+            [0, 0.0, 0.0],
+            [0, 0.22, 1.06],
           ],
-          0.05,
-          0.044,
-          8,
-          7
+          0.048,
+          0.042,
+          tSeg,
+          Math.max(6, Math.round(rPart * 0.5))
         ),
         isAetherWarlord ? libs.obsidianSteel : libs.darkIron
       );
+      const greatGrip = new THREE.Mesh(createWrappedGripGeo(-0.14, 0.14, 0.05, 0.05, 6, rPart), libs.leatherMat);
+      greatGrip.rotation.x = -Math.PI * 0.12;
       const bladeMat = isAetherWarlord ? accentMat : libs.crimsonSteel;
       const bladeL = new THREE.Mesh(createBeveledAxeBladeGeo(0.92, 0.5, 0.038, false, true), bladeMat);
-      bladeL.position.set(0, -0.06, 1.0);
+      bladeL.position.set(0, 0.18, 0.88);
       const bladeR = new THREE.Mesh(createBeveledAxeBladeGeo(0.92, 0.5, 0.038, false, true), bladeMat);
       bladeR.rotation.z = Math.PI;
-      bladeR.position.set(0, -0.06, 1.0);
-      rightArm.add(greatHaft, bladeL, bladeR);
+      bladeR.position.set(0, 0.18, 0.88);
+      greatAxeGroup.add(greatHaft, greatGrip, bladeL, bladeR);
+      rightHand.add(greatAxeGroup);
     } else {
-      // Serrated Orc War-Cleaver / Battleaxe in Right Hand
+      // Serrated Forged Orc War-Cleaver mounted cleanly INSIDE rightHand
       const cleaverGroup = new THREE.Group();
-      cleaverGroup.position.set(0, -0.62, 0.12);
+      const grip = new THREE.Mesh(createWrappedGripGeo(-0.12, 0.12, 0.044, 0.044, 6, rPart), libs.leatherMat);
+      const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), libs.darkIron);
+      pommel.position.set(0, 0, -0.16);
       const haft = new THREE.Mesh(
         createTaperedTubeGeo(
           [
-            [0, 0, -0.26],
-            [0, 0.02, 0.35],
-            [0, -0.02, 1.08],
+            [0, 0, -0.16],
+            [0, 0.015, 0.26],
+            [0, -0.01, 0.94],
           ],
-          0.044,
-          0.038,
-          8,
-          7
+          0.042,
+          0.036,
+          tSeg,
+          Math.max(6, Math.round(rPart * 0.5))
         ),
         libs.timber
       );
       const cleaverBlade = new THREE.Mesh(
-        createBeveledAxeBladeGeo(0.72, 0.42, 0.03, false, true),
-        libs.steelMetal
+        createBeveledAxeBladeGeo(0.72, 0.42, 0.032, false, true),
+        libs.bladeDamascusMat
       );
-      cleaverBlade.position.set(0, 0.02, 0.88);
+      cleaverBlade.position.set(0, 0.02, 0.78);
       cleaverBlade.castShadow = true;
-      const ironStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 7), libs.darkIron);
+      const ironStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.22, rPart), libs.darkIron);
       ironStrap.rotation.x = Math.PI / 2;
-      ironStrap.position.set(0, 0, 0.88);
-      cleaverGroup.add(haft, cleaverBlade, ironStrap);
-      rightArm.add(cleaverGroup);
+      ironStrap.position.set(0, 0, 0.78);
+      cleaverGroup.add(grip, pommel, haft, cleaverBlade, ironStrap);
+      rightHand.add(cleaverGroup);
     }
 
-    // Spiked Iron-Banded War Buckler on Left Arm (Warrior & Warlord)
+    // Spiked Oak-and-Iron War Buckler strapped cleanly to Left Forearm (Warrior & Warlord)
     if (templateId !== 'orc_shaman') {
-      const buckler = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.065, 10), libs.timber);
+      const shieldGrp = new THREE.Group();
+      shieldGrp.position.set(-0.125, -0.16, 0.06);
+      const buckler = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.065, rPart), libs.timber);
       buckler.rotation.z = Math.PI / 2;
-      buckler.position.set(-0.14, -0.48, 0.1);
       buckler.castShadow = true;
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.036, 6, 10), libs.darkIron);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.036, 6, rPart), libs.darkIron);
       rim.rotation.y = Math.PI / 2;
-      rim.position.set(-0.14, -0.48, 0.1);
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 6), libs.steelMetal);
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, Math.max(6, Math.round(rPart * 0.5))), libs.steelMetal);
       spike.rotation.z = Math.PI / 2;
-      spike.position.set(-0.24, -0.48, 0.1);
-      leftArm.add(buckler, rim, spike);
+      spike.position.set(-0.1, 0, 0);
+      shieldGrp.add(buckler, rim, spike);
+      leftElbow.add(shieldGrp);
     }
 
     torsoGroup.add(leftArm, rightArm);
@@ -3849,7 +4445,492 @@ export function createMonsterModel(
     body.add(leftLeg, rightLeg);
   }
   // ============================================================================
-  // REMAINING HUMANOID CREATURES (Demon, Cyclops, Minotaur, Vampire, Construct, Corsair, Siren, Mermidon, Skeleton, Mummy, Goblin, Lich)
+  // SHOWCASE CREATURE 4: UNDEAD SKELETON FAMILY (Warrior, Undead Knight, Spectral, Executioner)
+  // ============================================================================
+  else if (
+    templateId === 'skeleton_warrior' ||
+    templateId === 'undead_knight' ||
+    templateId === 'spectral_knight' ||
+    templateId === 'dread_executioner'
+  ) {
+    lodArchetype = 'skeleton';
+    const d = detailLevel;
+    const rBone = d === 3 ? 15 : d === 2 ? 11 : 6;
+    const rPart = d === 3 ? 18 : d === 2 ? 12 : 6;
+    const isUndeadKnight = templateId === 'undead_knight';
+    const isSpectral = templateId === 'spectral_knight';
+    const isExecutioner = templateId === 'dread_executioner';
+    const isHeavySkel = isUndeadKnight || isExecutioner;
+
+    const boneMat = libs.weatheredBoneMat.clone();
+    if (isSpectral) {
+      boneMat.color.setHex(0xb8e6ee);
+      boneMat.emissive.setHex(0x164e63);
+      boneMat.emissiveIntensity = 0.25;
+    } else if (isHeavySkel) {
+      boneMat.color.setHex(0xc8bfa6);
+    } else {
+      boneMat.color.setHex(0xd4cbb5);
+    }
+    const darkSocketMat = new THREE.MeshStandardMaterial({ color: 0x090a0d, roughness: 0.94 });
+    const eyeGlintMat = new THREE.MeshStandardMaterial({
+      color: isSpectral ? 0x67e8f9 : 0x38bdf8,
+      emissive: isSpectral ? 0x22d3ee : 0x0284c7,
+      emissiveIntensity: isSpectral ? 1.55 : 1.05,
+      roughness: 0.16,
+    });
+    const rustedSteel = libs.darkIron;
+    hitMaterials.push(boneMat);
+
+    // 2-Bone Skeletal Legs (Femoral Head -> Flanged Femur -> Patella Knee -> Tibia & Fibula -> Articulated Foot grounded at y = 0)
+    const makeSkelLeg = (xOff: number) => {
+      const hip = new THREE.Group();
+      hip.position.set(xOff, 0.84, 0);
+
+      const hipHead = new THREE.Mesh(new THREE.SphereGeometry(0.056, Math.max(6, Math.round(rBone * 0.7)), 6), boneMat);
+      hip.add(hipHead);
+
+      // createFlangedBoneGeo spans [0, 0, 0] -> [0, -length, 0] directly!
+      const femur = new THREE.Mesh(createFlangedBoneGeo(0.41, 0.044, 1.55, rBone), boneMat);
+      femur.castShadow = true;
+      hip.add(femur);
+
+      const kneePivot = new THREE.Group();
+      kneePivot.position.set(0, -0.41, 0);
+      hip.add(kneePivot);
+
+      const patella = new THREE.Mesh(new THREE.SphereGeometry(0.054, rBone, Math.max(5, Math.round(rBone * 0.6))), boneMat);
+      patella.scale.set(0.9, 0.9, 0.72);
+      patella.position.set(0, 0.0, 0.046);
+      kneePivot.add(patella);
+
+      const tibia = new THREE.Mesh(createFlangedBoneGeo(0.39, 0.036, 1.48, rBone), boneMat);
+      tibia.castShadow = true;
+      kneePivot.add(tibia);
+
+      if (d >= 2) {
+        const fibula = new THREE.Mesh(createFlangedBoneGeo(0.37, 0.02, 1.35, Math.max(6, Math.round(rBone * 0.65))), boneMat);
+        fibula.position.set(xOff < 0 ? -0.036 : 0.036, -0.01, -0.014);
+        kneePivot.add(fibula);
+      }
+
+      if (isHeavySkel) {
+        const greave = new THREE.Mesh(
+          createOrganicLoftGeo(
+            [
+              { pos: [0, -0.05, 0.015], rx: 0.09, rz: 0.09 },
+              { pos: [0, -0.32, 0.015], rx: 0.078, rz: 0.082 },
+            ],
+            rBone
+          ),
+          libs.obsidianSteel
+        );
+        kneePivot.add(greave);
+      }
+
+      // Articulated Ankle + Metatarsal Skeletal Foot resting flat on y = 0 (hip 0.84 - knee 0.41 - 0.42 = 0.01)
+      const footBase = new THREE.Mesh(
+        createOrganicLoftGeo(
+          [
+            { pos: [0, -0.395, -0.05], rx: 0.054, rz: 0.034, flatBottom: 0.5 },
+            { pos: [0, -0.405, 0.07], rx: 0.066, rz: 0.03, flatBottom: 0.5 },
+            { pos: [0, -0.415, 0.16], rx: 0.048, rz: 0.02, flatBottom: 0.5 },
+          ],
+          Math.max(6, Math.round(rBone * 0.7)),
+          'z'
+        ),
+        isHeavySkel ? libs.obsidianSteel : boneMat
+      );
+      footBase.castShadow = true;
+      kneePivot.add(footBase);
+
+      return { hip, knee: kneePivot };
+    };
+    const lLegRig = makeSkelLeg(-0.165);
+    const rLegRig = makeSkelLeg(0.165);
+    leftLeg = lLegRig.hip;
+    leftKnee = lLegRig.knee;
+    rightLeg = rLegRig.hip;
+    rightKnee = rLegRig.knee;
+    body.add(leftLeg, rightLeg);
+
+    // Skeletal Pelvis, Vertebrae Column, Curved Ribs, Sternum, Clavicles & Scapulae
+    const torsoGroup = new THREE.Group();
+    torsoGroup.position.y = 0.84;
+    body.add(torsoGroup);
+    torso = torsoGroup;
+
+    const pelvis = new THREE.Mesh(
+      createOrganicLoftGeo(
+        [
+          { pos: [0, -0.02, 0], rx: 0.21, rz: 0.14 },
+          { pos: [0, 0.09, 0.01], rx: 0.25, rz: 0.165 },
+          { pos: [0, 0.18, 0.0], rx: 0.21, rz: 0.14 },
+        ],
+        rPart
+      ),
+      boneMat
+    );
+    const raggedBelt = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.036, 5, rPart), libs.leatherMat);
+    raggedBelt.rotation.x = Math.PI / 2;
+    raggedBelt.scale.set(1.06, 0.78, 1);
+    raggedBelt.position.y = 0.12;
+    const loincloth = new THREE.Mesh(createCurvedCapeGeo(0.18, 0.25, 0.34, 0.02, 5, 4), libs.leatherMat);
+    loincloth.position.set(0, 0.11, 0.17);
+    loincloth.rotation.y = Math.PI;
+    torsoGroup.add(pelvis, raggedBelt, loincloth);
+
+    const vertCount = d === 3 ? 9 : d === 2 ? 7 : 4;
+    for (let vi = 0; vi < vertCount; vi++) {
+      const t = vi / Math.max(1, vertCount - 1);
+      const vy = 0.14 + t * 0.68;
+      const vz = -0.045 - Math.sin(t * Math.PI) * 0.045;
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.062, 0.072, rBone), boneMat);
+      disc.position.set(0, vy, vz);
+      const spinous = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.065, 5), boneMat);
+      spinous.rotation.x = -Math.PI * 0.42;
+      spinous.position.set(0, vy - 0.005, vz - 0.055);
+      torsoGroup.add(disc, spinous);
+    }
+
+    const sternum = new THREE.Mesh(
+      createOrganicLoftGeo(
+        [
+          { pos: [0, 0.38, 0.18], rx: 0.052, rz: 0.026 },
+          { pos: [0, 0.56, 0.205], rx: 0.066, rz: 0.03 },
+          { pos: [0, 0.73, 0.155], rx: 0.078, rz: 0.032 },
+        ],
+        Math.max(6, Math.round(rBone * 0.8))
+      ),
+      boneMat
+    );
+    torsoGroup.add(sternum);
+
+    const ribPairs = d === 3 ? 6 : d === 2 ? 5 : 3;
+    const ribTub = d === 3 ? 9 : d === 2 ? 7 : 5;
+    for (let i = 0; i < ribPairs; i++) {
+      const f = i / Math.max(1, ribPairs - 1);
+      const yOff = 0.72 - f * 0.34;
+      const ribSpan = 0.255 - Math.abs(f - 0.35) * 0.085;
+      for (const s of [-1, 1]) {
+        const rib = new THREE.Mesh(
+          createTaperedTubeGeo(
+            [
+              [s * 0.04, yOff, -0.07],
+              [s * (ribSpan + 0.045), yOff - 0.022, 0.055],
+              [s * 0.055, yOff - 0.052, 0.19],
+            ],
+            0.024,
+            0.017,
+            ribTub,
+            Math.max(5, Math.round(rBone * 0.5))
+          ),
+          boneMat
+        );
+        torsoGroup.add(rib);
+      }
+    }
+
+    for (const s of [-1, 1]) {
+      const clav = new THREE.Mesh(
+        createTaperedTubeGeo(
+          [
+            [0, 0.74, 0.135],
+            [s * 0.21, 0.765, 0.075],
+            [s * 0.4, 0.72, 0.0],
+          ],
+          0.028,
+          0.034,
+          6,
+          Math.max(5, Math.round(rBone * 0.5))
+        ),
+        boneMat
+      );
+      const scapula = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.035), boneMat);
+      scapula.position.set(s * 0.15, 0.64, -0.12);
+      scapula.rotation.z = s * 0.18;
+      torsoGroup.add(clav, scapula);
+    }
+
+    // Corroded Half-Pauldron (Warrior) or Twin Gothic Pauldrons + Cuirass + Tattered Cloak (Undead Knight / Executioner)
+    if (isHeavySkel) {
+      for (const s of [-1, 1]) {
+        const pauldron = new THREE.Mesh(
+          createOrganicLoftGeo(
+            [
+              { pos: [s * 0.43, 0.62, 0], rx: 0.19, rz: 0.2 },
+              { pos: [s * 0.44, 0.75, 0], rx: 0.18, rz: 0.19 },
+            ],
+            rBone
+          ),
+          libs.obsidianSteel
+        );
+        const sp = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.22, 5), libs.goldMetal);
+        sp.position.set(s * 0.49, 0.88, 0);
+        sp.rotation.z = -s * 0.42;
+        torsoGroup.add(pauldron, sp);
+      }
+      const cuirass = new THREE.Mesh(
+        createOrganicLoftGeo(
+          [
+            { pos: [0, 0.24, 0.03], rx: 0.27, rz: 0.18 },
+            { pos: [0, 0.52, 0.04], rx: 0.33, rz: 0.21 },
+            { pos: [0, 0.72, 0.025], rx: 0.27, rz: 0.185 },
+          ],
+          rPart
+        ),
+        libs.obsidianSteel
+      );
+      const soulCore = new THREE.Mesh(createFacetedGemGeo(0.11, d >= 2 ? 2 : 1), accentMat);
+      soulCore.position.set(0, 0.52, 0.25);
+      const tatterCape = new THREE.Mesh(createCurvedCapeGeo(0.46, 0.78, 1.05, 0.03, 7, 5), libs.crimsonSteel);
+      tatterCape.position.set(0, 0.78, -0.2);
+      torsoGroup.add(cuirass, soulCore, tatterCape);
+    } else {
+      const leftPauld = new THREE.Mesh(
+        createOrganicLoftGeo(
+          [
+            { pos: [-0.42, 0.62, 0], rx: 0.15, rz: 0.165 },
+            { pos: [-0.42, 0.72, 0], rx: 0.145, rz: 0.16 },
+            { pos: [-0.39, 0.79, 0], rx: 0.09, rz: 0.11 },
+          ],
+          rBone
+        ),
+        rustedSteel
+      );
+      const strap = new THREE.Mesh(
+        createTaperedTubeGeo(
+          [
+            [-0.31, 0.76, 0.12],
+            [0.0, 0.52, 0.22],
+            [0.24, 0.18, 0.17],
+          ],
+          0.028,
+          0.026,
+          7,
+          5
+        ),
+        libs.leatherMat
+      );
+      torsoGroup.add(leftPauld, strap);
+    }
+
+    // Anatomical Skull (createSkullGeo('human')) + Hinged Jaw + Teeth + Pinpoint Soul Glints + Corroded Helm
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.85, 0.02);
+
+    const cranium = new THREE.Mesh(
+      createSkullGeo({
+        species: 'human',
+        detail: d === 3 ? 4 : 2,
+        width: 0.175,
+        height: 0.185,
+        depth: 0.195,
+      }),
+      boneMat
+    );
+    cranium.position.set(0, 0.2, 0.02);
+    cranium.castShadow = true;
+
+    const jaw = new THREE.Mesh(
+      createOrganicLoftGeo(
+        [
+          { pos: [0, 0.01, 0.06], rx: 0.11, rz: 0.125, frontBulge: 0.04 },
+          { pos: [0, 0.085, 0.05], rx: 0.135, rz: 0.145 },
+        ],
+        rBone
+      ),
+      boneMat
+    );
+    const nasal = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.065, 4), darkSocketMat);
+    nasal.position.set(0, 0.145, 0.2);
+
+    const toothCount = d >= 2 ? 4 : 2;
+    for (let ti = 0; ti < toothCount; ti++) {
+      const tx = ((ti / Math.max(1, toothCount - 1)) - 0.5) * 0.11;
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.032, 0.018), boneMat);
+      tooth.position.set(tx, 0.095, 0.185);
+      headGroup.add(tooth);
+    }
+
+    for (const s of [-1, 1]) {
+      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.052, rBone, 6), darkSocketMat);
+      socket.scale.set(1.1, 0.9, 0.6);
+      socket.position.set(s * 0.072, 0.21, 0.17);
+      // Tiny pinpoint soul-fire glint inside sunken socket (not big glowing balls)
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 5), eyeGlintMat);
+      glint.position.set(s * 0.072, 0.21, 0.185);
+      headGroup.add(socket, glint);
+    }
+
+    if (isHeavySkel) {
+      const knightHelm = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.24, 0.25, rPart), libs.obsidianSteel);
+      knightHelm.position.set(0, 0.28, 0.01);
+      const goldTrim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.024, 5, rPart), libs.goldMetal);
+      goldTrim.rotation.x = Math.PI / 2;
+      goldTrim.position.set(0, 0.34, 0.01);
+      const plume = new THREE.Mesh(
+        createTaperedTubeGeo(
+          [
+            [0, 0.42, 0.05],
+            [0, 0.5, -0.14],
+            [0, 0.32, -0.32],
+          ],
+          0.07,
+          0.016,
+          8,
+          6
+        ),
+        libs.crimsonSteel
+      );
+      headGroup.add(knightHelm, goldTrim, plume);
+      for (const s of [-1, 1]) {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.26, 6), libs.goldMetal);
+        horn.position.set(s * 0.21, 0.4, 0.03);
+        horn.rotation.z = -s * 0.52;
+        headGroup.add(horn);
+      }
+    } else {
+      // Dented corroded iron sallet / half-helm crown leaving lower skull & sockets visible
+      const halfHelm = new THREE.Mesh(
+        new THREE.SphereGeometry(0.195, rPart, Math.max(6, Math.round(rPart * 0.5)), 0, Math.PI * 2, 0, Math.PI * 0.48),
+        rustedSteel
+      );
+      halfHelm.position.set(0, 0.23, 0.01);
+      const helmRim = new THREE.Mesh(new THREE.TorusGeometry(0.195, 0.02, 5, rPart), libs.steelMetal);
+      helmRim.rotation.x = Math.PI / 2;
+      helmRim.position.set(0, 0.24, 0.01);
+      const crestSpike = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.14, 5), rustedSteel);
+      crestSpike.position.set(0, 0.44, 0.01);
+      headGroup.add(halfHelm, helmRim, crestSpike);
+    }
+
+    headGroup.add(cranium, jaw, nasal);
+    torsoGroup.add(headGroup);
+    head = headGroup;
+
+    // 2-Bone Skeletal Arms (Humerus -> Elbow -> Twin Radius/Ulna -> Articulated Skeletal Hand & Fingers)
+    const makeSkelArm = (xOff: number) => {
+      const shoulder = new THREE.Group();
+      shoulder.position.set(xOff, 0.72, 0);
+
+      const humHead = new THREE.Mesh(new THREE.SphereGeometry(0.052, Math.max(6, Math.round(rBone * 0.7)), 6), boneMat);
+      shoulder.add(humHead);
+
+      // createFlangedBoneGeo spans [0, 0, 0] -> [0, -length, 0] directly!
+      const humerus = new THREE.Mesh(createFlangedBoneGeo(0.32, 0.034, 1.48, rBone), boneMat);
+      humerus.castShadow = true;
+      shoulder.add(humerus);
+
+      const elbowPivot = new THREE.Group();
+      elbowPivot.position.set(0, -0.32, 0);
+      shoulder.add(elbowPivot);
+
+      const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.044, rBone, 6), boneMat);
+      const radiusBone = new THREE.Mesh(createFlangedBoneGeo(0.29, 0.025, 1.38, rBone), boneMat);
+      radiusBone.position.set(xOff < 0 ? -0.016 : 0.016, 0, 0.008);
+      radiusBone.castShadow = true;
+      elbowPivot.add(elbowJoint, radiusBone);
+
+      if (d >= 2) {
+        const ulnaBone = new THREE.Mesh(createFlangedBoneGeo(0.29, 0.021, 1.35, Math.max(6, Math.round(rBone * 0.7))), boneMat);
+        ulnaBone.position.set(xOff < 0 ? 0.016 : -0.016, 0, -0.008);
+        elbowPivot.add(ulnaBone);
+      }
+
+      const handPivot = new THREE.Group();
+      handPivot.position.set(0, -0.31, 0.015);
+      elbowPivot.add(handPivot);
+
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.09, 0.05), boneMat);
+      handPivot.add(palm);
+      // Sculpted curled skeletal finger phalanges wrapping around weapon hilt
+      for (const fy of [-0.025, 0.0, 0.025]) {
+        const finger = new THREE.Mesh(
+          createTaperedTubeGeo(
+            [
+              [0.022, fy, 0.02],
+              [0.036, fy, 0.06],
+              [0.005, fy, 0.075],
+            ],
+            0.011,
+            0.007,
+            4,
+            4
+          ),
+          boneMat
+        );
+        handPivot.add(finger);
+      }
+
+      return { shoulder, elbow: elbowPivot, hand: handPivot };
+    };
+    const lArmRig = makeSkelArm(-0.415);
+    const rArmRig = makeSkelArm(0.415);
+    leftArm = lArmRig.shoulder;
+    leftElbow = lArmRig.elbow;
+    leftHand = lArmRig.hand;
+    rightArm = rArmRig.shoulder;
+    rightElbow = rArmRig.elbow;
+    rightHand = rArmRig.hand;
+
+    // Dented Heraldic / Tower Shield strapped cleanly onto Left Forearm
+    if (isHeavySkel) {
+      const shieldGrp = new THREE.Group();
+      shieldGrp.position.set(-0.072, -0.14, 0.045);
+      const towerShield = new THREE.Mesh(createHeraldicShieldGeo(0.54, 0.82, 0.048, 'tower'), libs.obsidianSteel);
+      const shieldBoss = new THREE.Mesh(createFacetedGemGeo(0.095, 1.45, d >= 2 ? 8 : 6), accentMat);
+      shieldBoss.position.set(-0.06, 0.02, 0.02);
+      shieldGrp.add(towerShield, shieldBoss);
+      leftElbow.add(shieldGrp);
+    } else {
+      const shieldGrp = new THREE.Group();
+      shieldGrp.position.set(-0.068, -0.14, 0.04);
+      const buckler = new THREE.Mesh(createHeraldicShieldGeo(0.44, 0.56, 0.038, 'heater'), rustedSteel);
+      const rimBoss = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.08, rBone), libs.steelMetal);
+      rimBoss.rotation.z = Math.PI / 2;
+      rimBoss.position.set(-0.04, 0.0, 0.01);
+      shieldGrp.add(buckler, rimBoss);
+      leftElbow.add(shieldGrp);
+    }
+
+    // Forged Tomb Sword / Runeblade mounted cleanly INSIDE rightHand (ZERO floating gap!)
+    const swordGrp = new THREE.Group();
+    swordGrp.rotation.x = -0.22;
+    swordGrp.position.set(0, 0, 0.02);
+    const grip = new THREE.Mesh(createWrappedGripGeo(-0.09, 0.1, 0.026, 0.028, 6, rBone), libs.leatherMat);
+    const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), isHeavySkel ? libs.goldMetal : rustedSteel);
+    pommel.position.set(0, 0, -0.11);
+    const guard = new THREE.Mesh(
+      new THREE.BoxGeometry(isHeavySkel ? 0.36 : 0.28, 0.04, 0.05),
+      isHeavySkel ? libs.goldMetal : rustedSteel
+    );
+    guard.position.set(0, 0, 0.1);
+
+    const bladeGeo = createForgedSwordBladeGeo({
+      length: isHeavySkel ? 1.24 : 0.88,
+      baseWidth: isHeavySkel ? 0.14 : 0.105,
+      thickness: 0.024,
+      fuller: true,
+      fullerLenFrac: 0.68,
+      slices: d === 3 ? 12 : d === 2 ? 9 : 6,
+    });
+    const blade = new THREE.Mesh(bladeGeo, isHeavySkel ? libs.silverSteel : libs.bladeDamascusMat);
+    blade.position.set(0, 0, 0.11);
+    blade.castShadow = true;
+    swordGrp.add(grip, pommel, guard, blade);
+
+    if (isHeavySkel) {
+      const runeCore = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.026, 0.82), accentMat);
+      runeCore.position.set(0, 0, 0.55);
+      swordGrp.add(runeCore);
+    }
+    rightHand.add(swordGrp);
+
+    torsoGroup.add(leftArm, rightArm);
+  }
+  // ============================================================================
+  // REMAINING HUMANOID CREATURES (Demon, Cyclops, Minotaur, Vampire, Construct, Corsair, Siren, Mermidon, Ghoul, Mummy, Goblin, Lich)
   // ============================================================================
   else {
     const isBossDemon =
@@ -3874,13 +4955,8 @@ export function createMonsterModel(
     const isCyclops =
       templateId === 'cyclops_titan' ||
       templateId === 'ironjaw_champion';
-    const isUndeadKnight = templateId === 'undead_knight';
-    const isSkeleton =
-      templateId === 'skeleton_warrior' ||
-      templateId === 'crypt_ghoul' ||
-      templateId === 'spectral_knight' ||
-      templateId === 'dread_executioner' ||
-      isUndeadKnight;
+    const isUndeadKnight = false;
+    const isSkeleton = templateId === 'crypt_ghoul';
     const isMummy = templateId === 'mummy_guardian';
     const isGoblin =
       templateId === 'goblin_raider' ||
@@ -4755,8 +5831,14 @@ export function createMonsterModel(
     head,
     leftLeg,
     rightLeg,
+    leftKnee,
+    rightKnee,
     leftArm,
     rightArm,
+    leftElbow,
+    rightElbow,
+    leftHand,
+    rightHand,
     wings,
     tail,
   });
@@ -4776,6 +5858,7 @@ export function createMonsterModel(
 
   const isQuadruped =
     templateId === 'rat' ||
+    templateId === 'cave_rat' ||
     templateId === 'forest_wolf' ||
     templateId === 'frost_wolf' ||
     templateId === 'shadow_wolf' ||
@@ -4804,12 +5887,15 @@ export function createMonsterModel(
       ? 'quadruped'
       : 'default';
 
+  const lod0Tris = countObjectTriangles(body);
   const { lod1Geo, lod2Geo } = buildMonsterLodGeos(
     body,
     tpl.primaryColor,
     tpl.secondaryColor,
     tpl.accentColor,
-    isQuadruped
+    isQuadruped,
+    lod0Tris,
+    lodArchetype
   );
   const lod1Mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4828,6 +5914,7 @@ export function createMonsterModel(
   lod2Mat.userData = { sharedCached: true };
 
   const proto: CachedMonsterPrototype = {
+    templateId,
     body,
     lod1Geo,
     lod1Mat,
@@ -4838,8 +5925,14 @@ export function createMonsterModel(
       head: getChildPath(body, head),
       leftLeg: getChildPath(body, leftLeg),
       rightLeg: getChildPath(body, rightLeg),
+      leftKnee: getChildPath(body, leftKnee),
+      rightKnee: getChildPath(body, rightKnee),
       leftArm: getChildPath(body, leftArm),
       rightArm: getChildPath(body, rightArm),
+      leftElbow: getChildPath(body, leftElbow),
+      rightElbow: getChildPath(body, rightElbow),
+      leftHand: getChildPath(body, leftHand),
+      rightHand: getChildPath(body, rightHand),
       wingL: wings ? getChildPath(body, wings[0]) : undefined,
       wingR: wings ? getChildPath(body, wings[1]) : undefined,
       tail: getChildPath(body, tail),
@@ -4849,7 +5942,7 @@ export function createMonsterModel(
     isQuadruped,
     motionType,
   };
-  libCache.set(templateId, proto);
+  libCache.set(cacheKey, proto);
 
   return clonePrototypeMonsterRig(proto, libs, entityId, skipContactShadow);
 }

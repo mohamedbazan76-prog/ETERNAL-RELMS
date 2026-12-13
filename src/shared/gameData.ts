@@ -4909,3 +4909,81 @@ export function getDailyRewardForStreak(streak: number): DailyRewardTier {
   return DAILY_REWARD_SCHEDULE[idx];
 }
 
+export function isNonCombatExcludedItem(def: ItemDef): boolean {
+  return (
+    def.category === 'loot' ||
+    def.category === 'tool' ||
+    def.category === 'backpack' ||
+    def.subType === 'loot'
+  );
+}
+
+export function isJunkItem(def: ItemDef): boolean {
+  // Consumables, potions, food are vital functional items, never junk
+  if (
+    def.category === 'potion' ||
+    def.subType === 'consumable' ||
+    (def.healHp && def.healHp > 0) ||
+    (def.healMp && def.healMp > 0)
+  ) {
+    return false;
+  }
+  // Ammunition (arrows and bolts) are essential ranged combat items
+  if (def.subType === 'arrow' || def.subType === 'bolt') {
+    return false;
+  }
+  // Functional equipment has attack, defense, armor, or magic bonuses
+  const hasCombatStats =
+    (def.attack && def.attack > 0) ||
+    (def.defense && def.defense > 0) ||
+    (def.armor && def.armor > 0) ||
+    (def.magicBonus && def.magicBonus > 0) ||
+    (def.healingBonus && def.healingBonus > 0) ||
+    (def.manaBonus && def.manaBonus > 0);
+
+  if (hasCombatStats && !isNonCombatExcludedItem(def)) {
+    return false;
+  }
+
+  return true;
+}
+
+export function isLevelAppropriateLoot(tpl: MonsterTemplate, def: ItemDef): boolean {
+  // Potions and food can drop from any monster, high tier potions require level >= 6
+  if (def.category === 'potion' || def.subType === 'consumable') {
+    if (def.healHp && def.healHp >= 300 && tpl.level < 6) return false;
+    if (def.healMp && def.healMp >= 200 && tpl.level < 6) return false;
+    return true;
+  }
+
+  // Exclude non-combat items from combat loot
+  if (isNonCombatExcludedItem(def)) return false;
+
+  const itemMinLevel = def.minLevel ?? 1;
+
+  // Level ceiling: standard monsters drop up to level + 2; bosses drop up to level + 4
+  const maxAllowedLevel = tpl.isBoss ? tpl.level + 4 : tpl.level + 2;
+  if (itemMinLevel > maxAllowedLevel) {
+    return false;
+  }
+
+  // Rarity gating:
+  // Legendary (e.g. Dragon Slayer, Sovereign Warbow): requires high-level monsters (18+) or bosses (15+)
+  if (def.rarity === 'legendary') {
+    return tpl.isBoss ? tpl.level >= 15 : tpl.level >= 18;
+  }
+
+  // Epic (e.g. Arbalest of Dawn, Celestial Paladin Mail, Boots of Haste): requires level >= 10 (or boss >= 8)
+  if (def.rarity === 'epic') {
+    return tpl.isBoss ? tpl.level >= 8 : tpl.level >= 10;
+  }
+
+  // Rare (e.g. Knight Armor, Heavy War Hammer): requires level >= 5 (or boss >= 3)
+  if (def.rarity === 'rare') {
+    return tpl.isBoss ? tpl.level >= 3 : tpl.level >= 5;
+  }
+
+  return true;
+}
+
+

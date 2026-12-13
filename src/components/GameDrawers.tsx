@@ -48,6 +48,8 @@ import {
   computeCarriedWeight,
   computeCombatStats,
   getActiveQuestStep,
+  isJunkItem,
+  isNonCombatExcludedItem,
   getItemSellValue,
   getMaxBackpackSlots,
   getMaxCapacity,
@@ -165,6 +167,7 @@ interface GameDrawersProps {
   onMoveBackpackSlot: (fromUid: string, toUid?: string, toIndex?: number) => void;
   onBuyItem: (itemId: string, qty?: number) => void;
   onSellItem: (uid: string) => void;
+  onSellAllJunk?: () => void;
   onBankDeposit: (amount: number) => void;
   onBankWithdraw: (amount: number) => void;
   onDepotDeposit: (uid: string, qty?: number) => void;
@@ -598,6 +601,37 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   const [backpackPulse, setBackpackPulse] = useState<boolean>(false);
   const backpackSectionRef = useRef<HTMLDivElement | null>(null);
   const [shopCategory, setShopCategory] = useState<ShopCategory>('all');
+  const [showSellJunkConfirm, setShowSellJunkConfirm] = useState<boolean>(false);
+
+  const junkSlots = useMemo(() => {
+    return character.backpack.filter((slot) => {
+      const def = ITEMS[slot.itemId];
+      return def && isJunkItem(def);
+    });
+  }, [character.backpack]);
+
+  const junkTotalGold = useMemo(() => {
+    return junkSlots.reduce((sum, slot) => {
+      const def = ITEMS[slot.itemId];
+      if (!def) return sum;
+      return sum + getItemSellValue(def) * Math.max(1, slot.qty);
+    }, 0);
+  }, [junkSlots]);
+
+  const junkTotalCount = useMemo(() => {
+    return junkSlots.reduce((sum, slot) => sum + Math.max(1, slot.qty), 0);
+  }, [junkSlots]);
+
+  const handleExecuteSellAllJunk = () => {
+    if (props.onSellAllJunk) {
+      props.onSellAllJunk();
+    } else {
+      for (const slot of junkSlots) {
+        props.onSellItem(slot.uid);
+      }
+    }
+  };
+
   const [pvpClockMs, setPvpClockMs] = useState(() => Date.now() + (props.serverClockOffsetMs || 0));
 
   useEffect(() => {
@@ -1360,7 +1394,30 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       </div>
 
       {backpackOpen && (
-        <div data-testid="backpack-grid" className="grid grid-cols-4 gap-1.5">
+        <>
+          {junkTotalCount > 0 && (
+            <div
+              data-testid="backpack-junk-bar"
+              className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/25 px-2.5 py-1.5 text-xs shadow-xs"
+            >
+              <div className="flex items-center gap-1.5 text-amber-200">
+                <Trash2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span className="text-[11px]">
+                  <strong>{junkTotalCount}</strong> junk item{junkTotalCount > 1 ? 's' : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="sell-all-junk-btn"
+                onClick={() => setShowSellJunkConfirm(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-amber-500/60 bg-gradient-to-r from-amber-500/30 to-amber-600/30 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:from-amber-500/40 hover:to-amber-600/40 active:scale-95 transition-all shadow-sm"
+              >
+                <Coins className="h-3.5 w-3.5 text-amber-300" />
+                <span>Sell All Junk (+{junkTotalGold} gp)</span>
+              </button>
+            </div>
+          )}
+          <div data-testid="backpack-grid" className="grid grid-cols-4 gap-1.5">
           {Array.from({ length: maxBagSlots }, (_, idx) => {
             const slot = character.backpack[idx];
             const isCellDragOver = dragOverCellIndex === idx;
@@ -1481,6 +1538,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             );
           })}
         </div>
+        </>
       )}
     </div>
   );
@@ -1592,6 +1650,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             const visibleShopIds = SHOP_STOCK.filter((itemId) => {
               const def = ITEMS[itemId];
               if (!def) return false;
+              if (isNonCombatExcludedItem(def)) return false;
               if (shopCategory === 'all') return true;
               if (shopCategory === 'weapons') return def.category === 'weapon';
               if (shopCategory === 'armor') {
@@ -1633,6 +1692,33 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     <span>{character.gold} gp</span>
                   </div>
                 </div>
+
+                {/* Sell All Junk Merchant Action */}
+                {junkTotalCount > 0 && (
+                  <div
+                    data-testid="shop-junk-banner"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-gradient-to-r from-amber-950/40 via-[#1c1a12] to-amber-950/30 p-2.5 text-xs shadow-md"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-bold text-amber-200">
+                        <Coins className="h-4 w-4 text-amber-400 shrink-0" />
+                        <span>Sell All Junk to Armory</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {junkTotalCount} non-combat trophy/item{junkTotalCount > 1 ? 's' : ''} in backpack
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="shop-sell-all-junk-btn"
+                      onClick={() => setShowSellJunkConfirm(true)}
+                      className="flex items-center gap-1.5 rounded-xl border border-amber-500/70 bg-gradient-to-b from-amber-500 to-amber-600 px-3 py-1.5 font-bold text-slate-950 hover:brightness-110 active:scale-95 transition-all shadow-sm shrink-0 whitespace-nowrap"
+                    >
+                      <Coins className="h-3.5 w-3.5" />
+                      <span>Sell All ({junkTotalGold} gp)</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Shop Category Filter Bar */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -3451,6 +3537,70 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           </div>
         );
       })()}
+
+      {/* Sell All Junk Confirmation Modal */}
+      {showSellJunkConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sell-junk-title"
+          data-testid="sell-junk-confirm-modal"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowSellJunkConfirm(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border-2 border-[#f6d365]/70 bg-[#121622] p-4 text-[#f0ece2] shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5">
+              <Coins className="h-5 w-5 shrink-0 text-amber-400" />
+              <h3 id="sell-junk-title" className="font-display text-sm font-bold text-[#f6d365]">
+                Sell All Junk to Merchant?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Sell <strong>{junkTotalCount}</strong> non-combat item{junkTotalCount > 1 ? 's' : ''} (trophies, pelts, and creature loot) directly to the merchant for a total of <strong className="text-amber-300 font-mono-num font-bold">{junkTotalGold} gold</strong>?
+            </p>
+            <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0a0e17] p-2 space-y-1 text-[11px]">
+              {junkSlots.map((s) => {
+                const def = ITEMS[s.itemId];
+                if (!def) return null;
+                const val = getItemSellValue(def) * s.qty;
+                return (
+                  <div key={s.uid} className="flex items-center justify-between text-slate-300">
+                    <span className="truncate">{def.name}{s.qty > 1 ? ` x${s.qty}` : ''}</span>
+                    <span className="font-mono-num text-amber-300 shrink-0 font-medium">+{val} gp</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="sell-junk-cancel-btn"
+                onClick={() => setShowSellJunkConfirm(false)}
+                className="min-h-[42px] flex-1 rounded-xl border border-slate-700 bg-[#161e2b] px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800 active:scale-95 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-sell-all-junk-btn"
+                onClick={() => {
+                  handleExecuteSellAllJunk();
+                  setShowSellJunkConfirm(false);
+                }}
+                className="min-h-[42px] flex-1 rounded-xl border border-amber-500 bg-gradient-to-b from-amber-500 to-amber-600 px-4 text-xs font-bold text-slate-950 hover:brightness-110 active:scale-95 transition-all shadow-md shadow-amber-500/20"
+              >
+                Confirm Sell ({junkTotalGold} gp)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 });

@@ -1,14 +1,18 @@
 import * as THREE from 'three';
 import { ITEMS, type VocationId } from '../shared/gameData';
 import type { ProceduralMaterialLibrary } from './materials';
+import { tryHydrateWeaponGltf } from './monsterManifest';
 import {
   createBeveledAxeBladeGeo,
   createBeveledSwordBladeGeo,
   createCurvedCapeGeo,
+  createFacetedGemGeo,
+  createForgedSwordBladeGeo,
   createHeraldicShieldGeo,
   createOpenHoodGeo,
   createOrganicLoftGeo,
   createTaperedTubeGeo,
+  createWrappedGripGeo,
 } from './sculptGeo';
 
 function markSharedGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -254,12 +258,14 @@ export interface BuiltWeaponResult {
 
 export function buildWeaponMeshGroup(
   weaponId: string,
-  libs: ProceduralMaterialLibrary
+  libs: ProceduralMaterialLibrary,
+  lowDetail = false
 ): BuiltWeaponResult {
   const acc = getAccentMats(libs);
   const g = new THREE.Group();
+  const detailSuffix = lowDetail ? '_ld' : '_hd';
 
-  // --- BOWS & CROSSBOWS ---
+  // --- BOWS & CROSSBOWS (Parameterized Family Builder) ---
   if (
     weaponId === 'bow' ||
     weaponId === 'elvish_bow' ||
@@ -273,57 +279,112 @@ export function buildWeaponMeshGroup(
     const isWindforce = weaponId === 'windforce_longbow';
     const isSovereign = weaponId === 'sovereign_warbow';
     const isShadowfang = weaponId === 'shadowfang_bow';
+    const tier = isShadowfang ? 5 : isSovereign ? 4 : isWindforce ? 3 : isHorn || isElvish ? 2 : 1;
+
     const bowMat = isShadowfang
       ? libs.obsidianSteel
       : isSovereign
-      ? libs.goldMetal
+      ? libs.darkLeatherMat
       : isWindforce
       ? libs.silverSteel
       : isHorn
-      ? libs.darkLeatherMat
+      ? libs.weatheredBoneMat
       : isElvish
       ? libs.timber
       : libs.bark;
-    const h = isShadowfang ? 0.7 : isSovereign || isWindforce ? 0.68 : isHorn ? 0.64 : isElvish ? 0.58 : 0.52;
+    const h = isShadowfang ? 0.72 : isSovereign || isWindforce ? 0.7 : isHorn ? 0.64 : isElvish ? 0.6 : 0.54;
+    const limbTubeSegs = lowDetail ? 12 : 18;
+    const limbRadSegs = lowDetail ? 6 : 8;
 
-    const limbGeo = cachedGeo(`bow_limb_v2_${weaponId}`, () =>
+    // Tier-distinct limb curves: D-stave -> leaf-recurve -> deep setback Asiatic hornbow -> heavy warbow/blade-bow
+    const limbPts: [number, number, number][] = isHorn
+      ? [
+          [0, -h, -0.2],
+          [0, -h * 0.78, 0.06],
+          [0, -h * 0.42, 0.14],
+          [0, -h * 0.14, -0.02],
+          [0, 0, 0.012],
+          [0, h * 0.14, -0.02],
+          [0, h * 0.42, 0.14],
+          [0, h * 0.78, 0.06],
+          [0, h, -0.2],
+        ]
+      : tier >= 3
+      ? [
+          [0, -h, -0.19],
+          [0, -h * 0.72, 0.07],
+          [0, -h * 0.32, 0.13],
+          [0, 0, 0.018],
+          [0, h * 0.32, 0.13],
+          [0, h * 0.72, 0.07],
+          [0, h, -0.19],
+        ]
+      : isElvish
+      ? [
+          [0, -h, -0.15],
+          [0, -h * 0.62, 0.08],
+          [0, -h * 0.25, 0.08],
+          [0, 0, 0.015],
+          [0, h * 0.25, 0.08],
+          [0, h * 0.62, 0.08],
+          [0, h, -0.15],
+        ]
+      : [
+          [0, -h, -0.125],
+          [0, -h * 0.52, 0.065],
+          [0, 0, 0.012],
+          [0, h * 0.52, 0.065],
+          [0, h, -0.125],
+        ];
+
+    const limbGeo = cachedGeo(`bow_limb_v3_${weaponId}${detailSuffix}`, () =>
       createTaperedTubeGeo(
-        isHorn || isWindforce || isSovereign || isShadowfang
-          ? [
-              [0, -h, -0.18],
-              [0, -h * 0.74, 0.04],
-              [0, -h * 0.34, 0.12],
-              [0, 0, 0.015],
-              [0, h * 0.34, 0.12],
-              [0, h * 0.74, 0.04],
-              [0, h, -0.18],
-            ]
-          : [
-              [0, -h, -0.13],
-              [0, -h * 0.54, 0.06],
-              [0, 0, 0.012],
-              [0, h * 0.54, 0.06],
-              [0, h, -0.13],
-            ],
-        isSovereign || isWindforce ? 0.017 : 0.014,
-        isSovereign || isWindforce ? 0.017 : 0.014,
-        18,
-        8,
-        (t) => 0.44 + Math.sin(t * Math.PI) * 0.56
+        limbPts,
+        tier >= 4 ? 0.02 : tier >= 2 ? 0.016 : 0.014,
+        0.008,
+        limbTubeSegs,
+        limbRadSegs,
+        (t) => 0.38 + Math.sin(t * Math.PI) * 0.62
       )
     );
     const limbs = new THREE.Mesh(limbGeo, bowMat);
     limbs.castShadow = true;
 
-    // Contoured leather bow riser centered right on grip (0, 0, 0) so bow hand wraps cleanly
-    const riserGeo = cachedGeo('bow_riser_v2', () =>
+    // Laminated backing strip along outer limb face on Tier 2+ for material contrast
+    if (tier >= 2 && !lowDetail) {
+      const backingMat = isShadowfang
+        ? libs.bladeDamascusMat
+        : isSovereign
+        ? libs.goldMetal
+        : isWindforce
+        ? libs.timber
+        : isHorn
+        ? libs.darkLeatherMat
+        : libs.mossBarkMat;
+      const backingGeo = cachedGeo(`bow_backing_v3_${weaponId}`, () =>
+        createTaperedTubeGeo(
+          limbPts.map(([px, py, pz]) => [px, py, pz + 0.009] as [number, number, number]),
+          0.012,
+          0.004,
+          14,
+          5,
+          (t) => Math.sin(t * Math.PI)
+        )
+      );
+      g.add(new THREE.Mesh(backingGeo, backingMat));
+    }
+
+    // Ergonomic sculpted riser grip + arrow rest shelf
+    const riserGeo = cachedGeo(`bow_riser_v3_${tier}${detailSuffix}`, () =>
       createOrganicLoftGeo(
         [
-          { pos: [0, -0.09, 0.008], rx: 0.024, rz: 0.032 },
-          { pos: [0, 0, 0.008], rx: 0.028, rz: 0.036 },
-          { pos: [0, 0.09, 0.008], rx: 0.024, rz: 0.032 },
+          { pos: [0, -0.11, 0.012], rx: 0.02, rz: 0.028 },
+          { pos: [0, -0.045, 0.015], rx: 0.026, rz: 0.036 },
+          { pos: [0, 0.02, 0.018], rx: 0.029, rz: 0.038, frontBulge: 0.012 },
+          { pos: [0, 0.085, 0.014], rx: 0.024, rz: 0.034 },
+          { pos: [0, 0.125, 0.01], rx: 0.019, rz: 0.026 },
         ],
-        8
+        lowDetail ? 6 : 8
       )
     );
     const riser = new THREE.Mesh(
@@ -331,55 +392,80 @@ export function buildWeaponMeshGroup(
       isShadowfang ? libs.crimsonSteel : isSovereign ? libs.crimsonSteel : libs.darkLeatherMat
     );
 
-    // Brass / silver limb ferrules above and below the riser
-    const ferruleGeo = cachedGeo('bow_ferrule_v2', () => new THREE.CylinderGeometry(0.024, 0.024, 0.024, 8));
-    const ferruleMat = isShadowfang ? libs.goldMetal : isSovereign || isHorn ? libs.goldMetal : isElvish ? libs.bronzeMetal : libs.darkIron;
-    for (const sy of [-0.095, 0.095]) {
+    // Arrow rest / cutout sight bracket on Tier 2+
+    const ferruleMat =
+      isShadowfang || isSovereign || isHorn ? libs.goldMetal : isWindforce ? libs.silverSteel : isElvish ? libs.bronzeMetal : libs.darkIron;
+    const shelfMesh = new THREE.Mesh(
+      cachedGeo('bow_shelf_v3', () => new THREE.BoxGeometry(0.038, 0.014, 0.044)),
+      ferruleMat
+    );
+    shelfMesh.position.set(0.022, 0.028, 0.022);
+    g.add(shelfMesh);
+
+    const ferruleGeo = cachedGeo('bow_ferrule_v3', () => new THREE.CylinderGeometry(0.025, 0.022, 0.026, 8));
+    for (const sy of [-0.115, 0.125]) {
       const fer = new THREE.Mesh(ferruleGeo, ferruleMat);
-      fer.position.set(0, sy, 0.012);
+      fer.position.set(0, sy, 0.014);
       g.add(fer);
     }
 
-    const strAnchorZ = isHorn || isWindforce || isSovereign || isShadowfang ? -0.175 : -0.125;
-    const stringGeo = cachedGeo(`bow_string_v2_${weaponId}`, () =>
+    // Tier 3-5 silhouette extensions: forward sight-guard, limb-pocket wings, or obsidian outer blades
+    if (tier >= 3) {
+      const wingMat = isShadowfang ? libs.bladeDamascusMat : isSovereign ? libs.goldMetal : libs.silverSteel;
+      const limbBladeGeo = cachedGeo(`bow_wing_v3_${tier}`, () =>
+        createBeveledSwordBladeGeo(tier >= 5 ? 0.24 : 0.16, tier >= 5 ? 0.052 : 0.038, 0.1, 0.008)
+      );
+      for (const s of [-1, 1]) {
+        const wing = new THREE.Mesh(limbBladeGeo, wingMat);
+        wing.position.set(0, s * h * 0.56, 0.085);
+        wing.rotation.x = s * -0.95;
+        g.add(wing);
+      }
+      if (isShadowfang || isSovereign) {
+        const focusCrystal = new THREE.Mesh(
+          cachedGeo('bow_riser_gem_v3', () => createFacetedGemGeo(0.026, 1.5, 6)),
+          isShadowfang ? acc.amethystGem : acc.rubyGem
+        );
+        focusCrystal.position.set(0, 0.078, 0.052);
+        focusCrystal.rotation.x = 0.25;
+        g.add(focusCrystal);
+      }
+    }
+
+    const strAnchorZ = isHorn ? -0.195 : tier >= 3 ? -0.185 : isElvish ? -0.145 : -0.12;
+    const stringGeo = cachedGeo(`bow_string_v3_${weaponId}`, () =>
       createTaperedTubeGeo(
         [
           [0, -h, strAnchorZ],
           [0, 0, strAnchorZ],
           [0, h, strAnchorZ],
         ],
-        0.0045,
-        0.0045,
-        8,
+        0.0042,
+        0.0042,
+        6,
         4
       )
     );
     const bowString = new THREE.Mesh(
       stringGeo,
-      isShadowfang
-        ? acc.amethystGem
-        : isWindforce
-        ? acc.vortexGem
-        : isSovereign
-        ? acc.legendaryCore
-        : acc.bowstring
+      isShadowfang ? acc.amethystGem : isWindforce ? acc.vortexGem : acc.bowstring
     );
     bowString.name = 'bowString';
     bowString.userData.baseZ = strAnchorZ;
 
-    // Nocked arrow group (moves back cleanly with bowstring during draw animation)
+    // Nocked arrow group
     const drawnAmmo = new THREE.Group();
     drawnAmmo.name = 'drawnAmmo';
 
     const arrowShaft = new THREE.Mesh(
-      cachedGeo('nocked_arrow_shaft_v2', () =>
+      cachedGeo('nocked_arrow_shaft_v3', () =>
         createTaperedTubeGeo(
           [
-            [0.024, 0.012, strAnchorZ - 0.02],
-            [0.024, 0.012, 0.52],
+            [0.026, 0.028, strAnchorZ - 0.015],
+            [0.026, 0.028, 0.54],
           ],
-          0.007,
-          0.006,
+          0.0068,
+          0.0055,
           4,
           6
         )
@@ -387,59 +473,69 @@ export function buildWeaponMeshGroup(
       isShadowfang ? libs.obsidianSteel : isSovereign ? libs.goldMetal : libs.timber
     );
     const arrowhead = new THREE.Mesh(
-      cachedGeo('nocked_arrow_head_v2', () => createBeveledSwordBladeGeo(0.11, 0.038, 0.095, 0.007)),
+      cachedGeo('nocked_arrow_head_v3', () =>
+        createForgedSwordBladeGeo({ length: 0.115, baseWidth: 0.042, tipLength: 0.095, thickness: 0.007, fuller: false, slices: 5 })
+      ),
       isShadowfang
         ? acc.amethystGem
         : isWindforce
-        ? acc.vortexGem
+        ? acc.sapphireGem
         : isHorn || isSovereign
         ? libs.goldMetal
-        : libs.steelMetal
+        : libs.bladeDamascusMat
     );
-    arrowhead.position.set(0.024, 0.012, 0.48);
+    arrowhead.position.set(0.026, 0.028, 0.48);
 
     const vaneMat = isElvish ? acc.fletchGreen : acc.fletchRed;
-    const vaneGeo = cachedGeo('arrow_vane_v2', () => new THREE.PlaneGeometry(0.09, 0.032));
-    for (const ang of [0, 2.1, 4.2]) {
+    const vaneGeo = cachedGeo('arrow_vane_v3', () => new THREE.PlaneGeometry(0.095, 0.032));
+    for (const ang of [0, 2.09, 4.18]) {
       const vane = new THREE.Mesh(vaneGeo, vaneMat);
-      vane.position.set(0.024, 0.012, strAnchorZ + 0.045);
+      vane.position.set(0.026, 0.028, strAnchorZ + 0.05);
       vane.rotation.y = Math.PI / 2;
       vane.rotation.x = ang;
       drawnAmmo.add(vane);
     }
     drawnAmmo.add(arrowShaft, arrowhead);
 
-    if (isHorn || isElvish || isWindforce || isSovereign || isShadowfang) {
-      const tipMat = isShadowfang
-        ? acc.amethystGem
-        : isSovereign
-        ? acc.legendaryCore
-        : isWindforce
-        ? acc.sapphireGem
-        : isHorn
-        ? libs.goldMetal
-        : libs.emeraldScaleMat;
-      const nockGeo = cachedGeo('bow_nock_tip_v2', () =>
-        createTaperedTubeGeo(
-          [
-            [0, 0, 0],
-            [0, 0.065, -0.075],
-          ],
-          0.016,
-          0.006,
-          5,
-          6
-        )
-      );
-      for (const s of [-1, 1]) {
-        const nock = new THREE.Mesh(nockGeo, tipMat);
-        nock.position.set(0, s * h * 0.94, isHorn || isWindforce || isSovereign || isShadowfang ? -0.14 : -0.105);
-        if (s < 0) nock.scale.y = -1;
-        g.add(nock);
-      }
+    // Carved horn / siyah tip caps on all bows (tier changes shape & finish)
+    const tipMat = isShadowfang
+      ? acc.amethystGem
+      : isSovereign
+      ? libs.goldMetal
+      : isWindforce
+      ? acc.sapphireGem
+      : isHorn
+      ? libs.boneMat
+      : isElvish
+      ? libs.emeraldScaleMat
+      : libs.weatheredBoneMat;
+    const nockGeo = cachedGeo(`bow_nock_tip_v3_${tier >= 2 ? 'recurve' : 'self'}`, () =>
+      createTaperedTubeGeo(
+        tier >= 2
+          ? [
+              [0, 0, 0],
+              [0, 0.04, -0.04],
+              [0, 0.082, -0.092],
+            ]
+          : [
+              [0, 0, 0],
+              [0, 0.042, -0.028],
+            ],
+        0.016,
+        0.005,
+        5,
+        6
+      )
+    );
+    for (const s of [-1, 1]) {
+      const nock = new THREE.Mesh(nockGeo, tipMat);
+      nock.position.set(0, s * h * 0.94, strAnchorZ + 0.028);
+      if (s < 0) nock.scale.y = -1;
+      g.add(nock);
     }
 
     g.add(limbs, riser, bowString, drawnAmmo);
+    tryHydrateWeaponGltf(weaponId, g);
     return { group: g, hand: 'left', bowString, drawnAmmo };
   }
 
@@ -631,30 +727,39 @@ export function buildWeaponMeshGroup(
       weaponId === 'astral_staff' ||
       weaponId === 'chronoweaver_wand' ||
       weaponId === 'voidcrest_staff';
+    const isTopTier =
+      weaponId === 'voidcrest_staff' ||
+      weaponId === 'voidfire_archstaff' ||
+      weaponId === 'hellfire_staff' ||
+      weaponId === 'yggdrasil_staff';
     const shaftMat = isHailstorm
       ? libs.silverSteel
       : isInferno || weaponId === 'voidcrest_staff'
       ? libs.obsidianSteel
       : isVortex
       ? libs.darkLeatherMat
+      : weaponId === 'yggdrasil_staff'
+      ? libs.timber
       : libs.bark;
 
     const staffInner = new THREE.Group();
-    // Centered at wrist grip (0, 0, 0) tilted naturally forward inside the clenched fist
     staffInner.rotation.x = 0.2;
 
-    const topY = isTwoHandStaff ? 1.16 : 0.88;
+    const topY = isTwoHandStaff ? 1.18 : 0.88;
     const botY = isTwoHandStaff ? -0.78 : -0.64;
+    const shaftSegs = lowDetail ? 8 : 12;
+    const shaftRad = lowDetail ? 6 : 7;
+
     const shaft = new THREE.Mesh(
-      cachedGeo(`${isDruidRod ? 'druid' : 'arcane'}_shaft_${isTwoHandStaff ? '2h' : '1h'}`, () =>
+      cachedGeo(`${isDruidRod ? 'druid' : 'arcane'}_shaft_v3_${isTwoHandStaff ? '2h' : '1h'}${detailSuffix}`, () =>
         createTaperedTubeGeo(
           isDruidRod
             ? [
                 [0, botY, 0],
-                [0.014, -0.26, -0.012],
-                [-0.015, 0.24, 0.014],
-                [0.022, topY * 0.72, -0.01],
-                [-0.028, topY - 0.06, 0.024],
+                [0.016, -0.26, -0.014],
+                [-0.018, 0.24, 0.016],
+                [0.024, topY * 0.72, -0.012],
+                [-0.028, topY - 0.05, 0.022],
                 [0.012, topY + 0.04, 0.01],
               ]
             : [
@@ -663,40 +768,60 @@ export function buildWeaponMeshGroup(
                 [-0.006, 0.24, 0.008],
                 [0, topY, 0],
               ],
-          isTwoHandStaff ? 0.024 : 0.021,
+          isTwoHandStaff ? 0.025 : 0.021,
           isTwoHandStaff ? 0.018 : 0.016,
-          14,
-          8
+          shaftSegs,
+          shaftRad
         )
       ),
       shaftMat
     );
     shaft.castShadow = true;
 
+    // Wrapped leather grip with rib rings
     const gripWrap = new THREE.Mesh(
-      cachedGeo('caster_grip_v2', () => new THREE.CylinderGeometry(0.026, 0.025, 0.2, 8)),
-      libs.leatherMat
+      cachedGeo(`caster_grip_v3${detailSuffix}`, () => createWrappedGripGeo(-0.12, 0.12, 0.024, 0.024, 5, lowDetail ? 6 : 7)),
+      libs.darkLeatherMat
     );
-    gripWrap.position.y = 0;
-
-    // Brass butt-cap ferrule at bottom end of staff
-    const buttCap = new THREE.Mesh(
-      cachedGeo('caster_butt_v2', () => new THREE.ConeGeometry(0.022, 0.075, 6)),
-      isHailstorm ? libs.silverSteel : libs.bronzeMetal
-    );
-    buttCap.rotation.x = Math.PI;
-    buttCap.position.set(0, botY - 0.028, 0);
+    gripWrap.rotation.x = Math.PI / 2;
 
     const headMetalMat = isHailstorm ? libs.silverSteel : isDruidRod ? libs.bronzeMetal : libs.goldMetal;
-    const collar = new THREE.Mesh(
-      cachedGeo(`${isDruidRod ? 'druid' : 'arcane'}_collar_${isTwoHandStaff ? '2h' : '1h'}`, () =>
+    const buttCap = new THREE.Mesh(
+      cachedGeo('caster_butt_v3', () =>
         createOrganicLoftGeo(
           [
-            { pos: [0, topY - 0.075, 0.005], rx: 0.026, rz: 0.026 },
-            { pos: [0, topY + 0.01, 0.005], rx: 0.048, rz: 0.048 },
-            { pos: [0, topY + 0.055, 0.005], rx: 0.036, rz: 0.036 },
+            { pos: [0, 0.04, 0], rx: 0.025, rz: 0.025 },
+            { pos: [0, 0.0, 0], rx: 0.028, rz: 0.028 },
+            { pos: [0, -0.06, 0], rx: 0.007, rz: 0.007 },
           ],
-          8
+          6
+        )
+      ),
+      headMetalMat
+    );
+    buttCap.position.set(0, botY - 0.015, 0);
+
+    // Fluted ferrule rings along upper shaft on Two-Handed / Top-Tier staves
+    if (isTwoHandStaff) {
+      const bandGeo = cachedGeo('caster_band_v3', () => new THREE.TorusGeometry(0.025, 0.006, 4, 8));
+      for (const ry of [0.35, topY - 0.22]) {
+        const band = new THREE.Mesh(bandGeo, headMetalMat);
+        band.rotation.x = Math.PI / 2;
+        band.position.set(0, ry, 0);
+        staffInner.add(band);
+      }
+    }
+
+    const collar = new THREE.Mesh(
+      cachedGeo(`${isDruidRod ? 'druid' : 'arcane'}_collar_v3_${isTwoHandStaff ? '2h' : '1h'}`, () =>
+        createOrganicLoftGeo(
+          [
+            { pos: [0, topY - 0.08, 0.005], rx: 0.024, rz: 0.024 },
+            { pos: [0, topY - 0.01, 0.005], rx: 0.044, rz: 0.044 },
+            { pos: [0, topY + 0.025, 0.005], rx: 0.056, rz: 0.056 },
+            { pos: [0, topY + 0.055, 0.005], rx: 0.034, rz: 0.034 },
+          ],
+          lowDetail ? 6 : 7
         )
       ),
       headMetalMat
@@ -713,89 +838,155 @@ export function buildWeaponMeshGroup(
         ? acc.vortexGem
         : acc.emeraldGem;
 
+    const crystalGeo = cachedGeo(`caster_gem_v3_${isTwoHandStaff ? '2h' : '1h'}${detailSuffix}`, () =>
+      createFacetedGemGeo(isTwoHandStaff ? 0.072 : 0.054, isTwoHandStaff ? 1.75 : 1.55, lowDetail ? 6 : 7)
+    );
+
     if (isDruidRod) {
-      // Druid living gnarled wood crook twisting around emerald/frost nature focus stone
+      // Sculpted asymmetrical crooked bough cradling a faceted nature/frost prism + sprouting leaves or frost-petals
       const crook = new THREE.Mesh(
-        cachedGeo(`druid_crook_${isTwoHandStaff ? '2h' : '1h'}`, () =>
+        cachedGeo(`druid_crook_v3_${isTwoHandStaff ? '2h' : '1h'}${detailSuffix}`, () =>
           createTaperedTubeGeo(
             [
-              [0.01, topY + 0.03, 0.005],
-              [0.085, topY + 0.14, 0.025],
-              [0.04, topY + 0.28, -0.02],
-              [-0.07, topY + 0.26, -0.01],
-              [-0.06, topY + 0.14, 0.03],
+              [0.01, topY + 0.02, 0.005],
+              [0.095, topY + 0.14, 0.026],
+              [0.05, topY + 0.31, -0.02],
+              [-0.075, topY + 0.28, -0.01],
+              [-0.068, topY + 0.15, 0.032],
             ],
-            0.022,
-            0.007,
-            14,
-            7
+            0.024,
+            0.006,
+            lowDetail ? 10 : 12,
+            lowDetail ? 5 : 6
           )
         ),
-        libs.bark
+        isHailstorm ? libs.silverSteel : libs.mossBarkMat
       );
       crook.castShadow = true;
-      const orb = new THREE.Mesh(
-        cachedGeo(`druid_orb_${isTwoHandStaff ? '2h' : '1h'}`, () =>
-          new THREE.OctahedronGeometry(isTwoHandStaff ? 0.088 : 0.07, 0)
+
+      const secondaryTwig = new THREE.Mesh(
+        cachedGeo(`druid_twig_v3${detailSuffix}`, () =>
+          createTaperedTubeGeo(
+            [
+              [-0.012, topY + 0.02, 0.005],
+              [-0.088, topY + 0.13, -0.022],
+              [-0.042, topY + 0.22, 0.012],
+            ],
+            0.016,
+            0.005,
+            7,
+            5
+          )
         ),
-        gemMat
+        isHailstorm ? libs.frostRockMat : libs.bark
       );
-      orb.scale.set(0.85, 1.35, 0.85);
-      orb.position.set(0.0, topY + 0.16, 0.005);
-      staffInner.add(crook, orb);
+      const orb = new THREE.Mesh(crystalGeo, gemMat);
+      orb.position.set(0.0, topY + 0.17, 0.005);
+      staffInner.add(crook, secondaryTwig, orb);
+
+      // Sprouting leaf fins / frost petals / yggdrasil sacred halo
+      if (isTwoHandStaff) {
+        const leafGeo = cachedGeo('druid_petal_v3', () =>
+          createBeveledSwordBladeGeo(0.11, 0.036, 0.07, 0.005)
+        );
+        const petalMat = isHailstorm ? libs.frostRockMat : libs.leafFoliageMat;
+        for (let i = 0; i < 3; i++) {
+          const petal = new THREE.Mesh(leafGeo, petalMat);
+          const ang = (i / 3) * Math.PI * 2 + 0.4;
+          petal.position.set(Math.cos(ang) * 0.042, topY + 0.065, 0.005 + Math.sin(ang) * 0.042);
+          petal.rotation.y = ang;
+          petal.rotation.x = -0.65;
+          staffInner.add(petal);
+        }
+        if (weaponId === 'yggdrasil_staff') {
+          const halo = new THREE.Mesh(
+            cachedGeo('ygg_halo_v3', () => new THREE.TorusGeometry(0.165, 0.011, 5, 14)),
+            libs.goldMetal
+          );
+          halo.position.set(0, topY + 0.17, 0.005);
+          halo.rotation.x = 0.25;
+          staffInner.add(halo);
+        }
+      }
     } else {
-      const clawGeo = cachedGeo(isTwoHandStaff ? 'caster_claw_2h_v2' : 'caster_claw_v2', () =>
-        createTaperedTubeGeo(
-          [
-            [0.026, topY + 0.02, 0.005],
-            [0.105, topY + 0.13, 0.005],
-            [0.055, topY + 0.25, 0.005],
-          ],
-          0.015,
-          0.005,
-          8,
-          6
-        )
+      // Arcane / Inferno staves: tier-driven silhouette (claws -> dual gimbal astrolabe -> crescent moonblade horns)
+      const isCrescent = weaponId === 'voidcrest_staff';
+      const isTrident = weaponId === 'hellfire_staff' || weaponId === 'voidfire_archstaff';
+      const clawCount = isCrescent ? 2 : isTwoHandStaff ? 4 : 3;
+      const clawGeo = cachedGeo(
+        `caster_claw_v3_${isCrescent ? 'horn' : isTwoHandStaff ? '2h' : '1h'}${detailSuffix}`,
+        () =>
+          createTaperedTubeGeo(
+            isCrescent
+              ? [
+                  [0.026, topY + 0.02, 0.005],
+                  [0.14, topY + 0.14, 0.005],
+                  [0.095, topY + 0.31, 0.005],
+                  [0.018, topY + 0.37, 0.005],
+                ]
+              : isTrident
+              ? [
+                  [0.026, topY + 0.02, 0.005],
+                  [0.125, topY + 0.11, 0.005],
+                  [0.085, topY + 0.29, 0.005],
+                ]
+              : [
+                  [0.026, topY + 0.02, 0.005],
+                  [0.105, topY + 0.13, 0.005],
+                  [0.055, topY + 0.25, 0.005],
+                ],
+            isCrescent ? 0.022 : 0.016,
+            0.004,
+            lowDetail ? 6 : 8,
+            5
+          )
       );
-      for (let i = 0; i < (isTwoHandStaff ? 4 : 3); i++) {
-        const claw = new THREE.Mesh(clawGeo, headMetalMat);
-        claw.rotation.y = (i / (isTwoHandStaff ? 4 : 3)) * Math.PI * 2;
+      for (let i = 0; i < clawCount; i++) {
+        const claw = new THREE.Mesh(clawGeo, isCrescent ? libs.goldMetal : headMetalMat);
+        claw.rotation.y = (i / clawCount) * Math.PI * 2;
         staffInner.add(claw);
       }
 
-      const orb = new THREE.Mesh(
-        cachedGeo(isTwoHandStaff ? 'caster_orb_2h_v2' : 'caster_orb_v2', () =>
-          new THREE.OctahedronGeometry(isTwoHandStaff ? 0.098 : 0.078, 0)
-        ),
-        gemMat
-      );
-      orb.scale.set(0.84, 1.4, 0.84);
-      orb.position.set(0, topY + 0.15, 0.005);
+      if (isTrident) {
+        const centerSpear = new THREE.Mesh(
+          cachedGeo('caster_trident_spear_v3', () =>
+            createForgedSwordBladeGeo({ length: 0.17, baseWidth: 0.044, tipLength: 0.11, thickness: 0.01, fuller: false, slices: 6 })
+          ),
+          libs.bladeDamascusMat
+        );
+        centerSpear.position.set(0, topY + 0.23, 0.005);
+        centerSpear.rotation.x = -Math.PI / 2;
+        staffInner.add(centerSpear);
+      }
+
+      const orb = new THREE.Mesh(crystalGeo, gemMat);
+      orb.position.set(0, topY + 0.17, 0.005);
 
       const haloRing = new THREE.Mesh(
-        cachedGeo(`caster_halo_v2_${isTwoHandStaff ? '2h' : '1h'}`, () =>
-          new THREE.TorusGeometry(isTwoHandStaff ? 0.145 : 0.105, 0.012, 6, 16)
+        cachedGeo(`caster_halo_v3_${isTwoHandStaff ? '2h' : '1h'}`, () =>
+          new THREE.TorusGeometry(isTwoHandStaff ? 0.14 : 0.105, 0.012, 5, 13)
         ),
         headMetalMat
       );
-      haloRing.position.set(0, topY + 0.15, 0.005);
-      haloRing.rotation.x = 0.42;
+      haloRing.position.set(0, topY + 0.17, 0.005);
+      haloRing.rotation.x = 0.45;
       staffInner.add(orb, haloRing);
 
-      if (weaponId === 'voidcrest_staff' || weaponId === 'voidfire_archstaff' || weaponId === 'hellfire_staff') {
-        const crownRing = new THREE.Mesh(
-          cachedGeo('caster_crown_halo_v2', () => new THREE.TorusGeometry(0.185, 0.01, 6, 16)),
-          gemMat
+      if (isTwoHandStaff) {
+        const innerRing = new THREE.Mesh(
+          cachedGeo('caster_inner_ring_v3', () => new THREE.TorusGeometry(0.112, 0.008, 4, 12)),
+          isTopTier ? gemMat : headMetalMat
         );
-        crownRing.position.set(0, topY + 0.15, 0.005);
-        crownRing.rotation.y = Math.PI / 2;
-        crownRing.rotation.x = -0.35;
-        staffInner.add(crownRing);
+        innerRing.position.set(0, topY + 0.17, 0.005);
+        innerRing.rotation.y = Math.PI / 2;
+        innerRing.rotation.x = -0.45;
+        staffInner.add(innerRing);
       }
     }
 
     staffInner.add(shaft, gripWrap, buttCap, collar);
     g.add(staffInner);
+    tryHydrateWeaponGltf(weaponId, g);
     return { group: g, hand: 'right' };
   }
 
@@ -1094,231 +1285,271 @@ export function buildWeaponMeshGroup(
     return { group: g, hand: 'right' };
   }
 
-  // --- SWORDS & DAGGERS ---
+  // --- SWORDS & DAGGERS (Parameterized Tier-Differentiated Builder) ---
   const isDagger = weaponId === 'dagger' || weaponId === 'venomfang_dagger';
-  const isShort = weaponId === 'short_sword' || weaponId === 'corsair_cutlass';
+  const isCutlass = weaponId === 'corsair_cutlass';
+  const isShort = weaponId === 'short_sword' || isCutlass;
   const isLong = weaponId === 'long_sword';
   const isSpike = weaponId === 'spike_sword';
   const isSteel = weaponId === 'steel_sword';
   const isAethersteel = weaponId === 'aethersteel_greatsword';
-  const isTwoHand =
-    weaponId === 'two_handed_sword' || weaponId === 'kraken_greatsword' || isAethersteel;
+  const isKraken = weaponId === 'kraken_greatsword';
+  const isTwoHand = weaponId === 'two_handed_sword' || isKraken || isAethersteel;
   const isKnight = weaponId === 'knight_sword' || weaponId === 'vampire_fangblade';
   const isBright = weaponId === 'bright_sword' || weaponId === 'frostfire_blade';
   const isDragon = weaponId === 'dragon_slayer';
-  const isLegendary =
-    weaponId === 'legendary_sword' || weaponId === 'kraken_greatsword' || isAethersteel;
+  const isLegendary = weaponId === 'legendary_sword' || isKraken || isAethersteel;
+  const swordTier = isLegendary ? 5 : isDragon || isTwoHand || isBright ? 4 : isKnight ? 3 : isSteel || isSpike || isCutlass ? 2 : 1;
 
-  // Hand grips centered around (0, 0, 0) extending from pommel (-Z) through crossguard to tip (+Z)
-  const gripStartZ = isTwoHand || isDragon || isLegendary ? -0.24 : isDagger ? -0.12 : -0.16;
+  // Ergonomic leather-wrapped grip along Z
+  const gripStartZ = isTwoHand || isDragon || isLegendary ? -0.25 : isDagger ? -0.12 : -0.17;
   const grip = new THREE.Mesh(
-    cachedGeo(`sword_grip_v2_${isTwoHand || isDragon || isLegendary ? '2h' : '1h'}`, () =>
-      createOrganicLoftGeo(
-        [
-          { pos: [0, 0, gripStartZ], rx: 0.021, rz: 0.022 },
-          { pos: [0, 0, gripStartZ * 0.48], rx: 0.026, rz: 0.027 },
-          { pos: [0, 0, 0.04], rx: 0.023, rz: 0.024 },
-        ],
-        8,
-        'z'
+    cachedGeo(`sword_grip_v3_${isTwoHand || isDragon || isLegendary ? '2h' : isDagger ? 'dag' : '1h'}${detailSuffix}`, () =>
+      createWrappedGripGeo(
+        gripStartZ,
+        0.04,
+        isTwoHand ? 0.022 : 0.02,
+        isTwoHand ? 0.025 : 0.023,
+        isTwoHand ? 8 : isDagger ? 4 : 6,
+        lowDetail ? 6 : 8
       )
     ),
-    isLegendary || isDragon ? libs.darkLeatherMat : libs.leatherMat
+    swordTier >= 3 ? libs.darkLeatherMat : libs.leatherMat
   );
 
-  const guardSpan = isLegendary
-    ? 0.21
-    : isDragon
-    ? 0.19
-    : isTwoHand
-    ? 0.175
-    : isDagger
-    ? 0.075
-    : isShort
-    ? 0.105
-    : 0.14;
-  const guardMat =
-    weaponId === 'kraken_greatsword'
-      ? libs.boneMat
-      : isLegendary || isBright || isKnight
-      ? libs.goldMetal
-      : isDragon
-      ? libs.bronzeMetal
-      : isSteel
-      ? libs.bronzeMetal
-      : libs.darkIron;
+  // Brass/steel wire collar bands at grip ends
+  const guardMat = isKraken
+    ? libs.weatheredBoneMat
+    : swordTier >= 5 || isKnight || isBright
+    ? libs.goldMetal
+    : isDragon || isSteel
+    ? libs.bronzeMetal
+    : swordTier === 2
+    ? libs.steelMetal
+    : libs.darkIron;
+
+  const gripCollarGeo = cachedGeo('sword_grip_collar_v3', () => new THREE.CylinderGeometry(0.027, 0.027, 0.018, 8));
+  for (const cz of [gripStartZ + 0.015, 0.032]) {
+    const col = new THREE.Mesh(gripCollarGeo, guardMat);
+    col.rotation.x = Math.PI / 2;
+    col.position.z = cz;
+    g.add(col);
+  }
+
+  // Tier-distinct Crossguard silhouette
+  const guardSpan = isLegendary ? 0.23 : isDragon ? 0.21 : isTwoHand ? 0.18 : isDagger ? 0.078 : isShort ? 0.108 : isKnight ? 0.155 : 0.14;
+  const guardPts: [number, number, number][] = isCutlass
+    ? [
+        [0, -0.025, gripStartZ + 0.01],
+        [0.055, -0.01, -0.04],
+        [0.068, 0, 0.045],
+        [-0.085, 0, 0.055],
+      ]
+    : swordTier >= 4
+    ? [
+        [-guardSpan, 0, 0.135],
+        [-guardSpan * 0.56, 0, 0.052],
+        [0, 0, 0.042],
+        [guardSpan * 0.56, 0, 0.052],
+        [guardSpan, 0, 0.135],
+      ]
+    : swordTier >= 3
+    ? [
+        [-guardSpan, 0, 0.105],
+        [-guardSpan * 0.48, 0, 0.048],
+        [0, 0, 0.042],
+        [guardSpan * 0.48, 0, 0.048],
+        [guardSpan, 0, 0.105],
+      ]
+    : swordTier === 2
+    ? [
+        [-guardSpan, 0, 0.072],
+        [-guardSpan * 0.4, 0, 0.046],
+        [0, 0, 0.044],
+        [guardSpan * 0.4, 0, 0.046],
+        [guardSpan, 0, 0.072],
+      ]
+    : [
+        [-guardSpan, 0, 0.046],
+        [0, 0, 0.044],
+        [guardSpan, 0, 0.046],
+      ];
 
   const crossguard = new THREE.Mesh(
-    cachedGeo(`sword_guard_v2_${weaponId}`, () =>
+    cachedGeo(`sword_guard_v3_${weaponId}${detailSuffix}`, () =>
       createTaperedTubeGeo(
-        isDragon || isLegendary
-          ? [
-              [-guardSpan, 0, 0.105],
-              [-guardSpan * 0.5, 0, 0.055],
-              [0, 0, 0.042],
-              [guardSpan * 0.5, 0, 0.055],
-              [guardSpan, 0, 0.105],
-            ]
-          : isShort || isDagger
-          ? [
-              [-guardSpan, 0, 0.048],
-              [0, 0, 0.046],
-              [guardSpan, 0, 0.048],
-            ]
-          : [
-              [-guardSpan, 0, 0.088],
-              [-guardSpan * 0.45, 0, 0.052],
-              [0, 0, 0.044],
-              [guardSpan * 0.45, 0, 0.052],
-              [guardSpan, 0, 0.088],
-            ],
-        isDragon || isLegendary ? 0.017 : 0.013,
-        isDragon || isLegendary ? 0.017 : 0.013,
-        10,
-        6,
+        guardPts,
+        swordTier >= 4 ? 0.019 : 0.014,
+        0.008,
+        lowDetail ? 8 : 12,
+        lowDetail ? 5 : 6,
         (t) => 0.45 + Math.sin(t * Math.PI) * 0.55
       )
     ),
     guardMat
   );
 
+  // Sculpted beveled rain-guard / hilt chape seating blade cleanly into guard
   const rainGuard = new THREE.Mesh(
-    cachedGeo('sword_rainguard_v2', () => new THREE.BoxGeometry(0.08, 0.028, 0.036)),
+    cachedGeo(`sword_rainguard_v3_${swordTier >= 3 ? 'arched' : 'std'}`, () =>
+      createOrganicLoftGeo(
+        [
+          { pos: [0, 0, 0.035], rx: swordTier >= 3 ? 0.056 : 0.044, rz: 0.022 },
+          { pos: [0, 0, 0.058], rx: swordTier >= 3 ? 0.048 : 0.038, rz: 0.018 },
+          { pos: [0, 0, 0.088], rx: swordTier >= 3 ? 0.026 : 0.018, rz: 0.01 },
+        ],
+        6,
+        'z'
+      )
+    ),
     isKnight || isBright || isLegendary ? libs.goldMetal : guardMat
   );
-  rainGuard.position.set(0, 0, 0.05);
 
-  const bladeLen =
-    isAethersteel
-      ? 1.28
-      : weaponId === 'kraken_greatsword'
-      ? 1.24
-      : isLegendary
-      ? 1.18
-      : isDragon
-      ? 1.12
-      : isTwoHand
-      ? 1.06
-      : isKnight || isBright
-      ? 0.92
-      : isSteel || isLong
-      ? 0.88
-      : isDagger
-      ? 0.44
-      : isShort
-      ? 0.68
-      : 0.84;
-  const bladeWidth =
-    isAethersteel
-      ? 0.108
-      : weaponId === 'kraken_greatsword'
-      ? 0.105
-      : isLegendary
-      ? 0.096
-      : isDragon
-      ? 0.092
-      : isTwoHand
-      ? 0.082
-      : isDagger
-      ? 0.046
-      : isShort
-      ? 0.068
-      : isLong
-      ? 0.058
-      : 0.066;
+  const bladeLen = isAethersteel
+    ? 1.3
+    : isKraken
+    ? 1.26
+    : isLegendary
+    ? 1.2
+    : isDragon
+    ? 1.14
+    : isTwoHand
+    ? 1.08
+    : isKnight || isBright
+    ? 0.94
+    : isSteel || isLong
+    ? 0.88
+    : isDagger
+    ? 0.44
+    : isShort
+    ? 0.7
+    : 0.84;
+  const bladeWidth = isAethersteel
+    ? 0.112
+    : isKraken
+    ? 0.108
+    : isLegendary
+    ? 0.098
+    : isDragon
+    ? 0.096
+    : isTwoHand
+    ? 0.086
+    : isDagger
+    ? 0.048
+    : isShort
+    ? 0.072
+    : isLong
+    ? 0.06
+    : 0.068;
 
-  const bladeMat =
-    isAethersteel
-      ? acc.sunsteelBlade
-      : weaponId === 'kraken_greatsword'
-      ? acc.vortexGem
-      : weaponId === 'vampire_fangblade'
-      ? libs.crimsonSteel
-      : weaponId === 'venomfang_dagger'
-      ? acc.emeraldGem
-      : weaponId === 'frostfire_blade'
-      ? acc.sunsteelBlade
-      : weaponId === 'corsair_cutlass'
-      ? libs.silverSteel
-      : isLegendary
-      ? libs.goldMetal
-      : isBright
-      ? acc.sunsteelBlade
-      : isDragon
-      ? acc.emberBlade
-      : isSteel || isKnight || isSpike
-      ? libs.silverSteel
-      : libs.steelMetal;
+  const bladeMat = isAethersteel
+    ? acc.sunsteelBlade
+    : isKraken
+    ? libs.obsidianSteel
+    : weaponId === 'vampire_fangblade'
+    ? libs.crimsonSteel
+    : weaponId === 'venomfang_dagger'
+    ? libs.emeraldScaleMat
+    : weaponId === 'frostfire_blade'
+    ? acc.sunsteelBlade
+    : isBright
+    ? acc.sunsteelBlade
+    : isLegendary
+    ? libs.silverSteel
+    : isDragon
+    ? libs.obsidianSteel
+    : swordTier >= 2
+    ? libs.bladeDamascusMat
+    : libs.steelMetal;
 
   const blade = new THREE.Mesh(
-    cachedGeo(`sword_blade_v2_${weaponId}`, () =>
-      createBeveledSwordBladeGeo(bladeLen, bladeWidth, isShort ? 0.14 : 0.22, isDragon || isLegendary ? 0.015 : 0.012)
+    cachedGeo(`sword_blade_v3_${weaponId}${detailSuffix}`, () =>
+      createForgedSwordBladeGeo({
+        length: bladeLen,
+        baseWidth: bladeWidth,
+        tipLength: isShort ? 0.16 : 0.24,
+        thickness: isDragon || isLegendary ? 0.024 : 0.018,
+        fuller: !isDagger,
+        fullerLenFrac: isTwoHand ? 0.66 : 0.62,
+        singleEdgedCurve: isCutlass ? 0.12 : 0,
+        flambergeWaves: isAethersteel ? 2.5 : 0,
+        slices: lowDetail ? 9 : 14,
+      })
     ),
     bladeMat
   );
-  blade.position.set(0, 0, 0.062);
+  blade.position.set(0, 0, 0.056);
   blade.castShadow = true;
 
-  const fullerMat =
-    isAethersteel
-      ? acc.sapphireGem
-      : weaponId === 'frostfire_blade'
-      ? acc.infernoGem
-      : weaponId === 'vampire_fangblade'
-      ? acc.rubyGem
-      : isLegendary
-      ? acc.legendaryCore
-      : isBright
-      ? libs.goldMetal
-      : isDragon
-      ? libs.crimsonSteel
-      : isKnight
-      ? libs.goldMetal
-      : libs.darkIron;
-  const fuller = new THREE.Mesh(
-    cachedGeo(`sword_fuller_v2_${weaponId}`, () =>
-      new THREE.BoxGeometry(bladeWidth * 0.2, 0.018, bladeLen * 0.64)
-    ),
-    fullerMat
-  );
-  fuller.position.set(0, 0, 0.062 + bladeLen * 0.34);
-
-  if (isSpike) {
-    // Sleek forged ricasso/flamberge blade spurs (sharp dark steel accents without bulky blocks)
-    const spikeGeo = cachedGeo('spike_tooth_v2', () => new THREE.ConeGeometry(0.013, 0.036, 4));
-    for (let i = 0; i < 3; i++) {
-      const zPos = 0.2 + i * 0.12;
+  // Tier 2+ structural accents (parrying schilt lugs on 2H/Dragon, quillon wings on Knight/Legendary, recessed rune spine on Tier 4/5)
+  if (isSpike || swordTier >= 4) {
+    const lugGeo = cachedGeo('sword_ricasso_lug_v3', () => new THREE.ConeGeometry(0.015, 0.042, 4));
+    const lugCount = isSpike ? 3 : 1;
+    const lugMat = isDragon ? libs.bronzeMetal : isAethersteel ? libs.goldMetal : libs.darkIron;
+    for (let i = 0; i < lugCount; i++) {
+      const zPos = isSpike ? 0.2 + i * 0.13 : 0.18;
       for (const s of [-1, 1]) {
-        const tooth = new THREE.Mesh(spikeGeo, libs.darkIron);
-        tooth.rotation.z = -s * (Math.PI / 2 - 0.28);
-        tooth.position.set(s * (bladeWidth * 0.48), 0, zPos);
-        g.add(tooth);
+        const lug = new THREE.Mesh(lugGeo, lugMat);
+        lug.rotation.z = -s * (Math.PI / 2 - 0.32);
+        lug.position.set(s * (bladeWidth * 0.48), 0, zPos);
+        g.add(lug);
       }
     }
   }
 
+  // Subtle metallic/magical inlay core on Knight (gold fuller accent), Dragon Slayer (crimson/ember rune ridge), Legendary (crystal core)
+  if (swordTier >= 3 && !isCutlass) {
+    const inlayMat = isAethersteel || isKraken
+      ? acc.vortexGem
+      : weaponId === 'frostfire_blade'
+      ? acc.infernoGem
+      : isDragon || weaponId === 'vampire_fangblade'
+      ? libs.crimsonSteel
+      : libs.goldMetal;
+    const inlay = new THREE.Mesh(
+      cachedGeo(`sword_inlay_v3_${weaponId}`, () =>
+        createTaperedTubeGeo(
+          [
+            [0, 0, 0.09],
+            [0, 0, 0.09 + bladeLen * 0.48],
+          ],
+          0.0055,
+          0.0028,
+          6,
+          4
+        )
+      ),
+      inlayMat
+    );
+    g.add(inlay);
+  }
+
+  // Faceted / Wheel Pommel (shape scales by tier!)
   const pommel = new THREE.Mesh(
-    cachedGeo('sword_pommel_v2', () => new THREE.CylinderGeometry(0.036, 0.032, 0.026, 8)),
-    isLegendary || isKnight ? libs.goldMetal : libs.steelMetal
+    cachedGeo(`sword_pommel_v3_${swordTier >= 3 ? 'scent' : 'wheel'}`, () =>
+      swordTier >= 3
+        ? createFacetedGemGeo(0.036, 1.35, 6)
+        : new THREE.CylinderGeometry(0.034, 0.03, 0.026, 8)
+    ),
+    isLegendary || isKnight || isBright ? libs.goldMetal : isDragon ? libs.bronzeMetal : libs.steelMetal
   );
   pommel.rotation.x = Math.PI / 2;
-  pommel.position.set(0, 0, gripStartZ - 0.02);
+  pommel.position.set(0, 0, gripStartZ - 0.022);
 
-  const pommelBossMat = isLegendary
-    ? acc.sapphireGem
-    : isDragon || isKnight
-    ? acc.rubyGem
-    : libs.goldMetal;
-  const pommelBoss = new THREE.Mesh(
-    cachedGeo('sword_pommel_boss_v2', () => new THREE.OctahedronGeometry(0.02, 0)),
-    pommelBossMat
-  );
-  pommelBoss.position.set(0, 0, gripStartZ - 0.026);
+  if (swordTier >= 3) {
+    const pommelGem = new THREE.Mesh(
+      cachedGeo('sword_pommel_gem_v3', () => createFacetedGemGeo(0.017, 1.3, 6)),
+      isAethersteel || isLegendary ? acc.sapphireGem : isDragon || weaponId === 'vampire_fangblade' ? acc.rubyGem : libs.goldMetal
+    );
+    pommelGem.rotation.x = Math.PI / 2;
+    pommelGem.position.set(0, 0, gripStartZ - 0.056);
+    g.add(pommelGem);
+  }
 
-  if (isLegendary || isDragon || weaponId === 'frostfire_blade') {
+  if (isDragon || isLegendary || weaponId === 'frostfire_blade') {
     const coreGem = new THREE.Mesh(
-      cachedGeo('sword_guard_gem_v2', () => new THREE.OctahedronGeometry(0.026, 0)),
-      isAethersteel
+      cachedGeo('sword_guard_gem_v3', () => createFacetedGemGeo(0.024, 1.25, 6)),
+      isAethersteel || isKraken
         ? acc.vortexGem
         : weaponId === 'frostfire_blade'
         ? acc.infernoGem
@@ -1326,23 +1557,25 @@ export function buildWeaponMeshGroup(
         ? acc.sapphireGem
         : acc.rubyGem
     );
-    coreGem.position.set(0, 0, 0.062);
+    coreGem.position.set(0, 0, 0.06);
     g.add(coreGem);
 
-    if (isAethersteel || weaponId === 'kraken_greatsword') {
-      const wingGeo = cachedGeo('sword_guard_wing_v2', () =>
-        createBeveledSwordBladeGeo(0.16, 0.048, 0.12, 0.01)
+    const wingGeo = cachedGeo('sword_guard_wing_v3', () =>
+      createForgedSwordBladeGeo({ length: 0.145, baseWidth: 0.044, tipLength: 0.1, thickness: 0.01, fuller: false, slices: 6 })
+    );
+    for (const s of [-1, 1]) {
+      const wing = new THREE.Mesh(
+        wingGeo,
+        isAethersteel ? acc.vortexGem : isKraken ? libs.weatheredBoneMat : isDragon ? libs.bronzeMetal : libs.goldMetal
       );
-      for (const s of [-1, 1]) {
-        const wing = new THREE.Mesh(wingGeo, isAethersteel ? acc.vortexGem : libs.boneMat);
-        wing.position.set(s * (guardSpan * 0.85), 0, 0.095);
-        wing.rotation.y = -s * 0.55;
-        g.add(wing);
-      }
+      wing.position.set(s * (guardSpan * 0.88), 0, 0.125);
+      wing.rotation.y = -s * 0.55;
+      g.add(wing);
     }
   }
 
-  g.add(grip, crossguard, rainGuard, blade, fuller, pommel, pommelBoss);
+  g.add(grip, crossguard, rainGuard, blade, pommel);
+  tryHydrateWeaponGltf(weaponId, g);
   return { group: g, hand: 'right' };
 }
 
@@ -1350,10 +1583,11 @@ export function attachEquipmentWeapon(
   weaponId: string | undefined,
   leftMount: THREE.Group,
   rightMount: THREE.Group,
-  libs: ProceduralMaterialLibrary
+  libs: ProceduralMaterialLibrary,
+  lowDetail = false
 ): { bowString?: THREE.Mesh; drawnAmmo?: THREE.Group } {
   if (!weaponId || !ITEMS[weaponId]) return {};
-  const built = buildWeaponMeshGroup(weaponId, libs);
+  const built = buildWeaponMeshGroup(weaponId, libs, lowDetail);
   const subType = ITEMS[weaponId]?.subType;
   if (built.hand === 'left') {
     // Bow gripped vertically in left hand, angled slightly outward so limbs clear torso & thigh

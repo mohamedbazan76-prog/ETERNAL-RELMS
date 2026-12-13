@@ -41,27 +41,28 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'dagger':
         return (
           <g>
-            <path d="M26 11 L29 12 L20 22 L17.5 19.5 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.7" />
-            <path d="M14.5 18 L21.5 25" stroke="#64748b" strokeWidth="2.1" strokeLinecap="round" />
-            <line x1="17" y1="22.5" x2="12" y2="27.5" stroke="#78350f" strokeWidth="2.8" strokeLinecap="round" />
+            <polygon points="29,9 21,21.5 18,18.5" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.7" />
+            <line x1="20" y1="19.5" x2="27.5" y2="11" stroke="#475569" strokeWidth="0.9" />
+            <path d="M14.5 17.5 L22 25" stroke="#64748b" strokeWidth="2.1" strokeLinecap="round" />
+            <line x1="17" y1="22.5" x2="12" y2="27.5" stroke="#5c3a21" strokeWidth="2.8" strokeLinecap="round" />
             <circle cx="11.2" cy="28.3" r="1.8" fill="#94a3b8" />
           </g>
         );
       case 'short_sword':
         return (
           <g>
-            <path d="M27 8 L31 9 L19 23 L16 20 Z" fill={`url(#steel_${uid})`} stroke="#cbd5e1" strokeWidth="0.7" />
-            <line x1="20" y1="19" x2="28" y2="11" stroke="#475569" strokeWidth="1" />
-            <path d="M13 18 L22 27 L20 28.5 L11.5 20 Z" fill="#854d0e" stroke="#facc15" strokeWidth="0.6" />
-            <line x1="15.5" y1="24.5" x2="10.5" y2="29.5" stroke="#78350f" strokeWidth="3.2" strokeLinecap="round" />
+            <polygon points="31,7.5 30,11 19,23 16,20 27.5,8.5" fill={`url(#steel_${uid})`} stroke="#cbd5e1" strokeWidth="0.75" />
+            <line x1="19.5" y1="19.5" x2="28" y2="11" stroke="#475569" strokeWidth="1" />
+            <path d="M13 18 L22 27 L20 28.5 L11.5 20 Z" fill="#78350f" stroke="#d97706" strokeWidth="0.6" />
+            <line x1="15.5" y1="24.5" x2="10.5" y2="29.5" stroke="#5c3a21" strokeWidth="3.1" strokeLinecap="round" />
             <circle cx="9.5" cy="30.5" r="2.1" fill="#ca8a04" />
           </g>
         );
       case 'long_sword':
         return (
           <g>
-            <path d="M32 6 L33.5 7.5 L18.5 24 L15.5 21 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.7" />
-            <line x1="18" y1="21.5" x2="30.5" y2="9" stroke="#334155" strokeWidth="1.1" />
+            <polygon points="33.5,5.5 32.5,8.5 19,23.5 15.5,20 30,6.5" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.75" />
+            <line x1="18" y1="21.5" x2="30.5" y2="9" stroke="#334155" strokeWidth="1.15" />
             <path d="M12 18 L22 28" stroke="#94a3b8" strokeWidth="2.4" strokeLinecap="round" />
             <line x1="15.5" y1="24.5" x2="9.5" y2="30.5" stroke="#5c3a21" strokeWidth="3" strokeLinecap="round" />
             <circle cx="8.5" cy="31.5" r="2.2" fill="#cbd5e1" />
@@ -71,79 +72,82 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
         return (
           <g>
             <path
-              d="M32 6 L33.5 8 L28 14 L29 16 L24 19 L25 21 L18 24.5 L15 21.5 L20.5 14 L22.5 14.5 L26 9.5 Z"
+              d="M32.5 5.5 L33.5 8 L28 14 L29.5 16.5 L24 19 L25.5 21.5 L18 24.5 L15 21.5 L20.5 14 L22.5 14.5 L26 9.5 Z"
               fill={`url(#steel_${uid})`}
               stroke="#e2e8f0"
-              strokeWidth="0.7"
+              strokeWidth="0.75"
             />
-            <path d="M11.5 18 L22 28.5" stroke="#d97706" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="18" y1="21" x2="29" y2="10" stroke="#334155" strokeWidth="1" />
+            <path d="M11.5 17.5 Q16.5 22 22 28.5" stroke="#b45309" strokeWidth="2.4" strokeLinecap="round" fill="none" />
             <line x1="15.5" y1="24.5" x2="9" y2="31" stroke="#451a03" strokeWidth="3" strokeLinecap="round" />
-            <circle cx="8.2" cy="31.8" r="2.2" fill="#eab308" />
+            <circle cx="8.2" cy="31.8" r="2.2" fill="#94a3b8" />
           </g>
         );
       case 'steel_sword':
         return (
           <g>
-            <path d="M33 5.5 L34.5 7 L19 25 L15 21 Z" fill={`url(#silver_${uid})`} stroke="#f8fafc" strokeWidth="0.8" />
-            <line x1="18.5" y1="21.5" x2="32" y2="8" stroke="#1e293b" strokeWidth="1.2" />
-            <path d="M11.5 17.5 Q16.5 22.5 22.5 28.5" stroke="#eab308" strokeWidth="2.6" strokeLinecap="round" fill="none" />
-            <line x1="15.5" y1="24.5" x2="9" y2="31" stroke="#475569" strokeWidth="3.2" strokeLinecap="round" />
-            <polygon points="8,30 10.5,31.5 8.5,33.5 6.5,31.5" fill="#facc15" />
+            <polygon points="34,5 33,8.5 19.5,24 15.5,20 30.5,6" fill={`url(#silver_${uid})`} stroke="#f8fafc" strokeWidth="0.8" />
+            <line x1="18.5" y1="21" x2="31.5" y2="8" stroke="#1e293b" strokeWidth="1.25" />
+            <path d="M11.5 17.5 Q16.5 22.5 22.5 28.5" stroke="#b45309" strokeWidth="2.6" strokeLinecap="round" fill="none" />
+            <line x1="15.5" y1="24.5" x2="9" y2="31" stroke="#334155" strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="8.2" cy="31.8" r="2.2" fill="#94a3b8" stroke="#334155" strokeWidth="0.6" />
           </g>
         );
       case 'two_handed_sword':
         return (
           <g>
-            <path d="M34.5 4.5 L35.5 6 L19.5 25 L14.5 20 Z" fill={`url(#steel_${uid})`} stroke="#f1f5f9" strokeWidth="0.8" />
-            <line x1="18.5" y1="21.5" x2="33" y2="7" stroke="#334155" strokeWidth="1.5" />
-            <path d="M10.5 16.5 L23.5 29.5" stroke="#64748b" strokeWidth="2.8" strokeLinecap="round" />
-            <circle cx="17" cy="23" r="1.5" fill="#f59e0b" />
-            <line x1="15.5" y1="24.5" x2="7" y2="33" stroke="#5c2d16" strokeWidth="3.2" strokeLinecap="round" />
-            <circle cx="6.2" cy="33.8" r="2.4" fill="#cbd5e1" />
+            <polygon points="35.5,4 34,8.5 19.5,24.5 14.5,19.5 31.5,5.5" fill={`url(#steel_${uid})`} stroke="#f1f5f9" strokeWidth="0.8" />
+            <line x1="18.5" y1="21" x2="32.5" y2="7" stroke="#334155" strokeWidth="1.4" />
+            <path d="M10 15.5 Q16.5 22 24 30" stroke="#64748b" strokeWidth="2.9" strokeLinecap="round" fill="none" />
+            <path d="M19 17 L21 15 M23 21 L25 19" stroke="#94a3b8" strokeWidth="1.3" />
+            <line x1="15.5" y1="24.5" x2="6.8" y2="33.2" stroke="#451a03" strokeWidth="3.3" strokeLinecap="round" />
+            <polygon points="6,31.8 8.2,33.8 6,35.8 4.2,33.8" fill="#cbd5e1" />
           </g>
         );
       case 'knight_sword':
         return (
           <g>
-            <path d="M33.5 5.5 L34.5 7 L19 24.5 L15.5 21 Z" fill={`url(#silver_${uid})`} stroke="#ffffff" strokeWidth="0.8" />
-            <line x1="18.5" y1="21.5" x2="32" y2="8" stroke="#0284c7" strokeWidth="1.2" />
-            <path d="M11 18 Q16.5 21 22 29" stroke="#facc15" strokeWidth="2.8" strokeLinecap="round" fill="none" />
-            <polygon points="17,21 19,23 17,25 15,23" fill="#38bdf8" />
-            <line x1="15.5" y1="24.5" x2="9" y2="31" stroke="#7f1d1d" strokeWidth="3" strokeLinecap="round" />
-            <circle cx="8" cy="32" r="2.3" fill="#facc15" />
+            <polygon points="34.5,5 33,8.5 19,24 15.5,20.5 30.5,6" fill={`url(#silver_${uid})`} stroke="#ffffff" strokeWidth="0.85" />
+            <line x1="18.5" y1="21" x2="31.5" y2="8" stroke="#f59e0b" strokeWidth="1.3" />
+            <path d="M10.5 17.5 Q16.5 21 22.5 29" stroke="#facc15" strokeWidth="2.9" strokeLinecap="round" fill="none" />
+            <polygon points="17.5,20 19.5,22 17.5,24 15.5,22" fill="#facc15" stroke="#78350f" strokeWidth="0.5" />
+            <line x1="15.5" y1="24.5" x2="8.8" y2="31.2" stroke="#334155" strokeWidth="3.1" strokeLinecap="round" />
+            <polygon points="8,29.8 10.2,32 8,34.2 5.8,32" fill="#facc15" />
           </g>
         );
       case 'bright_sword':
         return (
           <g>
-            <path d="M34 5 L35 6.5 L19 25 L15 21 Z" fill="#fef9c3" stroke="#facc15" strokeWidth="1.1" />
-            <line x1="18.5" y1="21.5" x2="33" y2="7" stroke="#f59e0b" strokeWidth="1.3" />
-            <path d="M11 17 L23 29" stroke="#fbbf24" strokeWidth="2.7" strokeLinecap="round" />
-            <circle cx="17" cy="23" r="1.8" fill="#38bdf8" />
-            <line x1="15" y1="25" x2="8.5" y2="31.5" stroke="#1e3a8a" strokeWidth="3" strokeLinecap="round" />
-            <circle cx="7.8" cy="32.2" r="2.2" fill="#fde047" />
+            <polygon points="34.5,4.5 33,8.5 19,24.5 15,20.5 30.5,5.5" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1" />
+            <line x1="18.5" y1="21" x2="32.5" y2="7" stroke="#facc15" strokeWidth="1.3" />
+            <path d="M10.5 16.5 Q16.5 22 23.5 29.5" stroke="#facc15" strokeWidth="2.8" strokeLinecap="round" fill="none" />
+            <polygon points="17.5,20 19.5,22 17.5,24 15.5,22" fill="#38bdf8" />
+            <line x1="15" y1="25" x2="8.5" y2="31.5" stroke="#1e293b" strokeWidth="3" strokeLinecap="round" />
+            <polygon points="7.8,30.2 9.8,32.2 7.8,34.2 5.8,32.2" fill="#fde047" />
           </g>
         );
       case 'dragon_slayer':
         return (
           <g>
-            <path d="M35 4 L36 6 L20 25 L14.5 19.5 Z" fill="#334155" stroke="#fb923c" strokeWidth="1" />
-            <line x1="18.5" y1="21.5" x2="33.5" y2="6.5" stroke="#f97316" strokeWidth="1.5" />
-            <path d="M9.5 15.5 Q16.5 22 24.5 30.5" stroke="#d97706" strokeWidth="3" strokeLinecap="round" fill="none" />
-            <polygon points="17,20.5 19.5,23 17,25.5 14.5,23" fill="#ef4444" />
-            <line x1="15.5" y1="24.5" x2="6.5" y2="33.5" stroke="#450a0a" strokeWidth="3.3" strokeLinecap="round" />
-            <circle cx="5.8" cy="34.2" r="2.5" fill="#f59e0b" />
+            <polygon points="35.5,3.5 34,8.5 19.5,24.5 14.5,19.5 31.5,5" fill="#334155" stroke="#fb923c" strokeWidth="1" />
+            <line x1="18.5" y1="21" x2="33" y2="6.5" stroke="#dc2626" strokeWidth="1.5" />
+            <path d="M9 15 Q16.5 22 25 31" stroke="#b45309" strokeWidth="3.1" strokeLinecap="round" fill="none" />
+            <polygon points="8,13 12,17 9,18" fill="#d97706" />
+            <polygon points="27,32 23,28 22,31" fill="#d97706" />
+            <polygon points="17.5,20 20,22.5 17.5,25 15,22.5" fill="#ef4444" stroke="#fef08a" strokeWidth="0.5" />
+            <line x1="15.5" y1="24.5" x2="6.5" y2="33.5" stroke="#292524" strokeWidth="3.3" strokeLinecap="round" />
+            <polygon points="5.8,32 8,34.2 5.8,36.4 3.6,34.2" fill="#b45309" />
           </g>
         );
       case 'legendary_sword':
         return (
           <g>
-            <path d="M35.5 3.5 L36.5 5.5 L20 25.5 L14 19.5 Z" fill={`url(#gold_${uid})`} stroke="#fef08a" strokeWidth="1.1" />
-            <line x1="18" y1="22" x2="34" y2="6" stroke="#ffffff" strokeWidth="1.4" />
-            <path d="M9 15 L14.5 20.5 L19.5 25.5 L25 31" stroke="#f59e0b" strokeWidth="3" strokeLinecap="round" fill="none" />
-            <polygon points="17,20 20,23 17,26 14,23" fill="#e879f9" stroke="#fef08a" strokeWidth="0.6" />
-            <line x1="15" y1="25" x2="6" y2="34" stroke="#7c2d12" strokeWidth="3.3" strokeLinecap="round" />
-            <circle cx="5.5" cy="34.5" r="2.6" fill="#fde047" />
+            <polygon points="36,3.5 34.5,8.5 19.5,25 14,19.5 31.5,5" fill={`url(#silver_${uid})`} stroke="#fef08a" strokeWidth="1" />
+            <line x1="18" y1="22" x2="33.5" y2="6.5" stroke="#facc15" strokeWidth="1.5" />
+            <path d="M8.5 14.5 Q16.5 22 25.5 31.5" stroke="#f59e0b" strokeWidth="3.1" strokeLinecap="round" fill="none" />
+            <polygon points="17.5,19.5 20.5,22.5 17.5,25.5 14.5,22.5" fill="#38bdf8" stroke="#fef08a" strokeWidth="0.6" />
+            <line x1="15" y1="25" x2="6" y2="34" stroke="#1e293b" strokeWidth="3.3" strokeLinecap="round" />
+            <polygon points="5.5,32.2 7.8,34.5 5.5,36.8 3.2,34.5" fill="#fde047" />
           </g>
         );
 
@@ -272,7 +276,8 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'bow':
         return (
           <g>
-            <path d="M13 6 Q29 20 13 34" stroke="#b45309" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <path d="M13 6 Q27 20 13 34" stroke="#92400e" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <rect x="20" y="17.5" width="3.4" height="5" rx="1" fill="#451a03" />
             <line x1="13" y1="6" x2="13" y2="34" stroke="#cbd5e1" strokeWidth="1" />
             <line x1="9" y1="20" x2="30" y2="20" stroke="#fde68a" strokeWidth="1.8" />
             <polygon points="33,20 28,17.5 28,22.5" fill="#94a3b8" />
@@ -281,19 +286,19 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'elvish_bow':
         return (
           <g>
-            <path d="M13 5 Q24 12 22 20 Q24 28 13 35" stroke="#15803d" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <path d="M13 5 Q24 12 22 20 Q24 28 13 35" stroke="#a16207" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <path d="M15 8 Q23 14 21 20 Q23 26 15 32" stroke="#15803d" strokeWidth="1.4" strokeLinecap="round" fill="none" />
             <line x1="13" y1="5" x2="13" y2="35" stroke="#e2e8f0" strokeWidth="1" />
             <line x1="9" y1="20" x2="31" y2="20" stroke="#d97706" strokeWidth="1.8" />
-            <polygon points="34,20 29,17.5 29,22.5" fill="#34d399" />
+            <polygon points="34,20 29,17.5 29,22.5" fill="#cbd5e1" />
           </g>
         );
       case 'composite_hornbow':
         return (
           <g>
-            <path d="M12 5 Q26 11 21 20 Q26 29 12 35" stroke="#f59e0b" strokeWidth="3.2" strokeLinecap="round" fill="none" />
-            <circle cx="12" cy="5.5" r="1.6" fill="#fef08a" />
-            <circle cx="12" cy="34.5" r="1.6" fill="#fef08a" />
-            <line x1="12" y1="5.5" x2="12" y2="34.5" stroke="#f8fafc" strokeWidth="1" />
+            <path d="M10.5 6.5 L13.5 5.5 Q25 11.5 20.5 20 Q25 28.5 13.5 34.5 L10.5 33.5" stroke="#e7d9b8" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+            <rect x="19" y="17" width="3.5" height="6" rx="1" fill="#facc15" />
+            <line x1="11.5" y1="6" x2="11.5" y2="34" stroke="#f8fafc" strokeWidth="1" />
             <line x1="8" y1="20" x2="32" y2="20" stroke="#fde047" strokeWidth="1.9" />
             <polygon points="35,20 29,17 29,23" fill="#facc15" />
           </g>
@@ -337,32 +342,32 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'wand_of_vortex':
         return (
           <g>
-            <line x1="9" y1="32" x2="26" y2="15" stroke="#334155" strokeWidth="3" strokeLinecap="round" />
-            <polygon points="29,7 33,12 27,16 24,11" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="0.9" />
-            <circle cx="28.5" cy="11.5" r="2" fill="#bae6fd" />
+            <line x1="9" y1="32" x2="25" y2="16" stroke="#334155" strokeWidth="3" strokeLinecap="round" />
+            <circle cx="28.5" cy="11.5" r="5" fill="none" stroke="#eab308" strokeWidth="1.3" />
+            <polygon points="28.5,6.5 32.5,11.5 28.5,16.5 24.5,11.5" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="0.8" />
           </g>
         );
       case 'wand_of_inferno':
         return (
           <g>
-            <line x1="8.5" y1="32.5" x2="25.5" y2="15.5" stroke="#450a0a" strokeWidth="3.2" strokeLinecap="round" />
-            <circle cx="28.5" cy="11.5" r="5" fill={`url(#fire_${uid})`} stroke="#fef08a" strokeWidth="1" />
-            <path d="M25 8 L28.5 4 L32 8" stroke="#facc15" strokeWidth="1.5" fill="none" />
+            <line x1="8.5" y1="32.5" x2="24.5" y2="16.5" stroke="#1e293b" strokeWidth="3.2" strokeLinecap="round" />
+            <path d="M24 14 L25 6 M30 14 L34 10" stroke="#eab308" strokeWidth="1.4" strokeLinecap="round" />
+            <polygon points="28.5,7.5 32,12 28.5,16.5 25,12" fill={`url(#fire_${uid})`} stroke="#fef08a" strokeWidth="0.9" />
           </g>
         );
       case 'snakebite_rod':
         return (
           <g>
-            <path d="M9 32 Q18 27 20 20 Q22 14 27 12" stroke="#5c3a21" strokeWidth="3" strokeLinecap="round" fill="none" />
-            <polygon points="29,7 33,11 28,15 24,11" fill="#22c55e" stroke="#bbf7d0" strokeWidth="0.9" />
+            <path d="M9 32 Q18 27 20 20 Q22 14 27 12 Q31 9 27 6" stroke="#5c3a21" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <polygon points="28.5,7.5 32,11.5 28.5,15.5 25,11.5" fill="#22c55e" stroke="#bbf7d0" strokeWidth="0.9" />
           </g>
         );
       case 'hailstorm_rod':
         return (
           <g>
-            <line x1="8.5" y1="32.5" x2="25.5" y2="15.5" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" />
-            <polygon points="29,6 33.5,11.5 29,17 24.5,11.5" fill="#67e8f9" stroke="#ffffff" strokeWidth="1" />
-            <circle cx="29" cy="11.5" r="2" fill="#e0f2fe" />
+            <path d="M8.5 32.5 Q18 25 22 19 Q26 14 28 8" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <polygon points="29,6.5 33,12 29,17.5 25,12" fill="#67e8f9" stroke="#ffffff" strokeWidth="1" />
+            <circle cx="29" cy="12" r="1.8" fill="#e0f2fe" />
           </g>
         );
 
@@ -804,15 +809,17 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
         return (
           <g>
             <path
-              d="M14 7 Q31 20 14 33"
+              d="M12 6 Q27 12 22 20 Q27 28 12 34"
               fill="none"
-              stroke={isSov ? `url(#gold_${uid})` : '#38bdf8'}
+              stroke={isSov ? `url(#gold_${uid})` : '#cbd5e1'}
               strokeWidth="3.2"
               strokeLinecap="round"
             />
-            <line x1="14" y1="8" x2="14" y2="32" stroke="#e2e8f0" strokeWidth="1.1" />
+            <polygon points="21,11 27,13 22,15" fill={isSov ? '#facc15' : '#38bdf8'} />
+            <polygon points="21,29 27,27 22,25" fill={isSov ? '#facc15' : '#38bdf8'} />
+            <line x1="12" y1="6.5" x2="12" y2="33.5" stroke={isSov ? '#e2e8f0' : '#38bdf8'} strokeWidth="1.1" />
             <line x1="9" y1="20" x2="31" y2="20" stroke={isSov ? '#fef08a' : '#bae6fd'} strokeWidth="1.6" />
-            <polygon points="33,20 28,17.5 28,22.5" fill={isSov ? '#facc15' : '#38bdf8'} />
+            <polygon points="33.5,20 28,17.5 28,22.5" fill={isSov ? '#facc15' : '#38bdf8'} />
           </g>
         );
       }
@@ -863,12 +870,12 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'glacial_wand': {
         const tipCol =
           item.id === 'ember_wand' ? '#fb923c' : item.id === 'glacial_wand' ? '#67e8f9' : '#a78bfa';
-        const shaftCol = item.id === 'chronoweaver_wand' ? '#4c1d95' : item.id === 'glacial_wand' ? '#0c4a6e' : '#7c2d12';
+        const shaftCol = item.id === 'chronoweaver_wand' ? '#312e81' : item.id === 'glacial_wand' ? '#64748b' : '#451a03';
         return (
           <g>
-            <line x1="10" y1="31" x2="27" y2="14" stroke={shaftCol} strokeWidth="3.2" strokeLinecap="round" />
-            <circle cx="29" cy="11" r="4.5" fill={tipCol} stroke="#fef9c3" strokeWidth="1.2" />
-            <circle cx="29" cy="11" r="1.8" fill="#ffffff" />
+            <line x1="10" y1="31" x2="26" y2="15" stroke={shaftCol} strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="29" cy="11.5" r="4.8" fill="none" stroke="#eab308" strokeWidth="1.2" />
+            <polygon points="29,6.5 32.5,11.5 29,16.5 25.5,11.5" fill={tipCol} stroke="#fef9c3" strokeWidth="0.9" />
           </g>
         );
       }
@@ -883,14 +890,19 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
           item.id === 'elderbranch_staff' || item.id === 'verdant_rod' || item.id === 'yggdrasil_staff';
         const isFrost = item.id === 'frostbloom_staff';
         const isFire = item.id === 'voidfire_archstaff' || item.id === 'hellfire_staff';
-        const orb = isNature ? '#22c55e' : isFrost ? '#67e8f9' : isFire ? '#ef4444' : '#818cf8';
-        const staff = isNature ? '#5c4028' : isFrost ? '#0e7490' : isFire ? '#291522' : '#312e81';
+        const orb = isNature ? '#22c55e' : isFrost ? '#67e8f9' : isFire ? '#f97316' : '#38bdf8';
+        const staff = isNature ? '#5c4028' : isFrost ? '#94a3b8' : isFire ? '#1e293b' : '#334155';
         return (
           <g>
-            <line x1="9" y1="33" x2="27" y2="13" stroke={staff} strokeWidth="3.4" strokeLinecap="round" />
-            <circle cx="29" cy="11" r="5" fill="none" stroke={isNature ? '#86efac' : '#facc15'} strokeWidth="1.5" />
-            <circle cx="29" cy="11" r="3" fill={orb} />
-            {isNature && <path d="M25 8 Q29 4 33 8" fill="none" stroke="#4ade80" strokeWidth="1.5" />}
+            {isNature || isFrost ? (
+              <path d="M9 33 Q17 24 22 18 Q28 11 32 7 Q28 4 24 8" stroke={staff} strokeWidth="3.2" strokeLinecap="round" fill="none" />
+            ) : (
+              <line x1="9" y1="33" x2="26" y2="14" stroke={staff} strokeWidth="3.3" strokeLinecap="round" />
+            )}
+            <circle cx="29" cy="11" r="5.2" fill="none" stroke={isNature ? '#b45309' : isFrost ? '#e2e8f0' : '#facc15'} strokeWidth="1.4" />
+            <polygon points="29,6.5 32.5,11 29,15.5 25.5,11" fill={orb} stroke="#ffffff" strokeWidth="0.7" />
+            {isFire && <polygon points="31,4 34,9 29,9" fill="#94a3b8" />}
+            {isNature && <path d="M25 8 Q29 4 33 8" fill="none" stroke="#4ade80" strokeWidth="1.4" />}
           </g>
         );
       }
@@ -902,24 +914,25 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'kraken_greatsword': {
         const bladeFill =
           item.id === 'frostfire_blade'
-            ? '#38bdf8'
+            ? '#e0f2fe'
             : item.id === 'venomfang_dagger'
             ? '#4ade80'
             : item.id === 'vampire_fangblade'
-            ? '#dc2626'
+            ? '#991b1b'
             : item.id === 'kraken_greatsword'
-            ? '#2dd4bf'
+            ? '#334155'
             : `url(#steel_${uid})`;
         const isCurved = item.id === 'corsair_cutlass' || item.id === 'venomfang_dagger';
         return (
           <g>
             {isCurved ? (
-              <path d="M13 27 Q22 18 31 8 Q26 19 16 29 Z" fill={bladeFill} stroke="#1e293b" strokeWidth="1" />
+              <path d="M13 27 Q22 18 32 7 Q27 19 16 29 Z" fill={bladeFill} stroke="#1e293b" strokeWidth="1" />
             ) : (
-              <polygon points="32,7 29,14 16,27 13,24 26,11" fill={bladeFill} stroke="#1e293b" strokeWidth="1" />
+              <polygon points="34,5 32,12 17,27 13,23 28,8" fill={bladeFill} stroke="#e2e8f0" strokeWidth="0.8" />
             )}
-            <line x1="11" y1="22" x2="18" y2="29" stroke="#facc15" strokeWidth="2.4" strokeLinecap="round" />
-            <line x1="9" y1="31" x2="14" y2="26" stroke="#78350f" strokeWidth="2.6" strokeLinecap="round" />
+            <line x1="17" y1="22" x2="29" y2="10" stroke={item.id === 'frostfire_blade' ? '#f97316' : '#0f172a'} strokeWidth="1.2" />
+            <path d="M10.5 21 Q15 25 19.5 29.5" stroke={item.id === 'kraken_greatsword' ? '#e7d9b8' : '#facc15'} strokeWidth="2.5" strokeLinecap="round" fill="none" />
+            <line x1="8.5" y1="31.5" x2="14" y2="26" stroke="#451a03" strokeWidth="2.7" strokeLinecap="round" />
           </g>
         );
       }
@@ -1234,29 +1247,30 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'aethersteel_greatsword':
         return (
           <g>
-            <polygon points="33,6 30,15 16,28 12,24 25,11" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1.2" />
+            <path d="M34 5 L32 10 L33 13 L27 16 L28 19 L22 22 L17 28 L13 24 L19 18 L22 15 L25 10 Z" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1" />
             <line x1="17" y1="23" x2="29" y2="11" stroke="#0284c7" strokeWidth="1.4" />
-            <path d="M9 21 Q14 25 19 31" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="2.8" strokeLinecap="round" />
+            <path d="M8.5 20 Q14 25 20 31.5" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="2.9" strokeLinecap="round" />
             <circle cx="14.5" cy="25.5" r="2.2" fill="#38bdf8" stroke="#fef08a" strokeWidth="0.9" />
-            <line x1="8" y1="32" x2="13" y2="27" stroke="#1e293b" strokeWidth="2.8" strokeLinecap="round" />
+            <line x1="7" y1="33" x2="13" y2="27" stroke="#1e293b" strokeWidth="2.9" strokeLinecap="round" />
           </g>
         );
       case 'shadowfang_bow':
         return (
           <g>
-            <path d="M13 6 Q32 20 13 34" fill="none" stroke="#312e81" strokeWidth="3.2" strokeLinecap="round" />
-            <path d="M13 6 Q30 20 13 34" fill="none" stroke="#a855f7" strokeWidth="1.1" strokeLinecap="round" />
-            <line x1="13" y1="8" x2="13" y2="32" stroke="#c084fc" strokeWidth="1.1" />
-            <line x1="9" y1="20" x2="31" y2="20" stroke="#e9d5ff" strokeWidth="1.5" />
+            <path d="M11.5 5.5 Q27 12 21 20 Q27 28 11.5 34.5" fill="none" stroke="#312e81" strokeWidth="3.3" strokeLinecap="round" />
+            <polygon points="21,10.5 28,12.5 22,14.5" fill="#94a3b8" />
+            <polygon points="21,29.5 28,27.5 22,25.5" fill="#94a3b8" />
+            <line x1="12" y1="6.5" x2="12" y2="33.5" stroke="#c084fc" strokeWidth="1.15" />
+            <line x1="8.5" y1="20" x2="31" y2="20" stroke="#e9d5ff" strokeWidth="1.5" />
             <polygon points="34,20 27,17 27,23" fill="#a855f7" stroke="#f5d0fe" strokeWidth="0.8" />
           </g>
         );
       case 'voidcrest_staff':
         return (
           <g>
-            <line x1="9" y1="33" x2="26" y2="14" stroke="#1e1b4b" strokeWidth="3.4" strokeLinecap="round" />
-            <path d="M23 11 Q29 4 33 12" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="2" strokeLinecap="round" />
-            <circle cx="29" cy="11" r="4.8" fill="none" stroke="#c084fc" strokeWidth="1.3" />
+            <line x1="9" y1="33" x2="25.5" y2="14.5" stroke="#1e1b4b" strokeWidth="3.4" strokeLinecap="round" />
+            <path d="M22.5 13 Q24 5 30 6 M27 16 Q35 14 34 8" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="2" strokeLinecap="round" />
+            <circle cx="29" cy="11" r="4.8" fill="none" stroke="#c084fc" strokeWidth="1.2" />
             <polygon points="29,7 32,11 29,15 26,11" fill="#a855f7" stroke="#f5d0fe" strokeWidth="0.8" />
           </g>
         );
