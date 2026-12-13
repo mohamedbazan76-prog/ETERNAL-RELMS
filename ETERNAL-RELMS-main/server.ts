@@ -4447,8 +4447,13 @@ export class ErrorOverlay {}
           } else if (!tid) {
             p.autoAttack = false;
           } else if (changedTarget) {
-            // Left-clicking another monster switches target cleanly without forcing attack unless already requested
-            p.autoAttack = false;
+            // Selecting a different monster starts continuous attack immediately.
+            // The existing server attack loop handles range, chase/kite, LOS, deaths, and target clearing.
+            p.autoAttack = kind === 'monster';
+            if (p.autoAttack) {
+              p.followSuspended = false;
+              p.clickPath = [];
+            }
           }
           p.dirtySync = true;
           break;

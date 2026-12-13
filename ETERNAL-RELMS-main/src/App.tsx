@@ -1056,12 +1056,12 @@ export default function App() {
       startAttack: boolean
     ) => {
       if (entityType === 'monster') {
-        if (startAttack) soundEngine.playWeaponDraw();
+        soundEngine.playWeaponDraw();
         setTargetId(entityId);
         setTargetKind('monster');
-        setAutoAttack(startAttack);
+        setAutoAttack(true);
         engineRef.current?.setTargetId(entityId);
-        sendWs({ type: 'target', targetId: entityId, targetKind: 'monster', autoAttack: startAttack });
+        sendWs({ type: 'target', targetId: entityId, targetKind: 'monster', autoAttack: true });
       } else if (entityType === 'player') {
         if (startAttack) soundEngine.playWeaponDraw();
         setTargetId(entityId);
