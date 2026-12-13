@@ -866,6 +866,78 @@ export function createLathedBarrelGeo(radius = 0.34, height = 0.84): THREE.Buffe
 }
 
 /**
+ * Lathed organic body/abdomen/tail-root profile with more segments than a sphere.
+ * Use for bulbous rat haunches, spider abdomens, troll bellies, and dragon torsos.
+ */
+export function createOrganicLatheGeo(
+  radiusA: number,
+  radiusB: number,
+  height: number,
+  asymmetry = 0,
+  segments = 18
+): THREE.BufferGeometry {
+  const hh = height * 0.5;
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.001, -hh),
+    new THREE.Vector2(radiusA * 0.72, -hh + height * 0.08),
+    new THREE.Vector2(radiusA * 0.96, -hh + height * 0.24),
+    new THREE.Vector2(radiusB * 1.08, -height * 0.12),
+    new THREE.Vector2(radiusB * 1.16 + asymmetry, 0),
+    new THREE.Vector2(radiusB * 1.02, height * 0.28),
+    new THREE.Vector2(radiusA * 0.82, hh - height * 0.12),
+    new THREE.Vector2(radiusA * 0.48, hh),
+    new THREE.Vector2(0.001, hh),
+  ];
+  const geo = new THREE.LatheGeometry(pts, segments);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** TubeGeometry wrapper for continuous sinuous tails, long spider legs, and segmented appendages. */
+export function createOrganicTubeGeo(
+  points: [number, number, number][],
+  radius: number,
+  radialSegments = 7
+): THREE.TubeGeometry {
+  const curve = new THREE.CatmullRomCurve3(
+    points.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+    false,
+    'centripetal',
+    0.5
+  );
+  const geo = new THREE.TubeGeometry(curve, Math.max(12, points.length * 5), radius, radialSegments, false);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Sharp extruded claw/fang blade with a beveled cutting edge. */
+export function createExtrudedClawGeo(
+  length: number,
+  width: number,
+  depth = 0.018,
+  curve = 0.12
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width * 0.5, -length * 0.5);
+  shape.quadraticCurveTo(-width * 0.62, 0, -width * 0.24, length * 0.5);
+  shape.quadraticCurveTo(0, length * 0.62, width * 0.24, length * 0.5);
+  shape.quadraticCurveTo(width * 0.62, 0, width * 0.5, -length * 0.5);
+  shape.quadraticCurveTo(curve, -length * 0.58, -width * 0.5, -length * 0.5);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: Math.max(0.006, depth * 0.45),
+    bevelSize: Math.max(0.004, width * 0.12),
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Weathered gothic arched gravestone via beveled ExtrudeGeometry.
  */
 export function createArchedGravestoneGeo(): THREE.BufferGeometry {

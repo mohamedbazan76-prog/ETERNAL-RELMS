@@ -1318,6 +1318,56 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
           </g>
         );
       default:
+        if (item.subType === 'sword') {
+          return (
+            <g>
+              <line x1="9" y1="31" x2="30" y2="10" stroke="#78350f" strokeWidth="3" strokeLinecap="round" />
+              <path d="M31 6 L34 8 L19 24 L15 20 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.9" />
+              <line x1="18" y1="21" x2="30" y2="9" stroke="#475569" strokeWidth="1" />
+            </g>
+          );
+        }
+        if (item.subType === 'axe') {
+          return (
+            <g>
+              <line x1="8" y1="33" x2="29" y2="9" stroke="#4a2814" strokeWidth="3.4" strokeLinecap="round" />
+              <path d="M21 8 Q34 6 34 19 Q27 22 21 16 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.9" />
+            </g>
+          );
+        }
+        if (item.subType === 'club') {
+          return (
+            <g>
+              <line x1="8" y1="33" x2="27" y2="13" stroke="#5c2d16" strokeWidth="3.4" strokeLinecap="round" />
+              <circle cx="27" cy="12" r="6" fill={`url(#steel_${uid})`} stroke="#cbd5e1" strokeWidth="0.9" />
+            </g>
+          );
+        }
+        if (item.subType === 'bow' || item.subType === 'crossbow') {
+          return (
+            <g>
+              <path d="M12 6 Q29 20 12 34" fill="none" stroke="#92400e" strokeWidth="3" strokeLinecap="round" />
+              <line x1="12" y1="6" x2="12" y2="34" stroke="#e2e8f0" strokeWidth="1" />
+              <line x1="8" y1="20" x2="32" y2="20" stroke="#facc15" strokeWidth="1.5" />
+            </g>
+          );
+        }
+        if (item.subType === 'wand' || item.subType === 'rod' || item.subType === 'staff') {
+          return (
+            <g>
+              <line x1="10" y1="33" x2="27" y2="10" stroke="#5c3a21" strokeWidth="2.8" strokeLinecap="round" />
+              <circle cx="28" cy="9" r="4.5" fill="#38bdf8" stroke="#bae6fd" strokeWidth="1" />
+            </g>
+          );
+        }
+        if (item.subType === 'shield') {
+          return (
+            <g>
+              <path d="M20 6 Q31 8 31 20 Q29 30 20 35 Q11 30 9 20 Q9 8 20 6 Z" fill={`url(#silver_${uid})`} stroke="#e2e8f0" strokeWidth="1" />
+              <circle cx="20" cy="20" r="4" fill="#b45309" stroke="#facc15" strokeWidth="0.8" />
+            </g>
+          );
+        }
         return <circle cx="20" cy="20" r="9" fill="#94a3b8" stroke="#e2e8f0" strokeWidth="1.2" />;
     }
   };

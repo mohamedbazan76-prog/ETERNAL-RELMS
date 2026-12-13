@@ -23,6 +23,7 @@ export interface ProceduralMaterialLibrary {
   steelMetal: THREE.MeshStandardMaterial;
   darkIron: THREE.MeshStandardMaterial;
   furMat: THREE.MeshStandardMaterial;
+  chitinMat: THREE.MeshPhysicalMaterial;
   trollHideMat: THREE.MeshStandardMaterial;
   orcSkinMat: THREE.MeshStandardMaterial;
   leatherMat: THREE.MeshStandardMaterial;
@@ -698,6 +699,48 @@ function createFurTextures(maxAniso: number) {
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 2, 2),
     bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 2, 2),
+  };
+}
+
+function createChitinTextures(maxAniso: number) {
+  const [c, ctx] = makeCanvas(256, 256);
+  const [b, bctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#10131a';
+  ctx.fillRect(0, 0, 256, 256);
+  bctx.fillStyle = '#777777';
+  bctx.fillRect(0, 0, 256, 256);
+
+  for (let y = 0; y < 256; y += 16) {
+    for (let x = 0; x < 256; x += 16) {
+      const seed = hash2(x, y);
+      const shade = 20 + Math.floor(seed * 22);
+      ctx.fillStyle = `rgb(${shade}, ${shade + 2}, ${Math.min(255, shade + 12)})`;
+      ctx.fillRect(x + 1, y + 1, 14, 14);
+      ctx.strokeStyle = 'rgba(190, 205, 225, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 2, y + 2, 12, 12);
+
+      const bv = 105 + Math.floor(seed * 70);
+      bctx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bctx.fillRect(x + 3, y + 3, 10, 10);
+    }
+  }
+
+  for (let i = 0; i < 180; i++) {
+    const x = hash2(i, 7) * 256;
+    const y = hash2(i, 13) * 256;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 46, 92, 0.22)' : 'rgba(114, 142, 186, 0.16)';
+    ctx.beginPath();
+    ctx.arc(x, y, 1 + hash2(i, 19) * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const pbr = createNormalAndRoughnessFromHeight(b, 1.8, 0.42, 0.2, maxAniso, 2, 2);
+  return {
+    map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 2, 2),
+    bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 2, 2),
+    normalMap: pbr.normalMap,
+    roughnessMap: pbr.roughnessMap,
   };
 }
 
@@ -1497,8 +1540,8 @@ export function createMaterialLibrary(
     normalMap: woodPbr.normalMap,
     normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: woodPbr.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.04,
+    roughness: 0.68,
+    metalness: 0.02,
   });
 
   const floorWoodTex = createWoodPlankTextures(maxAniso, [122, 86, 54]);
@@ -1817,39 +1860,39 @@ if (uWaterDetail > 0.05) {
   );
 
   const goldMetal = new THREE.MeshStandardMaterial({
-    color: 0xc99c4a,
+    color: 0xd1aa58,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
     bumpScale: 0.035,
     normalMap: forgedMetalTex.normalMap,
     normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.34,
-    metalness: 0.9,
+    roughness: 0.26,
+    metalness: 0.94,
   });
 
   const steelMetal = new THREE.MeshStandardMaterial({
-    color: 0x9aa6b5,
+    color: 0xb5bec9,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
     bumpScale: 0.045,
     normalMap: forgedMetalTex.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.38,
-    metalness: 0.88,
+    roughness: 0.24,
+    metalness: 0.92,
   });
 
   const darkIron = new THREE.MeshStandardMaterial({
-    color: 0x3b424c,
+    color: 0x30343a,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
     bumpScale: 0.055,
     normalMap: forgedMetalTex.normalMap,
     normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.5,
-    metalness: 0.82,
+    roughness: 0.42,
+    metalness: 0.86,
   });
 
   const furTex = createFurTextures(maxAniso);
@@ -1872,6 +1915,26 @@ if (uWaterDetail > 0.05) {
     roughnessMap: furPbr.roughnessMap,
     roughness: 0.94,
     metalness: 0.01,
+  });
+
+  const chitinTex = createChitinTextures(maxAniso);
+  textures.push(
+    chitinTex.map,
+    chitinTex.bumpMap,
+    chitinTex.normalMap,
+    chitinTex.roughnessMap
+  );
+  const chitinMat = new THREE.MeshPhysicalMaterial({
+    map: chitinTex.map,
+    bumpMap: chitinTex.bumpMap,
+    bumpScale: 0.13,
+    normalMap: chitinTex.normalMap,
+    normalScale: new THREE.Vector2(0.88, 0.88),
+    roughnessMap: chitinTex.roughnessMap,
+    roughness: 0.26,
+    metalness: 0.18,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.18,
   });
 
   const trollTex = createTrollHideTextures(maxAniso);
@@ -1928,8 +1991,8 @@ if (uWaterDetail > 0.05) {
     normalMap: leatherTex.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: leatherTex.roughnessMap,
-    roughness: 0.74,
-    metalness: 0.06,
+    roughness: 0.68,
+    metalness: 0.04,
   });
 
   const chainTex = createChainmailTextures(maxAniso);
@@ -2427,6 +2490,7 @@ if (uOcclEnabled > 0.5) {
     steelMetal,
     darkIron,
     furMat,
+    chitinMat,
     trollHideMat,
     orcSkinMat,
     leatherMat,
@@ -2619,6 +2683,7 @@ if (uOcclEnabled > 0.5) {
     steelMetal,
     darkIron,
     furMat,
+    chitinMat,
     trollHideMat,
     orcSkinMat,
     leatherMat,

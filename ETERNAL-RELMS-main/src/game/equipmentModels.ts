@@ -39,6 +39,7 @@ const SHARED_RING_GEO_STD = markSharedGeo(new THREE.RingGeometry(0.55, 0.72, 24)
 const SHARED_RING_GEO_RARE = markSharedGeo(new THREE.RingGeometry(0.62, 0.84, 24));
 
 interface EquipmentAccentMats {
+  redTassel: THREE.MeshStandardMaterial;
   sunsteelBlade: THREE.MeshStandardMaterial;
   emberBlade: THREE.MeshStandardMaterial;
   legendaryCore: THREE.MeshStandardMaterial;
@@ -68,6 +69,16 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
   let cached = accentMatCache.get(libs);
   if (cached) return cached;
   cached = {
+    redTassel: markSharedMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x9f1d2b,
+        emissive: 0x4a070d,
+        emissiveIntensity: 0.18,
+        roughness: 0.72,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      })
+    ),
     sunsteelBlade: markSharedMat(
       new THREE.MeshStandardMaterial({
         color: 0xf8fafc,
@@ -508,6 +519,15 @@ export function buildWeaponMeshGroup(
     );
     stirrup.rotation.x = Math.PI / 2;
     stirrup.position.set(0, 0.02, 0.5);
+    for (const s of [-1, 1]) {
+      const limbCap = new THREE.Mesh(
+        cachedGeo(`xbow_limb_cap_${s}`, () => new THREE.SphereGeometry(0.035, 7, 5)),
+        isDawn ? libs.goldMetal : isStar ? libs.silverSteel : libs.darkIron
+      );
+      limbCap.position.set(s * 0.43, 0.03, 0.24);
+      limbCap.scale.set(0.58, 0.58, 1);
+      g.add(limbCap);
+    }
 
     const boltShaft = new THREE.Mesh(
       cachedGeo('xbow_bolt', () => new THREE.CylinderGeometry(0.012, 0.012, 0.44, 6)),
@@ -578,7 +598,21 @@ export function buildWeaponMeshGroup(
       libs.leatherMat
     );
     grip.rotation.x = Math.PI / 2;
-    g.add(shaft, tip, socket, collar, counterweight, grip);
+    grip.position.set(0, 0, 0.18);
+
+    const tasselCord = new THREE.Mesh(
+      cachedGeo('spear_tassel_cord', () => new THREE.CylinderGeometry(0.008, 0.008, 0.18, 5)),
+      acc.redTassel
+    );
+    tasselCord.rotation.x = Math.PI / 2;
+    tasselCord.position.set(0.055, -0.02, 0.78);
+    const tassel = new THREE.Mesh(
+      cachedGeo('spear_tassel', () => new THREE.ConeGeometry(0.052, 0.18, 6)),
+      acc.redTassel
+    );
+    tassel.position.set(0.055, -0.02, 0.64);
+    tassel.rotation.x = Math.PI;
+    g.add(shaft, tip, socket, collar, counterweight, grip, tasselCord, tassel);
     return { group: g, hand: 'right' };
   }
 
@@ -844,7 +878,6 @@ export function buildWeaponMeshGroup(
       weaponId === 'minotaur_executioner' ||
       weaponId === 'deathcaller_scythe';
     const isDoubleBit =
-      weaponId === 'battle_axe' ||
       weaponId === 'fire_axe' ||
       weaponId === 'war_axe' ||
       weaponId === 'skullsplitter_axe' ||
@@ -880,6 +913,17 @@ export function buildWeaponMeshGroup(
     );
     wrap.rotation.x = Math.PI / 2;
     wrap.position.set(0, 0, 0.02);
+    g.add(wrap);
+    if (weaponId === 'battle_axe') {
+      for (const zOff of [-0.09, 0.01, 0.11]) {
+        const band = new THREE.Mesh(
+          cachedGeo(`axe_grip_band_${zOff}`, () => new THREE.TorusGeometry(0.041, 0.008, 5, 10)),
+          libs.darkLeatherMat
+        );
+        band.position.set(0, 0, zOff);
+        g.add(band);
+      }
+    }
 
     const bladeMat = isFire
       ? acc.fireAxeMat
@@ -948,6 +992,15 @@ export function buildWeaponMeshGroup(
       );
       finial.position.set(0, 0, haftLen - 0.04);
       g.add(finial);
+    }
+    if (weaponId === 'battle_axe') {
+      const pommel = new THREE.Mesh(
+        cachedGeo('battle_axe_pommel', () => new THREE.SphereGeometry(0.047, 8, 6)),
+        libs.darkIron
+      );
+      pommel.scale.set(0.75, 0.75, 1);
+      pommel.position.set(0, 0, -0.24);
+      g.add(pommel);
     }
     if (isWar || weaponId === 'two_handed_axe') {
       const pommelSpike = new THREE.Mesh(
@@ -1114,10 +1167,11 @@ export function buildWeaponMeshGroup(
 
     if (isBattle || isHeavy) {
       const topSpike = new THREE.Mesh(
-        cachedGeo('hammer_top_spike', () => createBeveledSwordBladeGeo(0.24, 0.08, 0.2, 0.02)),
+        cachedGeo('hammer_back_spike', () => new THREE.ConeGeometry(isHeavy ? 0.06 : 0.048, isHeavy ? 0.24 : 0.18, 6)),
         capMat
       );
-      topSpike.position.set(0, 0, haftLen + 0.04);
+      topSpike.rotation.x = -Math.PI / 2;
+      topSpike.position.set(0, 0, haftLen - 0.28);
       g.add(topSpike);
     }
 

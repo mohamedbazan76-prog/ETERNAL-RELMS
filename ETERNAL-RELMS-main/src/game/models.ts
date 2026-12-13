@@ -18,6 +18,9 @@ import {
   createOpenHoodGeo,
   createOrganicLoftGeo,
   createTaperedTubeGeo,
+  createOrganicLatheGeo,
+  createOrganicTubeGeo,
+  createExtrudedClawGeo,
   mergeStaticChildrenByMaterial,
 } from './sculptGeo';
 import {
@@ -65,6 +68,8 @@ export interface AnimatedActorRig {
   lod?: THREE.LOD;
   lod1Object?: THREE.Object3D;
   lod2Object?: THREE.Object3D;
+  animationMixer?: THREE.AnimationMixer;
+  animationActions?: Map<string, THREE.AnimationAction>;
   attackAnim: number;
   hitAnim: number;
   deathAnim: number;
@@ -2015,6 +2020,15 @@ export function createMonsterModel(
     const ratBody = new THREE.Mesh(ratBodyGeo, ratFurMat);
     ratBody.castShadow = true;
     torsoGroup.add(ratBody);
+    const ratLatheBody = new THREE.Mesh(
+      createOrganicLatheGeo(0.29, 0.34, 1.12, 0.035, 20),
+      ratFurMat
+    );
+    ratLatheBody.rotation.x = Math.PI / 2;
+    ratLatheBody.position.set(0, 0.02, -0.05);
+    ratLatheBody.scale.set(1.08, 0.92, 1);
+    ratLatheBody.castShadow = true;
+    torsoGroup.add(ratLatheBody);
 
     // Subtle paler underbelly fur sweep
     const bellyMesh = new THREE.Mesh(
@@ -2045,6 +2059,22 @@ export function createMonsterModel(
       ratFurMat
     );
     torsoGroup.add(hackles);
+
+    for (let i = 0; i < 9; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const tuft = new THREE.Mesh(
+        new THREE.ConeGeometry(0.035 + (i % 3) * 0.006, 0.14 + (i % 4) * 0.018, 5),
+        i % 3 === 0 ? bellyFurMat : ratFurMat
+      );
+      tuft.position.set(
+        side * (0.24 + (i % 3) * 0.055),
+        0.15 + (i % 4) * 0.035,
+        -0.48 + i * 0.09
+      );
+      tuft.rotation.z = -side * (0.22 + (i % 3) * 0.08);
+      tuft.rotation.x = 0.18;
+      torsoGroup.add(tuft);
+    }
 
     // Anatomical Rodent Head (sculpted brow, full cheeks, tapered narrow muzzle, cupped ears, fine whiskers)
     const headGroup = new THREE.Group();
@@ -2150,7 +2180,7 @@ export function createMonsterModel(
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, -0.045, -0.62);
     const tailMesh = new THREE.Mesh(
-      createTaperedTubeGeo(
+      createOrganicTubeGeo(
         [
           [0, 0, 0],
           [0.05, -0.14, -0.34],
@@ -2158,9 +2188,7 @@ export function createMonsterModel(
           [0.04, -0.27, -1.16],
           [0.14, -0.22, -1.48],
         ],
-        0.058,
-        0.01,
-        18,
+        0.042,
         8
       ),
       tailLeatherMat
@@ -2209,10 +2237,13 @@ export function createMonsterModel(
       parts.push(paintVertexColor(pawGeo, 0xa88a82));
 
       for (const tx of [-0.024, 0, 0.024]) {
-        const toeGeo = new THREE.ConeGeometry(0.01, 0.052, 4);
-        toeGeo.rotateX(Math.PI / 2);
-        toeGeo.translate(tx, pawY - 0.005, pawZ + 0.06);
-        parts.push(paintVertexColor(toeGeo, 0xa88a82));
+        const toe = new THREE.Mesh(
+          createExtrudedClawGeo(0.052, 0.018, 0.012, 0.008),
+          tailLeatherMat
+        );
+        toe.position.set(tx, pawY - 0.005, pawZ + 0.06);
+        toe.rotation.x = Math.PI * 0.72;
+        p.add(toe);
       }
 
       const mergedLegGeo = mergeGeometries(parts, false) ?? parts[0];
@@ -2320,6 +2351,26 @@ export function createMonsterModel(
     const trollTorso = new THREE.Mesh(trollTorsoGeo, trollSkin);
     trollTorso.castShadow = true;
     torsoGroup.add(trollTorso);
+    const trollBelly = new THREE.Mesh(
+      createOrganicLatheGeo(0.46, 0.54, 0.92, 0.06, 18),
+      trollSkin
+    );
+    trollBelly.rotation.x = Math.PI / 2;
+    trollBelly.position.set(0, 0.22, 0.34);
+    trollBelly.scale.set(1.12, 1, 0.82);
+    trollBelly.castShadow = true;
+    torsoGroup.add(trollBelly);
+
+    for (let i = 0; i < 6; i++) {
+      const bellyPlate = new THREE.Mesh(
+        new THREE.SphereGeometry(0.09 - i * 0.004, 7, 5),
+        mossMat
+      );
+      const side = i % 2 === 0 ? -1 : 1;
+      bellyPlate.scale.set(1.2, 0.72, 0.45);
+      bellyPlate.position.set(side * (0.12 + (i % 3) * 0.07), 0.18 - i * 0.09, 0.34);
+      torsoGroup.add(bellyPlate);
+    }
 
     // Jagged mossy dorsal spine bumps & shaggy shoulder moss tufts
     for (let i = 0; i < 4; i++) {
@@ -3064,6 +3115,15 @@ export function createMonsterModel(
     );
     wolfBody.castShadow = true;
     torsoGroup.add(wolfBody);
+    const wolfLatheBody = new THREE.Mesh(
+      createOrganicLatheGeo(0.27, 0.36, 1.18, 0.025, 18),
+      wolfFur
+    );
+    wolfLatheBody.rotation.x = Math.PI / 2;
+    wolfLatheBody.position.set(0, 0.04, -0.08);
+    wolfLatheBody.scale.set(1.05, 0.94, 1);
+    wolfLatheBody.castShadow = true;
+    torsoGroup.add(wolfLatheBody);
 
     for (let i = 0; i < 7; i++) {
       const mane = new THREE.Mesh(
@@ -3090,6 +3150,19 @@ export function createMonsterModel(
       mistHalo.position.set(0, -0.56, 0.02);
       torsoGroup.add(mistHalo);
     }
+    if (!isShadowWolf) {
+      for (const s of [-1, 1]) {
+        const shoulderRuff = new THREE.Mesh(
+          new THREE.ConeGeometry(0.11, 0.42, 6),
+          maneFur
+        );
+        shoulderRuff.position.set(s * 0.22, 0.22, 0.38);
+        shoulderRuff.rotation.z = -s * 0.38;
+        shoulderRuff.rotation.x = -0.28;
+        shoulderRuff.castShadow = true;
+        torsoGroup.add(shoulderRuff);
+      }
+    }
 
     // Sculpted Lupine Head & Pointed Snout
     const headGroup = new THREE.Group();
@@ -3109,6 +3182,15 @@ export function createMonsterModel(
     );
     skull.castShadow = true;
     headGroup.add(skull);
+    const snout = new THREE.Mesh(
+      createOrganicLatheGeo(0.075, 0.12, 0.38, 0.012, 12),
+      maneFur
+    );
+    snout.rotation.x = Math.PI / 2;
+    snout.position.set(0, -0.02, 0.34);
+    snout.scale.set(0.9, 1.25, 1);
+    snout.castShadow = true;
+    headGroup.add(snout);
 
     for (const s of [-1, 1]) {
       const ear = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.24, 5), maneFur);
@@ -3146,6 +3228,15 @@ export function createMonsterModel(
       maneFur
     );
     tailPivot.add(tailMesh);
+    for (let i = 0; i < 7; i++) {
+      const tuft = new THREE.Mesh(
+        new THREE.ConeGeometry(0.075 - i * 0.006, 0.18, 6),
+        i % 2 === 0 ? maneFur : wolfFur
+      );
+      tuft.position.set(0, -0.07 - i * 0.015, -0.18 - i * 0.11);
+      tuft.rotation.x = -0.62;
+      tailPivot.add(tuft);
+    }
     torsoGroup.add(tailPivot);
     tail = tailPivot;
     body.add(torsoGroup);
@@ -3170,6 +3261,15 @@ export function createMonsterModel(
       paw.scale.set(1, 0.55, 1.35);
       paw.position.set(0, -0.64, 0.04);
       p.add(leg, paw);
+      for (let c = -1; c <= 1; c++) {
+        const claw = new THREE.Mesh(
+          createExtrudedClawGeo(0.09, 0.018, 0.012, 0.006),
+          libs.boneMat
+        );
+        claw.position.set(c * 0.035, -0.66, 0.105);
+        claw.rotation.x = Math.PI * 0.72;
+        p.add(claw);
+      }
       return p;
     };
     const fl = makeWolfLeg(-0.22, 0.36);
@@ -3604,7 +3704,7 @@ export function createMonsterModel(
         12,
         'z'
       ),
-      primaryMat
+      libs.chitinMat
     );
     thorax.castShadow = true;
 
@@ -3619,9 +3719,17 @@ export function createMonsterModel(
         14,
         'z'
       ),
-      secondaryMat
+      libs.chitinMat
     );
     abdomen.castShadow = true;
+    const abdomenLathe = new THREE.Mesh(
+      createOrganicLatheGeo(0.52, 0.68, 1.08, 0.08, 18),
+      libs.chitinMat
+    );
+    abdomenLathe.rotation.x = Math.PI / 2;
+    abdomenLathe.position.set(0, 0.86, -0.92);
+    abdomenLathe.castShadow = true;
+    torsoGroup.add(abdomenLathe);
 
     for (let i = 0; i < 5; i++) {
       const ridge = new THREE.Mesh(
@@ -3659,6 +3767,11 @@ export function createMonsterModel(
       eye2.position.set(side * 0.24, 0.74, 0.65);
       torsoGroup.add(fang, eye1, eye2);
     }
+    for (let i = 0; i < 4; i++) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(i % 2 === 0 ? 0.038 : 0.032, 7, 6), accentMat);
+      eye.position.set((i - 1.5) * 0.085, 0.82 + (i % 2) * 0.018, 0.72);
+      torsoGroup.add(eye);
+    }
     body.add(torsoGroup);
     torso = torsoGroup;
 
@@ -3669,23 +3782,28 @@ export function createMonsterModel(
       const spreadZ = (1.5 - i) * 0.26;
       for (const side of [-1, 1]) {
         const legMesh = new THREE.Mesh(
-          createTaperedTubeGeo(
+          createOrganicTubeGeo(
             [
               [side * 0.34, 0.68, zOff],
               [side * 0.92, 1.18, zOff + spreadZ * 0.5],
               [side * 1.24, 0.62, zOff + spreadZ],
               [side * 1.18, 0.02, zOff + spreadZ * 1.1],
             ],
-            0.07,
-            0.018,
-            12,
-            6
+            0.052,
+            7
           ),
-          i % 2 === 0 ? primaryMat : secondaryMat
+          libs.chitinMat
         );
         legMesh.castShadow = true;
-        if (side < 0) legGroupL.add(legMesh);
-        else legGroupR.add(legMesh);
+        const legClaw = new THREE.Mesh(
+          new THREE.ConeGeometry(0.035, 0.15, 5),
+          accentMat
+        );
+        legClaw.position.set(side * 1.18, 0.01, zOff + spreadZ * 1.1);
+        legClaw.rotation.z = side * 0.42;
+        legClaw.rotation.x = Math.PI / 2;
+        if (side < 0) legGroupL.add(legMesh, legClaw);
+        else legGroupR.add(legMesh, legClaw);
       }
     }
     body.add(legGroupL, legGroupR);
@@ -3818,21 +3936,29 @@ export function createMonsterModel(
     torsoGroup.add(leftWing, rightWing);
     wings = [leftWing, rightWing];
 
+    for (let i = 0; i < 7; i++) {
+      const dorsalScale = new THREE.Mesh(
+        new THREE.ConeGeometry(0.075 - i * 0.004, 0.22 - i * 0.012, 5),
+        i % 2 === 0 ? accentMat : secondaryMat
+      );
+      dorsalScale.position.set(0, 0.75 - i * 0.035, -0.5 + i * 0.18);
+      dorsalScale.rotation.x = -0.42;
+      torsoGroup.add(dorsalScale);
+    }
+
     // Sinuous spaded dragon tail
     tail = new THREE.Group();
     tail.position.set(0, -0.06, -0.65);
     const tailShaft = new THREE.Mesh(
-      createTaperedTubeGeo(
+      createOrganicTubeGeo(
         [
           [0, 0, 0],
           [0.08, -0.14, -0.62],
           [-0.08, -0.24, -1.25],
           [0, -0.18, -1.78],
         ],
-        0.2,
-        0.04,
-        14,
-        7
+        0.16,
+        8
       ),
       primaryMat
     );
@@ -4447,6 +4573,15 @@ export function createMonsterModel(
 
     if (isMinotaur) {
       // Heavy bovine snout + brass nose ring + sweeping bull horns + war harness
+      const chestLathe = new THREE.Mesh(
+        createOrganicLatheGeo(0.42, 0.52, 1.12, 0.08, 16),
+        skinForCreature
+      );
+      chestLathe.rotation.x = Math.PI / 2;
+      chestLathe.position.set(0, 0.74, 0.06);
+      chestLathe.scale.set(1.18, 1, 0.75);
+      chestLathe.castShadow = true;
+      torsoGroup.add(chestLathe);
       const snout = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.2, 0.28), primaryMat);
       snout.position.set(0, 0.1, 0.22);
       const noseRing = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.015, 6, 12), libs.goldMetal);

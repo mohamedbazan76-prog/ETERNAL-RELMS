@@ -2987,6 +2987,32 @@ export class GameEngine {
     dt: number,
     hitFlashColor: [number, number, number] = [0.65, 0.06, 0.04]
   ) {
+    if (rig.animationMixer) {
+      rig.animationMixer.update(dt);
+      if (rig.animationActions && rig.animationActions.size > 0) {
+        const targetState = isDead
+          ? 'death'
+          : rig.attackAnim > 0
+          ? 'attack'
+          : rig.hitAnim > 0
+          ? 'hit'
+          : moving
+          ? 'move'
+          : 'idle';
+        const targetAction = rig.animationActions.get(targetState) ?? rig.animationActions.get('idle');
+        if (targetAction) {
+          for (const action of rig.animationActions.values()) {
+            if (action === targetAction) {
+              if (!action.isRunning()) action.reset().play();
+              action.setEffectiveTimeScale(1);
+              action.setEffectiveWeight(1);
+            } else {
+              action.setEffectiveWeight(0);
+            }
+          }
+        }
+      }
+    }
     const blendDamp = 1 - Math.exp(-12 * dt);
 
     // 1. Hit reaction decay + elemental/crit emissive pulse (preserved during hit-stop when dt === 0)
