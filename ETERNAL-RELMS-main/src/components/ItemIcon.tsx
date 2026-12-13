@@ -159,10 +159,13 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'battle_axe':
         return (
           <g>
-            <line x1="8.5" y1="32.5" x2="29" y2="9" stroke="#78350f" strokeWidth="3.2" strokeLinecap="round" />
-            <path d="M21 8 Q33 6 34 18 Q28 21 22 16 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.8" />
-            <path d="M20 12 Q11 10 11 20 Q16 21 21 17 Z" fill={`url(#steel_${uid})`} stroke="#cbd5e1" strokeWidth="0.7" />
-            <circle cx="22.5" cy="15.5" r="2.4" fill="#ca8a04" />
+            <line x1="8.5" y1="32.5" x2="29" y2="9" stroke="#4a2814" strokeWidth="3.5" strokeLinecap="round" />
+            <path d="M21 8 Q33 5.5 34.5 17.5 Q28 22 21.5 16 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="0.9" />
+            <path d="M20.5 11.5 Q10.5 9.5 10 20 Q16 22 21.5 16.5 Z" fill={`url(#steel_${uid})`} stroke="#cbd5e1" strokeWidth="0.8" />
+            <line x1="23" y1="15" x2="32" y2="11" stroke="#64748b" strokeWidth="1" />
+            <line x1="21" y1="16" x2="12" y2="18" stroke="#64748b" strokeWidth="1" />
+            <circle cx="22.5" cy="15.5" r="2.6" fill="#ca8a04" stroke="#fde68a" strokeWidth="0.7" />
+            <circle cx="22.5" cy="15.5" r="0.8" fill="#78350f" />
           </g>
         );
       case 'dwarven_axe':
@@ -242,9 +245,11 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'battle_hammer':
         return (
           <g>
-            <line x1="7.5" y1="33.5" x2="30" y2="9" stroke="#5c2d16" strokeWidth="3.3" strokeLinecap="round" />
-            <rect x="18.5" y="6.5" width="15" height="9" rx="1.5" transform="rotate(42 26 11)" fill={`url(#silver_${uid})`} stroke="#f8fafc" strokeWidth="0.9" />
-            <line x1="23" y1="8.5" x2="29" y2="14" stroke="#facc15" strokeWidth="1.6" />
+            <line x1="7.5" y1="33.5" x2="30" y2="9" stroke="#5c2d16" strokeWidth="3.6" strokeLinecap="round" />
+            <path d="M20 7 L31 5.5 L34.5 9.5 L33 17 L22 18 Z" fill={`url(#silver_${uid})`} stroke="#f8fafc" strokeWidth="1" />
+            <line x1="22" y1="8" x2="32" y2="16" stroke="#64748b" strokeWidth="1" />
+            <circle cx="25" cy="12" r="2.2" fill="#facc15" stroke="#78350f" strokeWidth="0.8" />
+            <line x1="25" y1="10" x2="25" y2="14" stroke="#78350f" strokeWidth="0.8" />
           </g>
         );
       case 'skull_staff':
@@ -261,10 +266,11 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'heavy_war_hammer':
         return (
           <g>
-            <line x1="6" y1="34.5" x2="31" y2="8" stroke="#3f1d0b" strokeWidth="3.6" strokeLinecap="round" />
-            <rect x="17" y="5.5" width="17" height="10.5" rx="2" transform="rotate(42 25.5 11)" fill="#334155" stroke="#facc15" strokeWidth="1.1" />
-            <polygon points="29,4.5 32.5,5.5 30,8.5" fill="#facc15" />
-            <line x1="22" y1="8" x2="29" y2="14.5" stroke="#f59e0b" strokeWidth="1.8" />
+            <line x1="6" y1="34.5" x2="31" y2="8" stroke="#25150d" strokeWidth="4" strokeLinecap="round" />
+            <path d="M18 5 L31.5 4 L35.5 9 L33.5 17 L20 18 Z" fill="#1e293b" stroke="#facc15" strokeWidth="1.2" />
+            <circle cx="26" cy="11" r="3.2" fill="#0f172a" stroke="#f59e0b" strokeWidth="1" />
+            <circle cx="26" cy="11" r="1" fill="#fde047" />
+            <line x1="21" y1="7" x2="32" y2="15.5" stroke="#64748b" strokeWidth="1.2" />
           </g>
         );
 
@@ -301,11 +307,13 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
       case 'crossbow':
         return (
           <g>
-            <line x1="8" y1="32" x2="31" y2="9" stroke="#78350f" strokeWidth="3.4" strokeLinecap="round" />
-            <path d="M16 9 Q26 12 31 24" stroke="#94a3b8" strokeWidth="2.8" strokeLinecap="round" fill="none" />
-            <line x1="16" y1="9" x2="17" y2="23" stroke="#e2e8f0" strokeWidth="1" />
-            <line x1="17" y1="23" x2="31" y2="24" stroke="#e2e8f0" strokeWidth="1" />
-            <polygon points="33.5,6.5 28.5,8.5 31.5,11.5" fill="#cbd5e1" />
+            <line x1="8" y1="32" x2="31" y2="9" stroke="#78350f" strokeWidth="3.8" strokeLinecap="round" />
+            <rect x="13" y="12" width="5" height="20" rx="1.5" transform="rotate(45 15.5 22)" fill="#4a2814" stroke="#f59e0b" strokeWidth="0.7" />
+            <path d="M12 10 Q23 14 34 22" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" fill="none" />
+            <path d="M12 10 L17 24 L34 22" stroke="#e2e8f0" strokeWidth="0.9" fill="none" />
+            <line x1="17" y1="24" x2="31" y2="24" stroke="#475569" strokeWidth="1.2" />
+            <polygon points="35,7 29,9.5 32,13" fill="#cbd5e1" stroke="#64748b" strokeWidth="0.6" />
+            <circle cx="18" cy="21" r="1.8" fill="#facc15" />
           </g>
         );
       case 'arrows':
@@ -772,8 +780,11 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
         const isElven = item.id === 'elven_javelin';
         return (
           <g>
-            <line x1="8" y1="32" x2="27" y2="13" stroke={isElven ? '#10b981' : '#92400e'} strokeWidth="2.4" strokeLinecap="round" />
-            <polygon points="33,7 28,16 24,12" fill={isElven ? '#6ee7b7' : `url(#steel_${uid})`} stroke={isElven ? '#a7f3d0' : '#475569'} strokeWidth="0.9" />
+            <line x1="8" y1="32" x2="27" y2="13" stroke={isElven ? '#064e3b' : '#92400e'} strokeWidth="2.8" strokeLinecap="round" />
+            <path d="M34 5 L29.5 15 L24.5 12 Z" fill={isElven ? '#6ee7b7' : `url(#steel_${uid})`} stroke={isElven ? '#d1fae5' : '#475569'} strokeWidth="0.9" />
+            <line x1="29.5" y1="14" x2="34" y2="5" stroke={isElven ? '#059669' : '#94a3b8'} strokeWidth="0.8" />
+            <rect x="10.5" y="28" width="5" height="3" rx="1" transform="rotate(-45 13 29.5)" fill="#78350f" />
+            <circle cx="29.5" cy="15" r="1.4" fill={isElven ? '#10b981' : '#b45309'} />
             {isElven && <path d="M12 28 L10 24 M15 25 L11 23" stroke="#6ee7b7" strokeWidth="1.2" />}
           </g>
         );

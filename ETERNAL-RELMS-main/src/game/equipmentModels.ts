@@ -4,10 +4,12 @@ import type { ProceduralMaterialLibrary } from './materials';
 import {
   createBeveledAxeBladeGeo,
   createBeveledSwordBladeGeo,
+  createChamferedWeaponBlockGeo,
   createCurvedCapeGeo,
   createHeraldicShieldGeo,
   createOpenHoodGeo,
   createOrganicLoftGeo,
+  createSpearHeadGeo,
   createTaperedTubeGeo,
 } from './sculptGeo';
 
@@ -448,19 +450,19 @@ export function buildWeaponMeshGroup(
     const isStar = weaponId === 'starlight_crossbow';
     const stock = new THREE.Mesh(
       cachedGeo('xbow_stock', () =>
-        createOrganicLoftGeo(
-          [
-            { pos: [0, 0, -0.26], rx: 0.038, rz: 0.065 },
-            { pos: [0, 0.02, 0.06], rx: 0.045, rz: 0.052 },
-            { pos: [0, 0.025, 0.44], rx: 0.036, rz: 0.042 },
-          ],
-          8,
-          'z'
-        )
+        createChamferedWeaponBlockGeo(0.09, 0.11, 0.82, 0.018)
       ),
       isStar ? libs.obsidianSteel : isDawn ? libs.crimsonSteel : libs.timber
     );
+    stock.scale.set(1, 0.72, 1);
     stock.castShadow = true;
+
+    const cheekRail = new THREE.Mesh(
+      cachedGeo('xbow_cheek_rail', () => createChamferedWeaponBlockGeo(0.052, 0.032, 0.58, 0.008)),
+      isDawn ? libs.goldMetal : isStar ? libs.silverSteel : libs.darkIron
+    );
+    cheekRail.position.set(0, 0.066, 0.08);
+    cheekRail.castShadow = true;
 
     const prod = new THREE.Mesh(
       cachedGeo('xbow_prod', () =>
@@ -520,7 +522,12 @@ export function buildWeaponMeshGroup(
     );
     latch.position.set(0, 0.04, 0.05);
 
-    g.add(stock, prod, stringMesh, stirrup, boltShaft, latch);
+    const trigger = new THREE.Mesh(
+      cachedGeo('xbow_trigger', () => createTaperedTubeGeo([[0, -0.02, -0.02], [0, -0.12, 0.02]], 0.012, 0.008, 6, 5)),
+      isDawn ? libs.goldMetal : libs.darkIron
+    );
+    trigger.position.set(0, -0.04, -0.08);
+    g.add(stock, cheekRail, prod, stringMesh, stirrup, boltShaft, latch, trigger);
     return { group: g, hand: 'right' };
   }
 
@@ -544,16 +551,34 @@ export function buildWeaponMeshGroup(
     );
     shaft.castShadow = true;
     const tip = new THREE.Mesh(
-      cachedGeo(`spear_tip_${weaponId}`, () => createBeveledSwordBladeGeo(0.36, 0.095, 0.28, 0.016)),
+      cachedGeo(`spear_tip_v2_${weaponId}`, () => createSpearHeadGeo(0.42, 0.17, 0.12)),
       isElven ? acc.emeraldGem : libs.steelMetal
     );
-    tip.position.set(0, 0, 0.88);
+    tip.position.set(0, 0, 1.02);
+    tip.castShadow = true;
+    const socket = new THREE.Mesh(
+      cachedGeo(`spear_socket_${weaponId}`, () => new THREE.CylinderGeometry(0.045, 0.052, 0.14, 8)),
+      isElven ? libs.goldMetal : libs.darkIron
+    );
+    socket.rotation.x = Math.PI / 2;
+    socket.position.set(0, 0, 0.84);
+    const collar = new THREE.Mesh(
+      cachedGeo(`spear_collar_${weaponId}`, () => new THREE.TorusGeometry(0.055, 0.012, 5, 10)),
+      isElven ? acc.emeraldGem : libs.bronzeMetal
+    );
+    collar.position.set(0, 0, 0.74);
+    const counterweight = new THREE.Mesh(
+      cachedGeo(`spear_counterweight_${weaponId}`, () => new THREE.ConeGeometry(0.038, 0.12, 6)),
+      libs.darkIron
+    );
+    counterweight.rotation.x = -Math.PI / 2;
+    counterweight.position.set(0, 0, -0.64);
     const grip = new THREE.Mesh(
       cachedGeo('spear_grip', () => new THREE.CylinderGeometry(0.034, 0.034, 0.24, 8)),
       libs.leatherMat
     );
     grip.rotation.x = Math.PI / 2;
-    g.add(shaft, tip, grip);
+    g.add(shaft, tip, socket, collar, counterweight, grip);
     return { group: g, hand: 'right' };
   }
 
@@ -1052,18 +1077,31 @@ export function buildWeaponMeshGroup(
     haft.castShadow = true;
 
     const headMat = isHeavy ? libs.obsidianSteel : isBattle ? libs.silverSteel : libs.darkIron;
+    const capMat = isHeavy ? libs.bronzeMetal : isBattle ? libs.goldMetal : libs.steelMetal;
     const headLen = isHeavy ? 0.56 : isBattle ? 0.42 : 0.34;
     const headThickness = isHeavy ? 0.24 : isBattle ? 0.18 : 0.15;
     const hammerHead = new THREE.Mesh(
       cachedGeo(`hammer_head_${weaponId}`, () =>
-        new THREE.BoxGeometry(headLen, headThickness, headThickness)
+        createChamferedWeaponBlockGeo(headLen, headThickness, headThickness, isHeavy ? 0.028 : 0.018)
       ),
       headMat
     );
     hammerHead.position.set(0, 0, haftLen - 0.05);
     hammerHead.castShadow = true;
+    g.add(hammerHead);
 
-    const capMat = isHeavy ? libs.bronzeMetal : isBattle ? libs.goldMetal : libs.steelMetal;
+    for (const s of [-1, 1]) {
+      const strikingFace = new THREE.Mesh(
+        cachedGeo(`hammer_striking_face_${weaponId}`, () =>
+          new THREE.CylinderGeometry(headThickness * 0.42, headThickness * 0.42, 0.018, 10)
+        ),
+        capMat
+      );
+      strikingFace.rotation.z = Math.PI / 2;
+      strikingFace.position.set(s * (headLen * 0.5 + 0.012), 0, haftLen - 0.05);
+      g.add(strikingFace);
+    }
+
     const capGeo = cachedGeo(`hammer_cap_${weaponId}`, () =>
       new THREE.CylinderGeometry(headThickness * 0.58, headThickness * 0.52, 0.055, 6)
     );

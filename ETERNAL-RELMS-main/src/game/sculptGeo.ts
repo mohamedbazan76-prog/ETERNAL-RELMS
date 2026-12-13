@@ -182,6 +182,60 @@ export function createOrganicLoftGeo(
   return geo;
 }
 
+/** Reusable chamfered-block geometry for war hammers and crossbow stocks. */
+export function createChamferedWeaponBlockGeo(
+  width: number,
+  height: number,
+  depth: number,
+  bevel = 0.018
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width * 0.5 + bevel, -height * 0.5);
+  shape.lineTo(width * 0.5 - bevel, -height * 0.5);
+  shape.lineTo(width * 0.5, -height * 0.5 + bevel);
+  shape.lineTo(width * 0.5, height * 0.5 - bevel);
+  shape.lineTo(width * 0.5 - bevel, height * 0.5);
+  shape.lineTo(-width * 0.5 + bevel, height * 0.5);
+  shape.lineTo(-width * 0.5, height * 0.5 - bevel);
+  shape.lineTo(-width * 0.5, -height * 0.5 + bevel);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 1,
+    curveSegments: 4,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Reusable leaf-shaped spear head with a fuller ridge and compact socket. */
+export function createSpearHeadGeo(length: number, width: number, socketLength = 0.14): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width * 0.16, -length * 0.5);
+  shape.quadraticCurveTo(-width * 0.58, -length * 0.08, -width * 0.5, length * 0.32);
+  shape.quadraticCurveTo(-width * 0.18, length * 0.58, 0, length * 0.5);
+  shape.quadraticCurveTo(width * 0.18, length * 0.58, width * 0.5, length * 0.32);
+  shape.quadraticCurveTo(width * 0.58, -length * 0.08, width * 0.16, -length * 0.5);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: width * 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -width * 0.17);
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0, socketLength);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Open-front sculpted medieval cowl / ranger hood wrapping back, crown, and cheeks
  * while leaving the face (+Z) completely open and clearly visible.

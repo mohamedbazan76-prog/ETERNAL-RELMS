@@ -3065,6 +3065,17 @@ export function createMonsterModel(
     wolfBody.castShadow = true;
     torsoGroup.add(wolfBody);
 
+    for (let i = 0; i < 7; i++) {
+      const mane = new THREE.Mesh(
+        new THREE.ConeGeometry(0.075 - i * 0.004, 0.24 - i * 0.012, 5),
+        maneFur
+      );
+      mane.position.set(0, 0.22, 0.28 - i * 0.13);
+      mane.rotation.x = -0.48;
+      mane.castShadow = true;
+      torsoGroup.add(mane);
+    }
+
     if (isShadowWolf) {
       // Razor-sharp obsidian & violet dorsal shadow spines + low spectral mist halo
       for (let i = 0; i < 5; i++) {
@@ -3612,6 +3623,16 @@ export function createMonsterModel(
     );
     abdomen.castShadow = true;
 
+    for (let i = 0; i < 5; i++) {
+      const ridge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.9 - i * 0.1, 0.035, 0.055),
+        i % 2 === 0 ? accentMat : secondaryMat
+      );
+      ridge.position.set(0, 1.12 - i * 0.08, -1.12 + i * 0.19);
+      ridge.rotation.x = -0.12;
+      torsoGroup.add(ridge);
+    }
+
     const hourglass = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), accentMat);
     hourglass.scale.set(0.85, 0.36, 1.45);
     hourglass.position.set(0, 1.44, -0.74);
@@ -4029,6 +4050,26 @@ export function createMonsterModel(
           torsoGroup.add(sp);
         }
       }
+      if (templateId === 'crypt_ghoul') {
+        for (let i = 0; i < 3; i++) {
+          const tendon = new THREE.Mesh(
+            createTaperedTubeGeo(
+              [
+                [0, 0.68 - i * 0.13, 0.2],
+                [0.12, 0.48 - i * 0.11, 0.3],
+                [0.08, 0.28 - i * 0.08, 0.24],
+              ],
+              0.018,
+              0.008,
+              5,
+              4
+            ),
+            secondaryMat
+          );
+          tendon.castShadow = true;
+          torsoGroup.add(tendon);
+        }
+      }
       if (isUndeadKnight) {
         // Armored gothic death-knight cuirass frame, glowing cyan soul-core, gilded belt & tattered cape
         const cuirass = new THREE.Mesh(
@@ -4382,6 +4423,26 @@ export function createMonsterModel(
         fang.position.set(s * 0.075, 0.08, 0.22);
         headGroup.add(ear, fang);
       }
+      for (let i = 0; i < 5; i++) {
+        const crest = new THREE.Mesh(
+          new THREE.ConeGeometry(0.035, 0.14 - i * 0.012, 5),
+          templateId === 'goblin_shaman' ? accentMat : secondaryMat
+        );
+        crest.position.set(0, 0.34 + i * 0.035, -0.02 - i * 0.025);
+        crest.rotation.x = -0.18;
+        headGroup.add(crest);
+      }
+      const scrapPauldron = new THREE.Mesh(
+        createOrganicLoftGeo(
+          [
+            { pos: [-0.34, 0.58, 0], rx: 0.16, rz: 0.14 },
+            { pos: [-0.42, 0.68, 0.02], rx: 0.12, rz: 0.12 },
+          ],
+          7
+        ),
+        libs.darkIron
+      );
+      torsoGroup.add(scrapPauldron);
     }
 
     if (isMinotaur) {
@@ -4418,6 +4479,20 @@ export function createMonsterModel(
       harness.rotation.x = Math.PI / 2;
       harness.position.y = 0.62;
       torsoGroup.add(harness);
+      for (const s of [-1, 1]) {
+        const shoulderPlate = new THREE.Mesh(
+          createOrganicLoftGeo(
+            [
+              { pos: [s * 0.42, 0.62, 0], rx: 0.22, rz: 0.16 },
+              { pos: [s * 0.52, 0.76, 0], rx: 0.16, rz: 0.14 },
+            ],
+            8
+          ),
+          libs.bronzeMetal
+        );
+        shoulderPlate.castShadow = true;
+        torsoGroup.add(shoulderPlate);
+      }
     }
 
     if (isVampire) {
@@ -4593,6 +4668,20 @@ export function createMonsterModel(
 
     leftArm = makeSculptedLimb(-0.48, 0.7, isSkeleton ? 0.065 : isTitanSized ? 0.18 : 0.125, 0.72, skinForCreature);
     rightArm = makeSculptedLimb(0.48, 0.7, isSkeleton ? 0.065 : isTitanSized ? 0.18 : 0.125, 0.72, skinForCreature);
+
+    if (templateId === 'crypt_ghoul') {
+      for (const arm of [leftArm, rightArm]) {
+        for (let i = -1; i <= 1; i++) {
+          const claw = new THREE.Mesh(
+            new THREE.ConeGeometry(0.024, 0.18, 5),
+            libs.boneMat
+          );
+          claw.position.set(i * 0.055, -0.68, 0.22);
+          claw.rotation.x = Math.PI / 2;
+          arm.add(claw);
+        }
+      }
+    }
 
     if (isUndeadKnight) {
       const towerShield = new THREE.Mesh(
