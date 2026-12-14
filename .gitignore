@@ -10,3 +10,5 @@ data/
 *.zip
 .env*
 !.env.example
+ETERNAL-REALMS-main/
+ETERNAL-RELMS-main/
