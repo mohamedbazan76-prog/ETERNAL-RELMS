@@ -618,14 +618,14 @@ const SpellActionStrip: React.FC<{
               groupCooldowns[sp.cooldownGroup] || 0
             );
             const cdSec = Math.max(0, Math.ceil((readyAt - nowMs) / 1000));
-            const levelLocked = level < sp.minLevel;
+            const levelLocked = level < sp.requiredLevel;
             const accent = getSpellAccent(sp);
             return (
               <button
                 key={sp.id}
                 type="button"
                 data-testid={`spell-btn-${sp.id}`}
-                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.minLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}`}
+                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.requiredLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}`}
                 disabled={levelLocked || mp < sp.manaCost || cdSec > 0}
                 onClick={() => onCastSpell(sp.id)}
                 className={`relative flex h-9 min-w-[38px] sm:h-10 sm:min-w-[44px] flex-col items-center justify-center rounded-lg border ${accent.border} bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md disabled:opacity-45 active:scale-95 overflow-hidden`}
@@ -638,7 +638,7 @@ const SpellActionStrip: React.FC<{
                   {sp.shortLabel}
                 </span>
                 <span className="font-mono-num text-[7px] sm:text-[7.5px] text-sky-300 leading-none">
-                  {levelLocked ? `Lv.${sp.minLevel}` : `${sp.manaCost}mp`}
+                  {levelLocked ? `Lv.${sp.requiredLevel}` : `${sp.manaCost}mp`}
                 </span>
                 {cdSec > 0 && (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-amber-300">

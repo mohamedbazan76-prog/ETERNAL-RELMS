@@ -55,6 +55,7 @@ import {
   getUtcDateKey,
   getZoneAt,
   isHighRarity,
+  isAllowedGameplayRewardItem,
   isInSafeZone,
   levelFromXp,
   migrateLegacyEquipment,
@@ -338,7 +339,7 @@ function loadWorldStateSync() {
               migratedAnyOnBoot = true;
               continue;
             }
-            if (!ITEMS[it.itemId]) continue;
+            if (!isAllowedGameplayRewardItem(ITEMS[it.itemId])) continue;
             const maxStack = getItemMaxStack(ITEMS[it.itemId]);
             const qty = Math.max(1, Math.min(maxStack, Math.floor(Number(it.qty) || 1)));
             validItems.push({
@@ -1195,6 +1196,38 @@ function addItemToBackpack(
   return addItemToList(char.backpack, getMaxBackpackSlots(char), itemId, qty, preserveUid);
 }
 
+function returnClassRestrictedEquipment(char: CharacterData, playerId: string): {
+  moved: string[];
+  retained: string[];
+} {
+  const equipUids = getOrInitEquipUids(playerId, char);
+  const moved: string[] = [];
+  const retained: string[] = [];
+  for (const slot of VALID_EQUIP_SLOTS) {
+    const itemId = char.equipment[slot];
+    if (!itemId) continue;
+    const def = ITEMS[itemId];
+    if (!def || canEquipItem({ level: 300, vocation: char.vocation }, def).ok) continue;
+    const qty = slot === 'ammo' ? Math.max(1, char.ammoCount || 1) : 1;
+    const uid = equipUids[slot] || nextId('inst');
+    if (!addItemToBackpack(char, itemId, qty, true, uid)) {
+      retained.push(def.name);
+      appendAuditLog(
+        'legacy_class_equipment_retained',
+        char.name,
+        `Could not return ${itemId} from ${slot} to the backpack because it is full.`,
+        'warn'
+      );
+      continue;
+    }
+    delete char.equipment[slot];
+    delete equipUids[slot];
+    if (slot === 'ammo') char.ammoCount = 0;
+    moved.push(def.name);
+  }
+  return { moved, retained };
+}
+
 function consumeItemFromBackpack(char: CharacterData, itemId: string, qty = 1): boolean {
   const idx = char.backpack.findIndex((s) => s.itemId === itemId && s.qty >= qty);
   if (idx === -1) return false;
@@ -1257,7 +1290,7 @@ function applyDailyLoginReward(char: CharacterData, now = Date.now()): DailyLogi
   const grantedItems: { itemId: string; name: string; qty: number }[] = [];
   for (const rewardItem of tier.items) {
     const def = ITEMS[rewardItem.itemId];
-    if (!def) continue;
+    if (!isAllowedGameplayRewardItem(def)) continue;
     const addedToBag = addItemToBackpack(char, rewardItem.itemId, rewardItem.qty, true);
     if (!addedToBag) {
       addItemToList(char.depot, 40, rewardItem.itemId, rewardItem.qty);
@@ -1347,7 +1380,9 @@ function completeQuestAtomically(p: ServerPlayer, qDef: QuestDef): boolean {
   const rewardQty = Math.max(1, qDef.rewardItemQty || 1);
   p.char.gold += qDef.rewardGold;
   grantXp(p, qDef.rewardXp);
-  addItemToBackpack(p.char, qDef.rewardItemId, rewardQty);
+  const rewardItem = ITEMS[qDef.rewardItemId];
+  const receivedItem =
+    isAllowedGameplayRewardItem(rewardItem) && addItemToBackpack(p.char, qDef.rewardItemId, rewardQty);
 
   pendingEffects.push({
     id: nextId('fx'),
@@ -1360,10 +1395,12 @@ function completeQuestAtomically(p: ServerPlayer, qDef: QuestDef): boolean {
     text: `QUEST DONE!`,
   });
 
-  const itemName = ITEMS[qDef.rewardItemId]?.name || qDef.rewardItemId;
+  const itemRewardText = receivedItem
+    ? ` & ${rewardQty}x ${rewardItem.name}`
+    : '';
   sendSystemMessage(
     p,
-    `Quest completed: ${qDef.title}! Received ${qDef.rewardXp} XP, ${qDef.rewardGold} gp & ${rewardQty}x ${itemName}.`,
+    `Quest completed: ${qDef.title}! Received ${qDef.rewardXp} XP and ${qDef.rewardGold} gp${itemRewardText}.`,
     'system'
   );
   p.dirtySync = true;
@@ -1611,7 +1648,7 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   const gold = Math.max(1, Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate));
   const droppedItems: WorldLootItem[] = [];
   for (const entry of tpl.lootTable) {
-    if (!ITEMS[entry.itemId]) continue;
+    if (!isAllowedGameplayRewardItem(ITEMS[entry.itemId])) continue;
     if (Math.random() <= Math.min(0.98, entry.chance * cfgRate.lootRate)) {
       droppedItems.push({ uid: nextId('inst'), itemId: entry.itemId, qty: 1 });
     }
@@ -1620,7 +1657,9 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   if (tpl.isBoss) {
     const hasHigh = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
     if (!hasHigh) {
-      const rarePool = tpl.lootTable.filter((e) => isHighRarity(ITEMS[e.itemId]?.rarity));
+      const rarePool = tpl.lootTable.filter(
+        (e) => isAllowedGameplayRewardItem(ITEMS[e.itemId]) && isHighRarity(ITEMS[e.itemId]?.rarity)
+      );
       if (rarePool.length > 0) {
         const pick = rarePool[randInt(0, rarePool.length - 1)];
         droppedItems.push({ uid: nextId('inst'), itemId: pick.itemId, qty: 1 });
@@ -1636,6 +1675,7 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
       step &&
       step.type === 'collect_item' &&
       step.targetItemId &&
+      isAllowedGameplayRewardItem(ITEMS[step.targetItemId]) &&
       step.targetMonsterIds?.includes(m.templateId) &&
       !droppedItems.some((it) => it.itemId === step.targetItemId)
     ) {
@@ -1880,7 +1920,7 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
       const itemId = victim.char.equipment[slot];
       if (!itemId) continue;
       const def = ITEMS[itemId];
-      if (def?.droppable === false) continue;
+      if (def?.droppable === false || !isAllowedGameplayRewardItem(def)) continue;
       if (Math.random() < equipDropChance) {
         const uid = equipUids[slot] || nextId('inst');
         const qty = slot === 'ammo' ? Math.max(1, victim.char.ammoCount || 1) : 1;
@@ -1896,7 +1936,7 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
       const removedSlots = victim.char.backpack.splice(0, victim.char.backpack.length);
       for (const slot of removedSlots) {
         const def = ITEMS[slot.itemId];
-        if (def?.droppable === false) {
+        if (def?.droppable === false || !isAllowedGameplayRewardItem(def)) {
           victim.char.backpack.push(slot);
           continue;
         }
@@ -2234,8 +2274,8 @@ function executeCastSpell(p: ServerPlayer, spellId: string) {
     sendSystemMessage(p, `Your vocation cannot cast "${spell.words}".`, 'combat');
     return;
   }
-  if (p.char.level < spell.minLevel) {
-    sendSystemMessage(p, `Requires Level ${spell.minLevel} to cast "${spell.words}".`, 'combat');
+  if (p.char.level < spell.requiredLevel) {
+    sendSystemMessage(p, `Requires Level ${spell.requiredLevel} to cast "${spell.words}".`, 'combat');
     return;
   }
   const now = Date.now();
@@ -4110,6 +4150,7 @@ export class ErrorOverlay {}
         let sp: ServerPlayer;
         let dailyReward: DailyLoginRewardPacket | null = null;
         let pendingRuneNotice = null as ReturnType<typeof sanitizeRuneCompensationNotice>;
+        let classEquipmentMigration = { moved: [] as string[], retained: [] as string[] };
 
         if (prevConn && !allowReset) {
           if (prevConn.ws !== ws && prevConn.ws.readyState === WebSocket.OPEN) {
@@ -4148,6 +4189,7 @@ export class ErrorOverlay {}
             playerId: requestedId,
             onAudit: appendAuditLog,
           });
+          classEquipmentMigration = returnClassRestrictedEquipment(prevConn.char, requestedId);
           pendingRuneNotice = sanitizeRuneCompensationNotice(prevConn.char.runeCompensationNotice);
           prevConn.char.runeCompensationNotice = null;
           dailyReward = applyDailyLoginReward(prevConn.char, nowJoin);
@@ -4157,6 +4199,7 @@ export class ErrorOverlay {}
         } else {
           playerId = requestedId;
           updateCharacterLoginTimestamp(requestedId);
+          classEquipmentMigration = returnClassRestrictedEquipment(mergedChar, requestedId);
           pendingRuneNotice = sanitizeRuneCompensationNotice(mergedChar.runeCompensationNotice);
           mergedChar.runeCompensationNotice = null;
           dailyReward = applyDailyLoginReward(mergedChar, nowJoin);
@@ -4265,6 +4308,20 @@ export class ErrorOverlay {}
             `Daily Login Reward (Day ${dailyReward.streak} Streak): +${dailyReward.gold} gp${
               itemSummary ? ` and ${itemSummary}` : ''
             }!`,
+            'system'
+          );
+        }
+        if (classEquipmentMigration.moved.length > 0) {
+          sendSystemMessage(
+            sp,
+            `Returned class-restricted equipment to your Backpack: ${classEquipmentMigration.moved.join(', ')}.`,
+            'system'
+          );
+        }
+        if (classEquipmentMigration.retained.length > 0) {
+          sendSystemMessage(
+            sp,
+            `Your Backpack is full, so these previously equipped items remain equipped for now: ${classEquipmentMigration.retained.join(', ')}. Free space and reconnect to move them.`,
             'system'
           );
         }
@@ -4799,12 +4856,11 @@ export class ErrorOverlay {}
             const fishLvl = p.char.skills.fishing?.level ?? 10;
             const catchChance = Math.min(0.88, 0.42 + (fishLvl - 10) * 0.015);
             if (Math.random() <= catchChance) {
-              const catchId = fishLvl >= 13 && Math.random() < 0.1 ? 'golden_fish' : 'fish';
-              if (addItemToBackpack(p.char, catchId, 1)) {
-                sendSystemMessage(p, `You reeled in a ${ITEMS[catchId].name}!`, 'system');
-              } else {
-                sendSystemMessage(p, `You hooked a ${ITEMS[catchId].name}, but lacked Capacity/Backpack space.`, 'system');
-              }
+              sendSystemMessage(
+                p,
+                'Your cast yielded no permitted item reward. Your Fishing skill still advanced.',
+                'system'
+              );
             } else {
               sendSystemMessage(p, 'You cast your line into the water... a nibble, but nothing bit.', 'system');
             }
@@ -5202,6 +5258,10 @@ export class ErrorOverlay {}
           const itemId = typeof msg.itemId === 'string' ? msg.itemId : '';
           const def = ITEMS[itemId];
           if (!def) return;
+          if (!isAllowedGameplayRewardItem(def)) {
+            sendSystemMessage(p, 'This item is not available in shops.', 'system');
+            return;
+          }
           const maxBatch = def.stackable ? 100 : 10;
           const qty = Math.max(1, Math.min(maxBatch, Math.floor(Number(msg.qty) || 1)));
           const cost = def.price * qty;
@@ -5236,6 +5296,10 @@ export class ErrorOverlay {}
           const slot = p.char.backpack[idx];
           const def = ITEMS[slot.itemId];
           if (!def) return;
+          if (!isAllowedGameplayRewardItem(def)) {
+            sendSystemMessage(p, 'This item is not available for sale.', 'system');
+            return;
+          }
           const sellPrice = getItemSellValue(def);
           p.char.gold += sellPrice;
           slot.qty -= 1;
@@ -5372,17 +5436,17 @@ export class ErrorOverlay {}
               actionHint = 'open_shop';
               reply =
                 npc.id === 'npc-aether-merchant'
-                  ? 'Finest Aetherport armaments, supplies, and rare Darkwood wares! Opening the Grand Market stall.'
+                  ? 'Finest Aetherport armaments and combat potions! Opening the Grand Market stall.'
                   : npc.id === 'npc-solis-merchant'
-                  ? 'Fine coastal staves, hunter bows, potions, and sea supplies! Opening Solis Bazaar wares for you.'
-                  : 'Finest blades, potions, and fishing rods in Eldoria! Opening Armory wares for you.';
+                  ? 'Fine coastal armaments and health and mana potions! Opening Solis Bazaar wares for you.'
+                  : 'Finest blades and combat potions in Eldoria! Opening Armory wares for you.';
             } else if (kw.includes('fish')) {
               reply =
                 npc.id === 'npc-aether-merchant'
                   ? 'Aetherport\'s grand harbor piers and Grand Canal bridge teem with coastal catch — bring your Willow Fishing Rod!'
                   : npc.id === 'npc-solis-merchant'
-                  ? 'Cast a Willow Fishing Rod off Port Solis Pier into the Azure Sea for Golden Fish and fresh trout!'
-                  : 'Take a Willow Fishing Rod to the Central Fountain, Bastion Moat, or Ember River! Fresh trout restore HP and Mana.';
+                  ? 'Fishing still trains your skill, but food is no longer included in the reward pool.'
+                  : 'Fishing still trains your skill, but food is no longer included in the reward pool.';
             } else if (kw === 'bye') {
               reply = 'Coin well spent saves lives on the hunt!';
             } else {
@@ -5710,12 +5774,11 @@ export class ErrorOverlay {}
           const fishLvl = p.char.skills.fishing?.level ?? 10;
           const catchChance = Math.min(0.88, 0.42 + (fishLvl - 10) * 0.015);
           if (Math.random() <= catchChance) {
-            const catchId = fishLvl >= 13 && Math.random() < 0.1 ? 'golden_fish' : 'fish';
-            if (addItemToBackpack(p.char, catchId, 1)) {
-              sendSystemMessage(p, `You reeled in a ${ITEMS[catchId].name}!`, 'system');
-            } else {
-              sendSystemMessage(p, `Hooked a ${ITEMS[catchId].name}, but lacked Capacity/Backpack space.`, 'system');
-            }
+            sendSystemMessage(
+              p,
+              'Your cast yielded no permitted item reward. Your Fishing skill still advanced.',
+              'system'
+            );
           } else {
             sendSystemMessage(p, 'Cast your line into the water... a nibble, but nothing bit.', 'system');
           }

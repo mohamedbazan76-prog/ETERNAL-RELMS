@@ -94,7 +94,7 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
   const vocationSpells = useMemo(() => {
     return Object.values(SPELLS)
       .filter((s) => s.vocations.includes(vocationId))
-      .sort((a, b) => a.minLevel - b.minLevel);
+      .sort((a, b) => a.requiredLevel - b.requiredLevel);
   }, [vocationId]);
 
   const vocationWeapons = useMemo(() => {
@@ -370,7 +370,7 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
                       </p>
                     </div>
                     <span className="rounded-md border border-slate-700 bg-[#090e14] px-2.5 py-1 font-mono-num text-xs font-bold text-amber-300">
-                      Lv. {sp.minLevel}
+                      Lv. {sp.requiredLevel}
                     </span>
                   </div>
 

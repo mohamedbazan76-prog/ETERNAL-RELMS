@@ -304,7 +304,6 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackIntervalMs: 2000,
     primarySkill: 'magic',
     startingWeapon: 'wand_of_vortex',
-    startingShield: 'wooden_shield',
     startingArmor: 'blue_robe',
     spells: ['exura', 'exori_vis', 'exori_flam', 'utamo_vita', 'exevo_flam_hur', 'exevo_mas_flam', 'exevo_vis_lux', 'exori_mort', 'exevo_gran_mas_flam'],
   },
@@ -328,7 +327,6 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackIntervalMs: 2000,
     primarySkill: 'magic',
     startingWeapon: 'snakebite_rod',
-    startingShield: 'wooden_shield',
     startingArmor: 'blue_robe',
     spells: ['exura', 'exori_frigo', 'exevo_frigo_hur', 'exura_sio', 'exevo_tera_hur', 'exura_gran_mas_res', 'exevo_mas_frigo', 'exevo_gran_mas_tera'],
   },
@@ -336,7 +334,7 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     id: 'paladin',
     name: 'Paladin',
     title: 'Sacred Marksman',
-    description: 'Agile distance hunter commanding the longest range (7.2–8.4m) with bows, crossbows, spears, and throwing blades.',
+    description: 'Holy frontline warrior wielding swords, axes, hammers, and shields in heavy armor.',
     accentHex: '#eab308',
     cloakColor: 0x2e4a7d,
     armorColor: 0x5c4734,
@@ -351,8 +349,8 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackRange: 7.6,
     attackIntervalMs: 2000,
     primarySkill: 'distance',
-    startingWeapon: 'elvish_bow',
-    startingArmor: 'studded_armor',
+    startingWeapon: 'spike_sword',
+    startingArmor: 'plate_armor',
     spells: ['exura', 'exori_con', 'utani_hur', 'exori_san', 'exevo_mas_san', 'utamo_san', 'exori_gran_con'],
   },
 };
@@ -404,6 +402,7 @@ export interface ItemDef {
   attack?: number;
   defense?: number;
   armor?: number;
+  armorClass?: 'cloth' | 'light' | 'heavy';
   magicBonus?: number;
   healingBonus?: number;
   manaBonus?: number;
@@ -502,32 +501,32 @@ export const ITEMS: Record<string, ItemDef> = {
   mastermind_shield: { id: 'mastermind_shield', name: 'Aegis of Eldoria', category: 'shield', subType: 'shield', slot: 'shield', defense: 43, minLevel: 14, rarity: 'epic', price: 2800, weight: 58, description: 'Legendary gilded tower shield of Eldoria kings.' },
 
   // Helmets
-  leather_helmet: { id: 'leather_helmet', name: 'Leather Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 4, minLevel: 1, rarity: 'common', price: 45, weight: 14, description: 'Supple stitched scouting leather helm.' },
-  iron_helmet: { id: 'iron_helmet', name: 'Iron Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 6, minLevel: 2, rarity: 'common', price: 130, weight: 22, description: 'Forged iron spangenhelm with nasal guard.' },
-  steel_helmet: { id: 'steel_helmet', name: 'Steel Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 8, minLevel: 5, rarity: 'uncommon', price: 360, weight: 26, description: 'Polished steel barbute helm with cheek plates.' },
-  crown_helmet: { id: 'crown_helmet', name: 'Sovereign Helm', category: 'head', subType: 'helmet', slot: 'head', armor: 9, magicBonus: 1, minLevel: 8, rarity: 'rare', price: 780, weight: 28, description: 'Royal silver-crested war helm.' },
-  knight_helmet: { id: 'knight_helmet', name: 'Knight Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 11, minLevel: 10, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 1100, weight: 32, description: 'Plumed full-visor knightly helm trimmed in brass.' },
+  leather_helmet: { id: 'leather_helmet', name: 'Leather Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 4, armorClass: 'light', minLevel: 1, rarity: 'common', price: 45, weight: 14, description: 'Supple stitched scouting leather helm.' },
+  iron_helmet: { id: 'iron_helmet', name: 'Iron Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 6, armorClass: 'heavy', minLevel: 2, rarity: 'common', price: 130, weight: 22, description: 'Forged iron spangenhelm with nasal guard.' },
+  steel_helmet: { id: 'steel_helmet', name: 'Steel Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 8, armorClass: 'heavy', minLevel: 5, rarity: 'uncommon', price: 360, weight: 26, description: 'Polished steel barbute helm with cheek plates.' },
+  crown_helmet: { id: 'crown_helmet', name: 'Sovereign Helm', category: 'head', subType: 'helmet', slot: 'head', armor: 9, magicBonus: 1, armorClass: 'heavy', minLevel: 8, rarity: 'rare', price: 780, weight: 28, description: 'Royal silver-crested war helm.' },
+  knight_helmet: { id: 'knight_helmet', name: 'Knight Helmet', category: 'head', subType: 'helmet', slot: 'head', armor: 11, armorClass: 'heavy', minLevel: 10, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 1100, weight: 32, description: 'Plumed full-visor knightly helm trimmed in brass.' },
 
   // Armor
-  leather_armor: { id: 'leather_armor', name: 'Leather Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 7, minLevel: 1, rarity: 'common', price: 75, weight: 36, description: 'Boiled leather jerkin with brass chest buckles.' },
-  studded_armor: { id: 'studded_armor', name: 'Ranger Brigandine', category: 'armor', subType: 'armor', slot: 'armor', armor: 9, minLevel: 1, rarity: 'common', price: 120, weight: 48, description: 'Reinforced studded ranger brigandine.' },
-  chain_armor: { id: 'chain_armor', name: 'Chain Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 11, minLevel: 2, rarity: 'common', price: 195, weight: 58, description: 'Interlocked steel mail hauberk over padded gambeson.' },
-  scale_armor: { id: 'scale_armor', name: 'Scale Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 13, minLevel: 4, rarity: 'uncommon', price: 350, weight: 68, description: 'Overlapping bronze-trimmed lamellar scales guarding vital organs.' },
-  plate_armor: { id: 'plate_armor', name: 'Plate Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 14, minLevel: 1, rarity: 'common', price: 240, weight: 76, description: 'Standard steel breastplate of the Eldoria guard.' },
-  blue_robe: { id: 'blue_robe', name: 'Astral Silk Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 10, magicBonus: 4, minLevel: 1, allowedVocations: ['sorcerer', 'druid'], rarity: 'uncommon', price: 460, weight: 22, description: 'Featherlight enchanted silk amplifying spellcraft.' },
-  knight_armor: { id: 'knight_armor', name: 'Knight Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 18, minLevel: 8, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 980, weight: 82, description: 'Ornate burnished knightly cuirass forged with gold filigree.' },
-  dragon_armor: { id: 'dragon_armor', name: 'Dragon Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 21, minLevel: 14, rarity: 'epic', price: 2450, weight: 84, description: 'Crimson drake-forged plate crowned with horned shoulder crests.' },
-  dragon_scale_mail: { id: 'dragon_scale_mail', name: 'Wyrmscale Hauberk', category: 'armor', subType: 'armor', slot: 'armor', armor: 23, minLevel: 16, rarity: 'epic', price: 3400, weight: 85, description: 'Interlocking emerald drake scales of unmatched resilience.' },
+  leather_armor: { id: 'leather_armor', name: 'Leather Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 7, armorClass: 'light', minLevel: 1, rarity: 'common', price: 75, weight: 36, description: 'Boiled leather jerkin with brass chest buckles.' },
+  studded_armor: { id: 'studded_armor', name: 'Ranger Brigandine', category: 'armor', subType: 'armor', slot: 'armor', armor: 9, armorClass: 'light', minLevel: 1, rarity: 'common', price: 120, weight: 48, description: 'Reinforced studded ranger brigandine.' },
+  chain_armor: { id: 'chain_armor', name: 'Chain Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 11, armorClass: 'heavy', minLevel: 2, rarity: 'common', price: 195, weight: 58, description: 'Interlocked steel mail hauberk over padded gambeson.' },
+  scale_armor: { id: 'scale_armor', name: 'Scale Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 13, armorClass: 'heavy', minLevel: 4, rarity: 'uncommon', price: 350, weight: 68, description: 'Overlapping bronze-trimmed lamellar scales guarding vital organs.' },
+  plate_armor: { id: 'plate_armor', name: 'Plate Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 14, armorClass: 'heavy', minLevel: 1, rarity: 'common', price: 240, weight: 76, description: 'Standard steel breastplate of the Eldoria guard.' },
+  blue_robe: { id: 'blue_robe', name: 'Astral Silk Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 10, magicBonus: 4, armorClass: 'cloth', minLevel: 1, allowedVocations: ['sorcerer', 'druid'], rarity: 'uncommon', price: 460, weight: 22, description: 'Featherlight enchanted silk amplifying spellcraft.' },
+  knight_armor: { id: 'knight_armor', name: 'Knight Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 18, armorClass: 'heavy', minLevel: 8, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 980, weight: 82, description: 'Ornate burnished knightly cuirass forged with gold filigree.' },
+  dragon_armor: { id: 'dragon_armor', name: 'Dragon Armor', category: 'armor', subType: 'armor', slot: 'armor', armor: 21, armorClass: 'heavy', minLevel: 14, rarity: 'epic', price: 2450, weight: 84, description: 'Crimson drake-forged plate crowned with horned shoulder crests.' },
+  dragon_scale_mail: { id: 'dragon_scale_mail', name: 'Wyrmscale Hauberk', category: 'armor', subType: 'armor', slot: 'armor', armor: 23, armorClass: 'heavy', minLevel: 16, rarity: 'epic', price: 3400, weight: 85, description: 'Interlocking emerald drake scales of unmatched resilience.' },
 
   // Legs
-  leather_legs: { id: 'leather_legs', name: 'Leather Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 4, minLevel: 1, rarity: 'common', price: 65, weight: 22, description: 'Cured hide leg guards reinforced with knee straps.' },
-  plate_legs: { id: 'plate_legs', name: 'Plate Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 8, minLevel: 1, rarity: 'common', price: 180, weight: 42, description: 'Articulated steel greaves.' },
-  knight_legs: { id: 'knight_legs', name: 'Knight Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 11, minLevel: 8, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 820, weight: 46, description: 'Fluted knightly cuisses and poleyns gilded in gold.' },
+  leather_legs: { id: 'leather_legs', name: 'Leather Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 4, armorClass: 'light', minLevel: 1, rarity: 'common', price: 65, weight: 22, description: 'Cured hide leg guards reinforced with knee straps.' },
+  plate_legs: { id: 'plate_legs', name: 'Plate Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 8, armorClass: 'heavy', minLevel: 1, rarity: 'common', price: 180, weight: 42, description: 'Articulated steel greaves.' },
+  knight_legs: { id: 'knight_legs', name: 'Knight Legs', category: 'legs', subType: 'legs', slot: 'legs', armor: 11, armorClass: 'heavy', minLevel: 8, allowedVocations: ['knight', 'paladin'], rarity: 'rare', price: 820, weight: 46, description: 'Fluted knightly cuisses and poleyns gilded in gold.' },
 
   // Boots
-  leather_boots: { id: 'leather_boots', name: 'Leather Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 3, minLevel: 1, rarity: 'common', price: 40, weight: 10, description: 'Sturdy cuffed trail boots.' },
-  steel_boots: { id: 'steel_boots', name: 'Steel Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 6, minLevel: 6, rarity: 'rare', price: 640, weight: 28, description: 'Heavy steel-shod sabatons with buckled shin plates.' },
-  boots_of_haste: { id: 'boots_of_haste', name: 'Boots of Haste', category: 'boots', subType: 'boots', slot: 'boots', armor: 5, minLevel: 8, rarity: 'epic', price: 2100, weight: 7.5, description: 'Winged crimson traveler boots increasing stride velocity.' },
+  leather_boots: { id: 'leather_boots', name: 'Leather Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 3, armorClass: 'light', minLevel: 1, rarity: 'common', price: 40, weight: 10, description: 'Sturdy cuffed trail boots.' },
+  steel_boots: { id: 'steel_boots', name: 'Steel Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 6, armorClass: 'heavy', minLevel: 6, rarity: 'rare', price: 640, weight: 28, description: 'Heavy steel-shod sabatons with buckled shin plates.' },
+  boots_of_haste: { id: 'boots_of_haste', name: 'Boots of Haste', category: 'boots', subType: 'boots', slot: 'boots', armor: 5, armorClass: 'light', minLevel: 8, rarity: 'epic', price: 2100, weight: 7.5, description: 'Winged crimson traveler boots increasing stride velocity.' },
 
   // Amulets & Rings
   amulet_of_loss: { id: 'amulet_of_loss', name: 'Amulet of Loss', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 1, minLevel: 1, rarity: 'rare', price: 1000, sellValue: 500, weight: 2.0, tradeable: true, droppable: true, description: 'Sacred golden-jade pendant consumed upon death to protect your equipment and backpack from dropping.' },
@@ -569,34 +568,34 @@ export const ITEMS: Record<string, ItemDef> = {
   hellfire_staff: { id: 'hellfire_staff', name: 'Hellfire Grand Staff', category: 'weapon', subType: 'staff', slot: 'weapon', weaponSkill: 'magic', element: 'fire', attack: 56, magicBonus: 10, range: 7.0, minLevel: 24, allowedVocations: ['sorcerer', 'druid'], twoHanded: true, projectileColor: 0xef4444, rarity: 'legendary', price: 4600, weight: 32, description: 'Archmagi staff crowned by a molten caldera shard.' },
 
   // Class-Expanded Armor, Hats, Legs, Boots, Shields & Jewelry
-  apprentice_robe: { id: 'apprentice_robe', name: 'Scarlet Apprentice Robe', category: 'armor', subType: 'armor', slot: 'armor', armor: 8, magicBonus: 2, minLevel: 2, allowedVocations: ['sorcerer', 'druid'], rarity: 'common', price: 150, weight: 18, description: 'Embroidered crimson-hemmed cloth boosting early spell focus.' },
-  pyromancer_robe: { id: 'pyromancer_robe', name: 'Pyromancer Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 13, magicBonus: 6, manaBonus: 30, minLevel: 9, allowedVocations: ['sorcerer'], rarity: 'rare', price: 1150, weight: 20, description: 'Ruby-threaded ceremonial vestment woven to amplify arcane fire.' },
-  astral_sovereign_mantle: { id: 'astral_sovereign_mantle', name: 'Astral Sovereign Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 18, magicBonus: 9, manaBonus: 60, minLevel: 20, allowedVocations: ['sorcerer', 'druid'], rarity: 'epic', price: 3200, weight: 21, description: 'Starlight-woven archmage mantle pulsing with deep mana wards.' },
-  scholar_hat: { id: 'scholar_hat', name: 'Pointed Scholar Hat', category: 'head', subType: 'helmet', slot: 'head', armor: 3, magicBonus: 2, minLevel: 2, allowedVocations: ['sorcerer', 'druid'], rarity: 'common', price: 95, weight: 9, description: 'Classic wide-brimmed wizard hat sewn with silver sigils.' },
-  arcane_diadem: { id: 'arcane_diadem', name: 'Arcane Sapphire Diadem', category: 'head', subType: 'helmet', slot: 'head', armor: 6, magicBonus: 4, manaBonus: 25, minLevel: 9, allowedVocations: ['sorcerer', 'druid'], rarity: 'rare', price: 840, weight: 11, description: 'Delicate platinum circlet crowned with a focusing sapphire.' },
-  crown_of_embers: { id: 'crown_of_embers', name: 'Crown of Embers', category: 'head', subType: 'helmet', slot: 'head', armor: 9, magicBonus: 7, manaBonus: 45, minLevel: 18, allowedVocations: ['sorcerer'], rarity: 'epic', price: 2350, weight: 13, description: 'Infernal obsidian diadem crackling with solar ember magic.' },
-  manaweave_legs: { id: 'manaweave_legs', name: 'Manaweave Trousers', category: 'legs', subType: 'legs', slot: 'legs', armor: 6, magicBonus: 3, minLevel: 5, allowedVocations: ['sorcerer', 'druid'], rarity: 'uncommon', price: 420, weight: 14, description: 'Enchanted indigo leggings easing sustained spellcasting.' },
-  astral_boots: { id: 'astral_boots', name: 'Astral Softboots', category: 'boots', subType: 'boots', slot: 'boots', armor: 4, magicBonus: 3, manaBonus: 20, minLevel: 7, allowedVocations: ['sorcerer', 'druid'], rarity: 'rare', price: 720, weight: 7, description: 'Featherweight runed boots preserving mana reserves.' },
+  apprentice_robe: { id: 'apprentice_robe', name: 'Scarlet Apprentice Robe', category: 'armor', subType: 'armor', slot: 'armor', armor: 8, magicBonus: 2, armorClass: 'cloth', minLevel: 2, allowedVocations: ['sorcerer', 'druid'], rarity: 'common', price: 150, weight: 18, description: 'Embroidered crimson-hemmed cloth boosting early spell focus.' },
+  pyromancer_robe: { id: 'pyromancer_robe', name: 'Pyromancer Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 13, magicBonus: 6, manaBonus: 30, armorClass: 'cloth', minLevel: 9, allowedVocations: ['sorcerer'], rarity: 'rare', price: 1150, weight: 20, description: 'Ruby-threaded ceremonial vestment woven to amplify arcane fire.' },
+  astral_sovereign_mantle: { id: 'astral_sovereign_mantle', name: 'Astral Sovereign Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 18, magicBonus: 9, manaBonus: 60, armorClass: 'cloth', minLevel: 20, allowedVocations: ['sorcerer', 'druid'], rarity: 'epic', price: 3200, weight: 21, description: 'Starlight-woven archmage mantle pulsing with deep mana wards.' },
+  scholar_hat: { id: 'scholar_hat', name: 'Pointed Scholar Hat', category: 'head', subType: 'helmet', slot: 'head', armor: 3, magicBonus: 2, armorClass: 'cloth', minLevel: 2, allowedVocations: ['sorcerer', 'druid'], rarity: 'common', price: 95, weight: 9, description: 'Classic wide-brimmed wizard hat sewn with silver sigils.' },
+  arcane_diadem: { id: 'arcane_diadem', name: 'Arcane Sapphire Diadem', category: 'head', subType: 'helmet', slot: 'head', armor: 6, magicBonus: 4, manaBonus: 25, armorClass: 'cloth', minLevel: 9, allowedVocations: ['sorcerer', 'druid'], rarity: 'rare', price: 840, weight: 11, description: 'Delicate platinum circlet crowned with a focusing sapphire.' },
+  crown_of_embers: { id: 'crown_of_embers', name: 'Crown of Embers', category: 'head', subType: 'helmet', slot: 'head', armor: 9, magicBonus: 7, manaBonus: 45, armorClass: 'cloth', minLevel: 18, allowedVocations: ['sorcerer'], rarity: 'epic', price: 2350, weight: 13, description: 'Infernal obsidian diadem crackling with solar ember magic.' },
+  manaweave_legs: { id: 'manaweave_legs', name: 'Manaweave Trousers', category: 'legs', subType: 'legs', slot: 'legs', armor: 6, magicBonus: 3, armorClass: 'cloth', minLevel: 5, allowedVocations: ['sorcerer', 'druid'], rarity: 'uncommon', price: 420, weight: 14, description: 'Enchanted indigo leggings easing sustained spellcasting.' },
+  astral_boots: { id: 'astral_boots', name: 'Astral Softboots', category: 'boots', subType: 'boots', slot: 'boots', armor: 4, magicBonus: 3, manaBonus: 20, armorClass: 'cloth', minLevel: 7, allowedVocations: ['sorcerer', 'druid'], rarity: 'rare', price: 720, weight: 7, description: 'Featherweight runed boots preserving mana reserves.' },
   spellfire_ring: { id: 'spellfire_ring', name: 'Spellfire Signet', category: 'ring', subType: 'ring', slot: 'ring', armor: 1, magicBonus: 5, minLevel: 10, allowedVocations: ['sorcerer', 'druid'], rarity: 'rare', price: 980, weight: 0.7, description: 'Ruby-cut mage signet intensifying elemental spells (+5 ML).' },
   manaheart_amulet: { id: 'manaheart_amulet', name: 'Manaheart Pendant', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 3, magicBonus: 5, manaBonus: 40, minLevel: 12, allowedVocations: ['sorcerer', 'druid'], rarity: 'epic', price: 1750, weight: 1.5, description: 'Sapphire-core amulet expanding arcane power and reserves.' },
 
-  mossweave_robe: { id: 'mossweave_robe', name: 'Mossweave Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 8, magicBonus: 2, healingBonus: 6, minLevel: 2, allowedVocations: ['druid'], rarity: 'common', price: 150, weight: 18, description: 'Forest-dyed druidic tunic woven with restorative herbs.' },
-  grovekeeper_vestment: { id: 'grovekeeper_vestment', name: 'Grovekeeper Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 14, magicBonus: 5, healingBonus: 16, minLevel: 9, allowedVocations: ['druid'], rarity: 'rare', price: 1180, weight: 21, description: 'Emerald leaf-mantle empowering healing blooms and earth magic.' },
-  elderfang_mantle: { id: 'elderfang_mantle', name: 'Elderbark Sovereign Coat', category: 'armor', subType: 'armor', slot: 'armor', armor: 19, magicBonus: 8, healingBonus: 25, minLevel: 20, allowedVocations: ['druid'], rarity: 'epic', price: 3250, weight: 24, description: 'Living bark-weave coat blessed by ancient forest spirits.' },
-  antler_circlet: { id: 'antler_circlet', name: 'Verdant Antler Circlet', category: 'head', subType: 'helmet', slot: 'head', armor: 4, magicBonus: 2, healingBonus: 8, minLevel: 4, allowedVocations: ['druid'], rarity: 'uncommon', price: 260, weight: 10, description: 'Graceful stag-antler crown worn by grove initiates.' },
-  moonleaf_hood: { id: 'moonleaf_hood', name: 'Moonleaf Druid Hood', category: 'head', subType: 'helmet', slot: 'head', armor: 7, magicBonus: 4, healingBonus: 14, minLevel: 10, allowedVocations: ['druid'], rarity: 'rare', price: 890, weight: 12, description: 'Silver-leafed cowl amplifying nature and frost spells.' },
-  sovereign_flora_crown: { id: 'sovereign_flora_crown', name: 'Crown of Eternal Bloom', category: 'head', subType: 'helmet', slot: 'head', armor: 10, magicBonus: 6, healingBonus: 22, minLevel: 18, allowedVocations: ['druid'], rarity: 'epic', price: 2400, weight: 13, description: 'Radiant living laurel crown brimming with restorative vitality.' },
-  grove_legs: { id: 'grove_legs', name: 'Grovewalker Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 7, magicBonus: 2, healingBonus: 8, minLevel: 6, allowedVocations: ['druid'], rarity: 'uncommon', price: 450, weight: 16, description: 'Leaf-stitched hunter trousers reinforcing druid wards.' },
-  grove_boots: { id: 'grove_boots', name: 'Leafstride Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 5, magicBonus: 2, healingBonus: 10, minLevel: 7, allowedVocations: ['druid'], rarity: 'rare', price: 740, weight: 8, description: 'Silent moss-soled boots attuned to natural springs.' },
+  mossweave_robe: { id: 'mossweave_robe', name: 'Mossweave Vestment', category: 'armor', subType: 'armor', slot: 'armor', armor: 8, magicBonus: 2, healingBonus: 6, armorClass: 'cloth', minLevel: 2, allowedVocations: ['druid'], rarity: 'common', price: 150, weight: 18, description: 'Forest-dyed druidic tunic woven with restorative herbs.' },
+  grovekeeper_vestment: { id: 'grovekeeper_vestment', name: 'Grovekeeper Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 14, magicBonus: 5, healingBonus: 16, armorClass: 'cloth', minLevel: 9, allowedVocations: ['druid'], rarity: 'rare', price: 1180, weight: 21, description: 'Emerald leaf-mantle empowering healing blooms and earth magic.' },
+  elderfang_mantle: { id: 'elderfang_mantle', name: 'Elderbark Sovereign Coat', category: 'armor', subType: 'armor', slot: 'armor', armor: 19, magicBonus: 8, healingBonus: 25, armorClass: 'cloth', minLevel: 20, allowedVocations: ['druid'], rarity: 'epic', price: 3250, weight: 24, description: 'Living bark-weave coat blessed by ancient forest spirits.' },
+  antler_circlet: { id: 'antler_circlet', name: 'Verdant Antler Circlet', category: 'head', subType: 'helmet', slot: 'head', armor: 4, magicBonus: 2, healingBonus: 8, armorClass: 'cloth', minLevel: 4, allowedVocations: ['druid'], rarity: 'uncommon', price: 260, weight: 10, description: 'Graceful stag-antler crown worn by grove initiates.' },
+  moonleaf_hood: { id: 'moonleaf_hood', name: 'Moonleaf Druid Hood', category: 'head', subType: 'helmet', slot: 'head', armor: 7, magicBonus: 4, healingBonus: 14, armorClass: 'cloth', minLevel: 10, allowedVocations: ['druid'], rarity: 'rare', price: 890, weight: 12, description: 'Silver-leafed cowl amplifying nature and frost spells.' },
+  sovereign_flora_crown: { id: 'sovereign_flora_crown', name: 'Crown of Eternal Bloom', category: 'head', subType: 'helmet', slot: 'head', armor: 10, magicBonus: 6, healingBonus: 22, armorClass: 'cloth', minLevel: 18, allowedVocations: ['druid'], rarity: 'epic', price: 2400, weight: 13, description: 'Radiant living laurel crown brimming with restorative vitality.' },
+  grove_legs: { id: 'grove_legs', name: 'Grovewalker Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 7, magicBonus: 2, healingBonus: 8, armorClass: 'cloth', minLevel: 6, allowedVocations: ['druid'], rarity: 'uncommon', price: 450, weight: 16, description: 'Leaf-stitched hunter trousers reinforcing druid wards.' },
+  grove_boots: { id: 'grove_boots', name: 'Leafstride Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 5, magicBonus: 2, healingBonus: 10, armorClass: 'cloth', minLevel: 7, allowedVocations: ['druid'], rarity: 'rare', price: 740, weight: 8, description: 'Silent moss-soled boots attuned to natural springs.' },
   lifebloom_ring: { id: 'lifebloom_ring', name: 'Lifebloom Emerald Ring', category: 'ring', subType: 'ring', slot: 'ring', armor: 1, magicBonus: 4, healingBonus: 14, minLevel: 10, allowedVocations: ['druid'], rarity: 'rare', price: 960, weight: 0.7, description: 'Living jade band strengthening party healing spells.' },
   spiritjade_amulet: { id: 'spiritjade_amulet', name: 'Spiritjade Talisman', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 3, magicBonus: 4, healingBonus: 18, minLevel: 12, allowedVocations: ['druid'], rarity: 'epic', price: 1700, weight: 1.5, description: 'Ancient jade pendant channeling restorative spirit light.' },
 
-  ranger_scale_hauberk: { id: 'ranger_scale_hauberk', name: 'Ranger Scale Hauberk', category: 'armor', subType: 'armor', slot: 'armor', armor: 15, magicBonus: 1, minLevel: 6, allowedVocations: ['paladin'], rarity: 'rare', price: 790, weight: 42, description: 'Flexible bronze-scale archer coat granting protection without slowing draw.' },
-  celestial_hunter_mail: { id: 'celestial_hunter_mail', name: 'Celestial Paladin Mail', category: 'armor', subType: 'armor', slot: 'armor', armor: 21, magicBonus: 3, minLevel: 16, allowedVocations: ['paladin'], rarity: 'epic', price: 2650, weight: 48, description: 'Gilded lightweight scale armor blessed for sacred marksmen.' },
-  ranger_hood: { id: 'ranger_hood', name: 'Ranger Scout Hood', category: 'head', subType: 'helmet', slot: 'head', armor: 5, minLevel: 3, allowedVocations: ['paladin'], rarity: 'common', price: 140, weight: 11, description: 'Deep green hooded leather cowl shading a marksman’s sight.' },
-  marksman_helmet: { id: 'marksman_helmet', name: 'Marksman Crest Helm', category: 'head', subType: 'helmet', slot: 'head', armor: 11, magicBonus: 2, minLevel: 12, allowedVocations: ['paladin'], rarity: 'epic', price: 1600, weight: 20, description: 'Open-visored winged helm allowing unobstructed long-range aim.' },
-  hunter_greaves: { id: 'hunter_greaves', name: 'Hunter Reinforced Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 10, minLevel: 7, allowedVocations: ['paladin'], rarity: 'rare', price: 740, weight: 28, description: 'Riveted hunter leg guards forged for rapid kiting.' },
-  swiftwind_boots: { id: 'swiftwind_boots', name: 'Swiftwind Ranger Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 6, minLevel: 12, allowedVocations: ['paladin'], rarity: 'epic', price: 1550, weight: 9, description: 'Supple winged boots engineered for tireless skirmishing.' },
+  ranger_scale_hauberk: { id: 'ranger_scale_hauberk', name: 'Ranger Scale Hauberk', category: 'armor', subType: 'armor', slot: 'armor', armor: 15, magicBonus: 1, armorClass: 'light', minLevel: 6, allowedVocations: ['paladin'], rarity: 'rare', price: 790, weight: 42, description: 'Flexible bronze-scale archer coat granting protection without slowing draw.' },
+  celestial_hunter_mail: { id: 'celestial_hunter_mail', name: 'Celestial Paladin Mail', category: 'armor', subType: 'armor', slot: 'armor', armor: 21, magicBonus: 3, armorClass: 'light', minLevel: 16, allowedVocations: ['paladin'], rarity: 'epic', price: 2650, weight: 48, description: 'Gilded lightweight scale armor blessed for sacred marksmen.' },
+  ranger_hood: { id: 'ranger_hood', name: 'Ranger Scout Hood', category: 'head', subType: 'helmet', slot: 'head', armor: 5, armorClass: 'light', minLevel: 3, allowedVocations: ['paladin'], rarity: 'common', price: 140, weight: 11, description: 'Deep green hooded leather cowl shading a marksman’s sight.' },
+  marksman_helmet: { id: 'marksman_helmet', name: 'Marksman Crest Helm', category: 'head', subType: 'helmet', slot: 'head', armor: 11, magicBonus: 2, armorClass: 'heavy', minLevel: 12, allowedVocations: ['paladin'], rarity: 'epic', price: 1600, weight: 20, description: 'Open-visored winged helm allowing unobstructed long-range aim.' },
+  hunter_greaves: { id: 'hunter_greaves', name: 'Hunter Reinforced Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 10, armorClass: 'heavy', minLevel: 7, allowedVocations: ['paladin'], rarity: 'rare', price: 740, weight: 28, description: 'Riveted hunter leg guards forged for rapid kiting.' },
+  swiftwind_boots: { id: 'swiftwind_boots', name: 'Swiftwind Ranger Boots', category: 'boots', subType: 'boots', slot: 'boots', armor: 6, armorClass: 'light', minLevel: 12, allowedVocations: ['paladin'], rarity: 'epic', price: 1550, weight: 9, description: 'Supple winged boots engineered for tireless skirmishing.' },
   eagle_eye_ring: { id: 'eagle_eye_ring', name: 'Eagle-Eye Signet', category: 'ring', subType: 'ring', slot: 'ring', attack: 6, armor: 1, minLevel: 8, allowedVocations: ['paladin'], rarity: 'rare', price: 860, weight: 0.8, description: 'Sharpens precision and arrow impact (+6 Distance Atk).' },
   quiverfang_amulet: { id: 'quiverfang_amulet', name: 'Quiverfang Sacred Medallion', category: 'amulet', subType: 'amulet', slot: 'amulet', attack: 4, armor: 4, magicBonus: 2, minLevel: 14, allowedVocations: ['paladin'], rarity: 'epic', price: 1850, weight: 2.0, description: 'Blessed hunter pendant boosting both bow impact and sacred wards.' },
 
@@ -605,10 +604,10 @@ export const ITEMS: Record<string, ItemDef> = {
   corsair_cutlass: { id: 'corsair_cutlass', name: 'Corsair Broad Cutlass', category: 'weapon', subType: 'sword', slot: 'weapon', weaponSkill: 'sword', attack: 39, defense: 24, range: 1.95, minLevel: 9, rarity: 'rare', price: 920, weight: 38, description: 'Curved maritime boarding saber tempered against salt corrosion.' },
   kraken_greatsword: { id: 'kraken_greatsword', name: 'Krakenbone Greatsword', category: 'weapon', subType: 'sword', slot: 'weapon', weaponSkill: 'sword', attack: 68, defense: 36, range: 2.25, minLevel: 22, allowedVocations: ['knight'], twoHanded: true, rarity: 'legendary', price: 4900, weight: 68, description: 'Colossal leviathan-forged greatsword harvested from Charybdis.' },
   aegis_tower_shield: { id: 'aegis_tower_shield', name: 'Sovereign Bastion Shield', category: 'shield', subType: 'shield', slot: 'shield', defense: 44, minLevel: 18, allowedVocations: ['knight'], rarity: 'epic', price: 3200, weight: 58, description: 'Massive lion-crested bulwark built for holding cave chokepoints.' },
-  sovereign_plate: { id: 'sovereign_plate', name: 'Sovereign Lion Plate', category: 'armor', subType: 'armor', slot: 'armor', armor: 24, minLevel: 18, allowedVocations: ['knight'], rarity: 'epic', price: 2950, weight: 82, description: 'Full gilded bastion plate armor worn by royal champions.' },
-  sovereign_helm: { id: 'sovereign_helm', name: 'Sovereign Greathelm', category: 'head', subType: 'helmet', slot: 'head', armor: 12, minLevel: 14, allowedVocations: ['knight'], rarity: 'epic', price: 1800, weight: 32, description: 'Plumed royal greathelm forged to withstand dragonfire.' },
-  sovereign_greaves: { id: 'sovereign_greaves', name: 'Sovereign Plate Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 13, minLevel: 14, allowedVocations: ['knight'], rarity: 'epic', price: 1750, weight: 46, description: 'Heavy articulated bastion leg armor.' },
-  sovereign_sabatons: { id: 'sovereign_sabatons', name: 'Sovereign War Sabatons', category: 'boots', subType: 'boots', slot: 'boots', armor: 8, minLevel: 12, allowedVocations: ['knight'], rarity: 'epic', price: 1400, weight: 28, description: 'Reinforced steel war sabatons anchored for front-line defense.' },
+  sovereign_plate: { id: 'sovereign_plate', name: 'Sovereign Lion Plate', category: 'armor', subType: 'armor', slot: 'armor', armor: 24, armorClass: 'heavy', minLevel: 18, allowedVocations: ['knight'], rarity: 'epic', price: 2950, weight: 82, description: 'Full gilded bastion plate armor worn by royal champions.' },
+  sovereign_helm: { id: 'sovereign_helm', name: 'Sovereign Greathelm', category: 'head', subType: 'helmet', slot: 'head', armor: 12, armorClass: 'heavy', minLevel: 14, allowedVocations: ['knight'], rarity: 'epic', price: 1800, weight: 32, description: 'Plumed royal greathelm forged to withstand dragonfire.' },
+  sovereign_greaves: { id: 'sovereign_greaves', name: 'Sovereign Plate Greaves', category: 'legs', subType: 'legs', slot: 'legs', armor: 13, armorClass: 'heavy', minLevel: 14, allowedVocations: ['knight'], rarity: 'epic', price: 1750, weight: 46, description: 'Heavy articulated bastion leg armor.' },
+  sovereign_sabatons: { id: 'sovereign_sabatons', name: 'Sovereign War Sabatons', category: 'boots', subType: 'boots', slot: 'boots', armor: 8, armorClass: 'heavy', minLevel: 12, allowedVocations: ['knight'], rarity: 'epic', price: 1400, weight: 28, description: 'Reinforced steel war sabatons anchored for front-line defense.' },
 
   // Coastal & Cave Creature Loot
   pearl_shard: { id: 'pearl_shard', name: 'Iridescent Sea Pearl', category: 'loot', subType: 'loot', rarity: 'uncommon', price: 95, weight: 1.5, stackable: true, maxStack: 100, description: 'Lustrous ocean pearl harvested along Port Solis reefs.' },
@@ -618,10 +617,10 @@ export const ITEMS: Record<string, ItemDef> = {
   kraken_tentacle: { id: 'kraken_tentacle', name: 'Abyssal Kraken Tendril', category: 'loot', subType: 'loot', rarity: 'epic', price: 360, weight: 7.0, stackable: true, maxStack: 100, description: 'Bioluminescent deep-sea trophy from Charybdis the Kraken.' },
 
   // Expansion Armor & Shields
-  glacial_crown: { id: 'glacial_crown', name: 'Glacial Crown', category: 'armor', subType: 'armor', slot: 'head', armor: 12, magicBonus: 4, minLevel: 18, rarity: 'epic', price: 2400, weight: 32, description: 'Diadem sculpted from eternal ice worn by Frostpeak sovereigns.' },
-  silkspun_robe: { id: 'silkspun_robe', name: 'Silkspun Shadow Robe', category: 'armor', subType: 'armor', slot: 'armor', armor: 15, magicBonus: 5, minLevel: 16, rarity: 'rare', price: 1850, weight: 24, description: 'Woven from dense Broodmother silk, dampening physical impact.' },
-  shadow_mail: { id: 'shadow_mail', name: 'Shadow Mail Cuirass', category: 'armor', subType: 'armor', slot: 'armor', armor: 22, minLevel: 20, allowedVocations: ['knight', 'paladin'], rarity: 'epic', price: 3100, weight: 66, description: 'Interlocking blackened steel rings blessed against necrotic decay.' },
-  sunfire_cuirass: { id: 'sunfire_cuirass', name: 'Sunfire Molten Cuirass', category: 'armor', subType: 'armor', slot: 'armor', armor: 26, minLevel: 24, allowedVocations: ['knight'], rarity: 'legendary', price: 4400, weight: 70, description: 'Forged in the heart of the Infernal Caldera, radiating incandescent warmth.' },
+  glacial_crown: { id: 'glacial_crown', name: 'Glacial Crown', category: 'armor', subType: 'armor', slot: 'head', armor: 12, magicBonus: 4, armorClass: 'heavy', minLevel: 18, rarity: 'epic', price: 2400, weight: 32, description: 'Diadem sculpted from eternal ice worn by Frostpeak sovereigns.' },
+  silkspun_robe: { id: 'silkspun_robe', name: 'Silkspun Shadow Robe', category: 'armor', subType: 'armor', slot: 'armor', armor: 15, magicBonus: 5, armorClass: 'cloth', minLevel: 16, rarity: 'rare', price: 1850, weight: 24, description: 'Woven from dense Broodmother silk, dampening physical impact.' },
+  shadow_mail: { id: 'shadow_mail', name: 'Shadow Mail Cuirass', category: 'armor', subType: 'armor', slot: 'armor', armor: 22, armorClass: 'heavy', minLevel: 20, allowedVocations: ['knight', 'paladin'], rarity: 'epic', price: 3100, weight: 66, description: 'Interlocking blackened steel rings blessed against necrotic decay.' },
+  sunfire_cuirass: { id: 'sunfire_cuirass', name: 'Sunfire Molten Cuirass', category: 'armor', subType: 'armor', slot: 'armor', armor: 26, armorClass: 'heavy', minLevel: 24, allowedVocations: ['knight'], rarity: 'legendary', price: 4400, weight: 70, description: 'Forged in the heart of the Infernal Caldera, radiating incandescent warmth.' },
   shield_of_the_abyss: { id: 'shield_of_the_abyss', name: 'Shield of the Abyss', category: 'shield', subType: 'shield', slot: 'shield', defense: 46, minLevel: 24, rarity: 'legendary', price: 4800, weight: 60, description: 'Colossal obsidian tower bulwark engraved with ancient protective wards.' },
 
   // Expansion Accessories
@@ -648,9 +647,9 @@ export const ITEMS: Record<string, ItemDef> = {
   aethersteel_greatsword: { id: 'aethersteel_greatsword', name: 'Aethersteel Runeblade', category: 'weapon', subType: 'sword', slot: 'weapon', weaponSkill: 'sword', attack: 78, defense: 40, magicBonus: 4, range: 2.25, minLevel: 50, allowedVocations: ['knight'], twoHanded: true, rarity: 'legendary', price: 7800, weight: 66, description: 'Masterwork cobalt-and-gold two-handed runeblade forged at Aetherport Shipwright Foundry.' },
   shadowfang_bow: { id: 'shadowfang_bow', name: 'Shadowfang Recurve Bow', category: 'weapon', subType: 'bow', slot: 'weapon', weaponSkill: 'distance', attack: 74, magicBonus: 4, element: 'death', range: 8.5, minLevel: 50, allowedVocations: ['paladin'], twoHanded: true, usesAmmo: 'arrow', projectileColor: 0xc084fc, rarity: 'legendary', price: 7600, weight: 30, description: 'Darkwood-and-obsidian recurve greatbow strung with luminous shadow sinew.' },
   voidcrest_staff: { id: 'voidcrest_staff', name: 'Voidcrest Archstaff', category: 'weapon', subType: 'staff', slot: 'weapon', weaponSkill: 'magic', element: 'energy', attack: 68, magicBonus: 14, healingBonus: 26, manaBonus: 95, range: 7.1, minLevel: 50, allowedVocations: ['sorcerer', 'druid'], twoHanded: true, projectileColor: 0x38bdf8, rarity: 'legendary', price: 7700, weight: 31, description: 'Twisted astral quarterstaff cradling a levitating Darkwood void-crystal.' },
-  aetherforged_plate: { id: 'aetherforged_plate', name: 'Aetherforged Warplate', category: 'armor', subType: 'armor', slot: 'armor', armor: 30, magicBonus: 2, minLevel: 50, allowedVocations: ['knight', 'paladin'], rarity: 'epic', price: 6200, weight: 76, description: 'Midnight-steel and gilded brass cuirass etched with maritime ward runes.' },
-  darkwood_warden_mantle: { id: 'darkwood_warden_mantle', name: 'Darkwood Warden Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 22, magicBonus: 12, healingBonus: 24, manaBonus: 80, minLevel: 50, allowedVocations: ['sorcerer', 'druid'], rarity: 'epic', price: 6100, weight: 22, description: 'Layered emerald-and-silver archmage mantle woven from ancient Darkwood silk.' },
-  aether_crown: { id: 'aether_crown', name: 'Ironcrown Greathelm', category: 'head', subType: 'helmet', slot: 'head', armor: 15, magicBonus: 4, minLevel: 50, rarity: 'epic', price: 4200, weight: 28, description: 'Winged midnight-iron greathelm set with an azure compass jewel.' },
+  aetherforged_plate: { id: 'aetherforged_plate', name: 'Aetherforged Warplate', category: 'armor', subType: 'armor', slot: 'armor', armor: 30, magicBonus: 2, armorClass: 'heavy', minLevel: 50, allowedVocations: ['knight', 'paladin'], rarity: 'epic', price: 6200, weight: 76, description: 'Midnight-steel and gilded brass cuirass etched with maritime ward runes.' },
+  darkwood_warden_mantle: { id: 'darkwood_warden_mantle', name: 'Darkwood Warden Mantle', category: 'armor', subType: 'armor', slot: 'armor', armor: 22, magicBonus: 12, healingBonus: 24, manaBonus: 80, armorClass: 'cloth', minLevel: 50, allowedVocations: ['sorcerer', 'druid'], rarity: 'epic', price: 6100, weight: 22, description: 'Layered emerald-and-silver archmage mantle woven from ancient Darkwood silk.' },
+  aether_crown: { id: 'aether_crown', name: 'Ironcrown Greathelm', category: 'head', subType: 'helmet', slot: 'head', armor: 15, magicBonus: 4, armorClass: 'heavy', minLevel: 50, rarity: 'epic', price: 4200, weight: 28, description: 'Winged midnight-iron greathelm set with an azure compass jewel.' },
   bulwark_of_aetherport: { id: 'bulwark_of_aetherport', name: 'Bulwark of Aetherport', category: 'shield', subType: 'shield', slot: 'shield', defense: 52, magicBonus: 2, minLevel: 50, rarity: 'legendary', price: 6800, weight: 58, description: 'Ceremonial gilded tower-kite shield bearing the golden harbor trident crest.' },
   shadow_wolf_pelt: { id: 'shadow_wolf_pelt', name: 'Dread Shadow Pelt', category: 'loot', subType: 'loot', rarity: 'rare', price: 240, weight: 4.5, stackable: true, maxStack: 100, description: 'Smoky midnight-fur pelt shed by Darkwood Shadow Wolves.' },
   ironcrown_seal: { id: 'ironcrown_seal', name: 'Ironcrown War Seal', category: 'loot', subType: 'loot', rarity: 'epic', price: 450, weight: 3.5, stackable: true, maxStack: 100, description: 'Heavy spiked bronze insignia claimed from Warlord Vorak Ironcrown.' },
@@ -686,13 +685,32 @@ export function isHighRarity(rarity?: ItemRarity | string): boolean {
   return rarity === 'rare' || rarity === 'epic' || rarity === 'legendary';
 }
 
+export function isAllowedGameplayRewardItem(item?: ItemDef | null): boolean {
+  if (!item) return false;
+  if (item.category === 'potion') {
+    return (
+      item.name.toLowerCase().includes('potion') &&
+      ((item.healHp ?? 0) > 0 || (item.healMp ?? 0) > 0)
+    );
+  }
+  if (
+    !['weapon', 'shield', 'armor', 'head', 'legs', 'boots'].includes(item.category) ||
+    item.slot === 'ammo'
+  ) {
+    return false;
+  }
+  return [item.attack, item.defense, item.armor, item.magicBonus].some(
+    (stat) => typeof stat === 'number' && stat > 0
+  );
+}
+
 export interface SpellDef {
   id: string;
   words: string;
   incantation: string;
   name: string;
   vocations: VocationId[];
-  minLevel: number;
+  requiredLevel: number;
   cooldownGroup: SpellCooldownGroup;
   manaCost: number;
   cooldownMs: number;
@@ -743,7 +761,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exura',
     name: 'Minor Mend',
     vocations: ['knight', 'sorcerer', 'druid', 'paladin'],
-    minLevel: 1,
+    requiredLevel: 1,
     cooldownGroup: 'healing',
     manaCost: 20,
     cooldownMs: 1000,
@@ -760,7 +778,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori ico',
     name: 'Brutal Strike',
     vocations: ['knight'],
-    minLevel: 1,
+    requiredLevel: 1,
     cooldownGroup: 'attack',
     manaCost: 18,
     cooldownMs: 2000,
@@ -777,7 +795,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'utani hur',
     name: 'Swiftness',
     vocations: ['knight', 'paladin'],
-    minLevel: 2,
+    requiredLevel: 10,
     cooldownGroup: 'support',
     manaCost: 25,
     cooldownMs: 1500,
@@ -794,7 +812,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori hur',
     name: 'Vanguard Charge',
     vocations: ['knight'],
-    minLevel: 3,
+    requiredLevel: 10,
     cooldownGroup: 'attack',
     manaCost: 28,
     cooldownMs: 2500,
@@ -811,7 +829,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori',
     name: 'Whirlwind Cleave',
     vocations: ['knight'],
-    minLevel: 5,
+    requiredLevel: 15,
     cooldownGroup: 'attack',
     manaCost: 38,
     cooldownMs: 3000,
@@ -829,7 +847,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exeta res',
     name: 'Provoke',
     vocations: ['knight'],
-    minLevel: 7,
+    requiredLevel: 15,
     cooldownGroup: 'support',
     manaCost: 25,
     cooldownMs: 2000,
@@ -847,7 +865,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'utamo tempo',
     name: 'Iron Bastion',
     vocations: ['knight'],
-    minLevel: 10,
+    requiredLevel: 20,
     cooldownGroup: 'support',
     manaCost: 42,
     cooldownMs: 6000,
@@ -864,7 +882,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori gran',
     name: 'Fierce Berserk',
     vocations: ['knight'],
-    minLevel: 14,
+    requiredLevel: 35,
     cooldownGroup: 'attack',
     manaCost: 65,
     cooldownMs: 6000,
@@ -882,7 +900,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori vis',
     name: 'Lightning Strike',
     vocations: ['sorcerer'],
-    minLevel: 1,
+    requiredLevel: 1,
     cooldownGroup: 'attack',
     manaCost: 20,
     cooldownMs: 1800,
@@ -899,7 +917,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori flam',
     name: 'Pyre Lance',
     vocations: ['sorcerer'],
-    minLevel: 2,
+    requiredLevel: 5,
     cooldownGroup: 'attack',
     manaCost: 24,
     cooldownMs: 2000,
@@ -916,7 +934,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'utamo vita',
     name: 'Arcane Barrier',
     vocations: ['sorcerer'],
-    minLevel: 3,
+    requiredLevel: 10,
     cooldownGroup: 'support',
     manaCost: 35,
     cooldownMs: 1500,
@@ -933,7 +951,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo flam',
     name: 'Flame Wave',
     vocations: ['sorcerer'],
-    minLevel: 4,
+    requiredLevel: 15,
     cooldownGroup: 'attack',
     manaCost: 42,
     cooldownMs: 3000,
@@ -951,7 +969,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo mas flam',
     name: 'Pyreblast',
     vocations: ['sorcerer'],
-    minLevel: 6,
+    requiredLevel: 20,
     cooldownGroup: 'attack',
     manaCost: 52,
     cooldownMs: 3500,
@@ -969,7 +987,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo vis lux',
     name: 'Tempest Surge',
     vocations: ['sorcerer'],
-    minLevel: 8,
+    requiredLevel: 25,
     cooldownGroup: 'attack',
     manaCost: 56,
     cooldownMs: 4000,
@@ -987,7 +1005,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori mort',
     name: 'Voidbolt',
     vocations: ['sorcerer'],
-    minLevel: 10,
+    requiredLevel: 35,
     cooldownGroup: 'attack',
     manaCost: 68,
     cooldownMs: 3000,
@@ -1004,7 +1022,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo gran mas flam',
     name: 'Hellfire Cataclysm',
     vocations: ['sorcerer'],
-    minLevel: 14,
+    requiredLevel: 50,
     cooldownGroup: 'attack',
     manaCost: 90,
     cooldownMs: 8000,
@@ -1022,7 +1040,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori frigo',
     name: 'Glacial Shard',
     vocations: ['druid'],
-    minLevel: 1,
+    requiredLevel: 1,
     cooldownGroup: 'attack',
     manaCost: 20,
     cooldownMs: 1800,
@@ -1039,7 +1057,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo frigo hur',
     name: 'Glacial Tempest',
     vocations: ['druid'],
-    minLevel: 3,
+    requiredLevel: 10,
     cooldownGroup: 'attack',
     manaCost: 38,
     cooldownMs: 3000,
@@ -1057,7 +1075,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exura sio',
     name: 'Grove Mend',
     vocations: ['druid'],
-    minLevel: 4,
+    requiredLevel: 10,
     cooldownGroup: 'healing',
     manaCost: 38,
     cooldownMs: 1500,
@@ -1075,7 +1093,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo tera',
     name: 'Thorn Wave',
     vocations: ['druid'],
-    minLevel: 6,
+    requiredLevel: 15,
     cooldownGroup: 'attack',
     manaCost: 48,
     cooldownMs: 3500,
@@ -1093,7 +1111,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exura gran mas res',
     name: 'Sanctuary Bloom',
     vocations: ['druid'],
-    minLevel: 8,
+    requiredLevel: 20,
     cooldownGroup: 'healing',
     manaCost: 60,
     cooldownMs: 4000,
@@ -1111,7 +1129,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo mas frigo',
     name: 'Permafrost Burst',
     vocations: ['druid'],
-    minLevel: 10,
+    requiredLevel: 25,
     cooldownGroup: 'attack',
     manaCost: 66,
     cooldownMs: 3500,
@@ -1129,7 +1147,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo gran mas tera',
     name: 'Wrath of Nature',
     vocations: ['druid'],
-    minLevel: 14,
+    requiredLevel: 50,
     cooldownGroup: 'attack',
     manaCost: 88,
     cooldownMs: 8000,
@@ -1147,7 +1165,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori con',
     name: 'Spectral Shot',
     vocations: ['paladin'],
-    minLevel: 1,
+    requiredLevel: 1,
     cooldownGroup: 'attack',
     manaCost: 22,
     cooldownMs: 2000,
@@ -1164,7 +1182,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori san',
     name: 'Solar Bolt',
     vocations: ['paladin'],
-    minLevel: 4,
+    requiredLevel: 5,
     cooldownGroup: 'attack',
     manaCost: 28,
     cooldownMs: 2000,
@@ -1181,7 +1199,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exevo mas san',
     name: 'Divine Caldera',
     vocations: ['paladin'],
-    minLevel: 7,
+    requiredLevel: 20,
     cooldownGroup: 'attack',
     manaCost: 48,
     cooldownMs: 4000,
@@ -1199,7 +1217,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'utamo san',
     name: 'Sacred Sanctuary',
     vocations: ['paladin'],
-    minLevel: 10,
+    requiredLevel: 25,
     cooldownGroup: 'support',
     manaCost: 45,
     cooldownMs: 6000,
@@ -1216,7 +1234,7 @@ export const SPELLS: Record<string, SpellDef> = {
     incantation: 'exori gran con',
     name: 'Celestial Volley',
     vocations: ['paladin'],
-    minLevel: 14,
+    requiredLevel: 50,
     cooldownGroup: 'attack',
     manaCost: 66,
     cooldownMs: 6000,
@@ -3307,26 +3325,24 @@ export const QUESTS: QuestDef[] = [
       },
       {
         id: 'gh_collect_pelt',
-        type: 'collect_item',
-        title: 'Collect Timber Wolf Pelt',
-        instruction: 'Defeat a Timber Wolf north of Eldoria and loot 1 Timber Wolf Pelt.',
+        type: 'kill_monsters',
+        title: 'Defeat a Timber Wolf',
+        instruction: 'Defeat one Timber Wolf north of Eldoria.',
         targetX: 13,
         targetZ: -33,
         targetLabel: 'Ironjaw Approach',
         targetMonsterIds: ['forest_wolf', 'rotworm', 'cave_troll'],
-        targetItemId: 'wolf_pelt',
         requiredCount: 1,
       },
       {
         id: 'gh_deliver_elara',
-        type: 'deliver_item',
-        title: 'Deliver Pelt to Elara',
-        instruction: 'Bring the Timber Wolf Pelt to Merchant Elara at Armory Shop.',
+        type: 'talk_to_npc',
+        title: 'Report to Elara',
+        instruction: 'Report your success to Merchant Elara at the Armory Shop.',
         targetX: 15,
         targetZ: -15,
         targetLabel: 'Merchant Elara',
         targetNpcId: 'npc-merchant',
-        targetItemId: 'wolf_pelt',
         requiredCount: 1,
       },
     ],
@@ -3459,26 +3475,24 @@ export const QUESTS: QuestDef[] = [
       },
       {
         id: 'cd_collect_core',
-        type: 'collect_item',
-        title: 'Recover Brimstone Core',
-        instruction: 'Loot 1 Brimstone Core from a Shadow Demon or Dragon Hatchling.',
+        type: 'kill_monsters',
+        title: 'Defeat an Embercrag Fiend',
+        instruction: 'Defeat one Shadow Demon or Dragon Hatchling in Embercrag Cavern.',
         targetX: 15,
         targetZ: 53,
         targetLabel: 'Embercrag Depths',
         targetMonsterIds: ['shadow_demon', 'dragon_hatchling'],
-        targetItemId: 'demon_essence',
         requiredCount: 1,
       },
       {
         id: 'cd_deliver_core',
-        type: 'deliver_item',
-        title: 'Deliver Brimstone Core',
-        instruction: 'Bring the Brimstone Core to Master Aldric at Eldoria Temple.',
+        type: 'talk_to_npc',
+        title: 'Report to Master Aldric',
+        instruction: 'Report your success to Master Aldric at Eldoria Temple.',
         targetX: -15,
         targetZ: -15,
         targetLabel: 'Master Aldric',
         targetNpcId: 'npc-quest',
-        targetItemId: 'demon_essence',
         requiredCount: 1,
       },
     ],
@@ -3861,8 +3875,8 @@ export const QUESTS: QuestDef[] = [
     targetCount: 1,
     rewardXp: 6800,
     rewardGold: 3400,
-    rewardItemId: 'dragonhide_backpack',
-    rewardItemQty: 1,
+    rewardItemId: 'greater_health_potion',
+    rewardItemQty: 5,
   },
 ];
 
@@ -4471,11 +4485,36 @@ export function migrateLegacyEquipment(char: {
 
 export function canEquipItem(
   char: { level: number; vocation: VocationId },
-  item: ItemDef
+  item: ItemDef,
+  options: { skipClassRestrictions?: boolean } = {}
 ): { ok: boolean; reason?: string } {
   if (!item.slot) return { ok: false, reason: 'This item cannot be equipped.' };
   if (item.minLevel && char.level < item.minLevel) {
     return { ok: false, reason: `Requires Level ${item.minLevel} to equip ${item.name}.` };
+  }
+  if (!options.skipClassRestrictions) {
+    const armorSlot = ['head', 'armor', 'legs', 'boots'].includes(item.slot);
+    if (char.vocation === 'sorcerer' || char.vocation === 'druid') {
+      if (item.slot === 'weapon' && !['wand', 'rod', 'staff'].includes(item.subType || '')) {
+        return { ok: false, reason: 'Sorcerers and Druids can only equip wands, rods, and staves.' };
+      }
+      if (item.slot === 'shield' || item.slot === 'ammo') {
+        return { ok: false, reason: 'Sorcerers and Druids cannot equip shields or ammunition.' };
+      }
+      if (armorSlot && item.armorClass !== 'cloth') {
+        return { ok: false, reason: 'Sorcerers and Druids can only equip cloth armor.' };
+      }
+    } else if (char.vocation === 'knight' || char.vocation === 'paladin') {
+      if (item.slot === 'weapon' && !['sword', 'axe', 'club'].includes(item.subType || '')) {
+        return { ok: false, reason: 'Knights and Paladins can only equip swords, axes, and hammers.' };
+      }
+      if (item.slot === 'ammo') {
+        return { ok: false, reason: 'Knights and Paladins cannot equip ammunition.' };
+      }
+      if (armorSlot && item.armorClass !== 'heavy') {
+        return { ok: false, reason: 'Knights and Paladins can only equip heavy armor.' };
+      }
+    }
   }
   if (item.allowedVocations && !item.allowedVocations.includes(char.vocation)) {
     const allowedNames = item.allowedVocations.map((v) => VOCATIONS[v]?.name || v).join(' or ');
@@ -4569,20 +4608,31 @@ export function createStarterCharacter(
   appearance?: CharacterAppearance
 ): CharacterData {
   const voc = VOCATIONS[vocation];
-  const equipment: EquipmentMap = {
+  const equipment: EquipmentMap = {};
+  const starterEquipment: Partial<Record<EquipSlot, string | undefined>> = {
     weapon: voc.startingWeapon,
     armor: voc.startingArmor,
     legs: 'plate_legs',
     boots: 'leather_boots',
     head: 'leather_helmet',
+    shield: voc.startingShield,
     backpack: 'leather_backpack',
   };
+  for (const [slot, itemId] of Object.entries(starterEquipment)) {
+    const item = itemId ? ITEMS[itemId] : undefined;
+    if (item && canEquipItem({ level: 1, vocation }, item).ok) {
+      equipment[slot as EquipSlot] = itemId;
+    }
+  }
   let ammoCount = 0;
-  if (voc.startingShield) {
-    equipment.shield = voc.startingShield;
-  } else if (vocation === 'paladin') {
-    equipment.ammo = 'arrows';
-    ammoCount = 20;
+  const startingWeapon = ITEMS[voc.startingWeapon];
+  if (startingWeapon?.usesAmmo) {
+    const ammoId = startingWeapon.usesAmmo === 'arrow' ? 'arrows' : 'bolts';
+    const ammo = ITEMS[ammoId];
+    if (ammo && canEquipItem({ level: 1, vocation }, ammo).ok) {
+      equipment.ammo = ammoId;
+      ammoCount = 20;
+    }
   }
   const skills: SkillMap = {
     magic: { level: vocation === 'sorcerer' || vocation === 'druid' ? 5 : 1, progress: 0 },
@@ -4868,7 +4918,7 @@ export interface DailyLoginRewardPacket {
 export const DAILY_REWARD_SCHEDULE: DailyRewardTier[] = [
   { cycleDay: 1, gold: 25, items: [{ itemId: 'health_potion', qty: 2 }] },
   { cycleDay: 2, gold: 35, items: [{ itemId: 'mana_potion', qty: 2 }] },
-  { cycleDay: 3, gold: 50, items: [{ itemId: 'rat_meat', qty: 3 }] },
+  { cycleDay: 3, gold: 50, items: [{ itemId: 'health_potion', qty: 3 }] },
   { cycleDay: 4, gold: 65, items: [{ itemId: 'health_potion', qty: 2 }, { itemId: 'mana_potion', qty: 2 }] },
   { cycleDay: 5, gold: 80, items: [{ itemId: 'health_potion', qty: 3 }] },
   { cycleDay: 6, gold: 100, items: [{ itemId: 'greater_health_potion', qty: 1 }, { itemId: 'mana_potion', qty: 2 }] },

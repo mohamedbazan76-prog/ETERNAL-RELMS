@@ -291,7 +291,11 @@ export function sanitizeCharacterOnJoin(params: {
       findings.push(`removed slot-mismatched equipped item '${itemId}' (expects ${def.slot}) from ${slot}`);
       continue;
     }
-    const check = canEquipItem({ level: char.level, vocation: char.vocation }, def);
+    const check = canEquipItem(
+      { level: char.level, vocation: char.vocation },
+      def,
+      { skipClassRestrictions: true }
+    );
     if (!check.ok) {
       delete char.equipment[slot as EquipSlot];
       findings.push(`removed invalid equipped item '${itemId}' from ${slot} (${check.reason})`);

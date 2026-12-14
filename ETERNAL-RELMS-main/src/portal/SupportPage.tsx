@@ -165,7 +165,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({ account, onNavigate })
                     <td className="px-4 py-2.5 text-xs text-[#cbbda4]">
                       {sp.vocations.map((v) => VOCATIONS[v]?.name || v).join(', ')}
                     </td>
-                    <td className="px-4 py-2.5 text-right font-mono-num text-slate-300">{sp.minLevel}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-num text-slate-300">{sp.requiredLevel}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-sky-300">{sp.manaCost}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-amber-300 whitespace-nowrap">{(sp.cooldownMs / 1000).toFixed(1)}s</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">{sp.range > 0 ? `${sp.range}m` : 'Self'}</td>

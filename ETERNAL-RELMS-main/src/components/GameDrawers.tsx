@@ -52,6 +52,7 @@ import {
   getMaxBackpackSlots,
   getMaxCapacity,
   isHighRarity,
+  isAllowedGameplayRewardItem,
   isInSafeZone,
   normalizeFloor,
   normalizeQuestProgress,
@@ -1591,7 +1592,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           {(() => {
             const visibleShopIds = SHOP_STOCK.filter((itemId) => {
               const def = ITEMS[itemId];
-              if (!def) return false;
+              if (!def || !isAllowedGameplayRewardItem(def)) return false;
               if (shopCategory === 'all') return true;
               if (shopCategory === 'weapons') return def.category === 'weapon';
               if (shopCategory === 'armor') {
@@ -2385,7 +2386,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         {VOCATIONS[character.vocation].name} Class Spellbook
                       </h3>
                       <span className="font-mono-num text-[11px] text-slate-400">
-                        {VOCATIONS[character.vocation].spells.filter((id) => SPELLS[id] && character.level >= SPELLS[id].minLevel).length}/
+                        {VOCATIONS[character.vocation].spells.filter((id) => SPELLS[id] && character.level >= SPELLS[id].requiredLevel).length}/
                         {VOCATIONS[character.vocation].spells.length} Unlocked
                       </span>
                     </div>
@@ -2394,7 +2395,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         .map((id) => SPELLS[id])
                         .filter(Boolean)
                         .map((sp) => {
-                          const unlocked = character.level >= sp.minLevel;
+                          const unlocked = character.level >= sp.requiredLevel;
                           const canCast = unlocked && character.mp >= sp.manaCost;
                           return (
                             <div
@@ -2416,7 +2417,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                                   </div>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-num text-[10px] text-slate-400">
                                     <span className={unlocked ? 'text-emerald-300' : 'text-amber-300'}>
-                                      Lv.{sp.minLevel}+
+                                      Lv.{sp.requiredLevel}+
                                     </span>
                                     <span>·</span>
                                     <span className="text-sky-300">{sp.manaCost} MP</span>
@@ -2442,7 +2443,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                                     }}
                                     className="min-h-[36px] shrink-0 rounded-lg bg-[#b8914c] px-3 text-[11px] font-bold text-[#0d1117] disabled:bg-slate-800 disabled:text-slate-500"
                                   >
-                                    {unlocked ? 'Cast' : `Lv.${sp.minLevel}`}
+                                    {unlocked ? 'Cast' : `Requires Level ${sp.requiredLevel}`}
                                   </button>
                                 )}
                               </div>
