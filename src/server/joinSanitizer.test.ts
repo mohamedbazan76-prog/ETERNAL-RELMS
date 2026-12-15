@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createStarterCharacter, type CharacterData } from '../shared/gameData.ts';
-import { inspectRawJoinCharacterPayload, sanitizeCharacterOnJoin } from './joinSanitizer.ts';
+import {
+  canSellInventoryItem,
+  filterJunkInventorySlots,
+  inspectRawJoinCharacterPayload,
+  isUnsellableOrJunkItem,
+  sanitizeCharacterOnJoin,
+} from './joinSanitizer.ts';
 
 function runTests(): void {
   const auditEvents: { event: string; actor: string; detail: string; severity?: string }[] = [];
@@ -102,7 +108,39 @@ function runTests(): void {
   assert.equal(resXp.sanitized.maxHp, 1247);
   assert.equal(resXp.sanitized.maxMp, 1054);
 
-  console.log('PASS: joinSanitizer verified against BAZANVAN, Aldric, all 4 starters, and forged join cheat cases.');
+  // 5. Junk filtering and sell prevention
+  // Willow fishing rod is detected as junk/protected tool and cannot be sold
+  assert.equal(isUnsellableOrJunkItem('fishing_rod'), true, 'fishing_rod must be unsellable junk');
+  const rodSell = canSellInventoryItem('fishing_rod');
+  assert.equal(rodSell.allowed, false, 'fishing_rod sale must be prevented');
+
+  // Monster trophies/loot cannot be sold
+  assert.equal(isUnsellableOrJunkItem('rat_tail'), true, 'rat_tail is trophy junk');
+  assert.equal(isUnsellableOrJunkItem('wolf_pelt'), true, 'wolf_pelt is trophy junk');
+  assert.equal(canSellInventoryItem('rat_tail').allowed, false, 'rat_tail sale must be prevented');
+  assert.equal(canSellInventoryItem('wolf_pelt').allowed, false, 'wolf_pelt sale must be prevented');
+
+  // Combat equipment and consumables are NOT unsellable junk
+  assert.equal(isUnsellableOrJunkItem('plate_armor'), false, 'plate_armor is combat gear');
+  assert.equal(isUnsellableOrJunkItem('spike_sword'), false, 'spike_sword is weapon');
+  assert.equal(isUnsellableOrJunkItem('cooked_fish'), false, 'cooked_fish is food consumable');
+  assert.equal(isUnsellableOrJunkItem('health_potion'), false, 'health_potion is consumable');
+  assert.equal(isUnsellableOrJunkItem('mana_potion'), false, 'mana_potion is consumable');
+  assert.equal(canSellInventoryItem('plate_armor').allowed, true, 'plate_armor can be sold');
+
+  // filterJunkInventorySlots filters out willow rod and trophies, keeps gear and consumables
+  const mixedBackpack = [
+    { uid: 's1', itemId: 'fishing_rod', qty: 1 },
+    { uid: 's2', itemId: 'health_potion', qty: 5 },
+    { uid: 's3', itemId: 'cooked_fish', qty: 2 },
+    { uid: 's4', itemId: 'rat_tail', qty: 10 },
+    { uid: 's5', itemId: 'spike_sword', qty: 1 },
+  ];
+  const filtered = filterJunkInventorySlots(mixedBackpack);
+  assert.equal(filtered.length, 3, 'Filtered backpack should keep 3 non-junk items');
+  assert.deepEqual(filtered.map((s) => s.itemId), ['health_potion', 'cooked_fish', 'spike_sword']);
+
+  console.log('PASS: joinSanitizer verified against BAZANVAN, Aldric, all 4 starters, forged join cheat cases, and junk sell prevention.');
 }
 
 runTests();

@@ -4,10 +4,12 @@ import {
   canEquipItem,
   getItemMaxStack,
   getMaxBackpackSlots,
+  isJunkItem,
   levelFromXp,
   type BackpackSlot,
   type CharacterData,
   type EquipSlot,
+  type ItemDef,
   type VocationId,
 } from '../shared/gameData.ts';
 
@@ -186,8 +188,9 @@ export function sanitizeCharacterOnJoin(params: {
   char: CharacterData;
   playerId: string;
   onAudit?: JoinAuditCallback;
+  filterJunk?: boolean;
 }): { sanitized: CharacterData; findings: string[] } {
-  const { char, playerId, onAudit } = params;
+  const { char, playerId, onAudit, filterJunk } = params;
   const findings: string[] = [];
 
   // 1. Vocation
@@ -368,9 +371,75 @@ export function sanitizeCharacterOnJoin(params: {
   char.backpack = sanitizeContainer(char.backpack, maxBpSlots, 'backpack');
   char.depot = sanitizeContainer(char.depot, MAX_DEPOT_SLOTS, 'depot');
 
+  // 6. Optional Junk & Trophy filtering if requested
+  if (filterJunk) {
+    const originalCount = char.backpack.length;
+    char.backpack = filterJunkInventorySlots(char.backpack);
+    const filteredCount = originalCount - char.backpack.length;
+    if (filteredCount > 0) {
+      findings.push(`filtered ${filteredCount} junk/trophy item(s) from backpack`);
+    }
+  }
+
   if (findings.length > 0 && onAudit) {
     onAudit('ws_join_sanitized', playerId, findings.join(' | '), 'security');
   }
 
   return { sanitized: char, findings };
 }
+
+/**
+ * Checks whether an item is considered a junk item, tool (like Willow Fishing Rod), or trophy
+ * that should be protected from being sold and filtered out of primary combat/gear inventory.
+ */
+export function isUnsellableOrJunkItem(item: ItemDef | string | undefined | null): boolean {
+  if (!item) return false;
+  const def = typeof item === 'string' ? ITEMS[item] : item;
+  if (!def) return false;
+  // Willow fishing rod & all tools
+  if (def.id === 'fishing_rod' || def.category === 'tool') return true;
+  // Creature trophies & loot
+  if (def.category === 'loot' || def.subType === 'loot') return true;
+  // General junk
+  return isJunkItem(def);
+}
+
+/**
+ * Validates whether an item is permitted to be sold to vendors or merchants.
+ * Junk items (Willow Fishing Rod, tools, trophies) are strictly prevented from being sold.
+ */
+export function canSellInventoryItem(item: ItemDef | string | undefined | null): { allowed: boolean; reason?: string } {
+  if (!item) return { allowed: false, reason: 'Item not found' };
+  const def = typeof item === 'string' ? ITEMS[item] : item;
+  if (!def) return { allowed: false, reason: 'Unknown item' };
+
+  if (def.id === 'fishing_rod') {
+    return { allowed: false, reason: 'Willow Fishing Rod is a protected tool' };
+  }
+  if (def.category === 'tool') {
+    return { allowed: false, reason: 'Tools cannot be sold' };
+  }
+  if (def.category === 'loot' || def.subType === 'loot') {
+    return { allowed: false, reason: 'Creature trophies cannot be sold' };
+  }
+  if (isJunkItem(def)) {
+    return { allowed: false, reason: 'Junk items cannot be sold' };
+  }
+  if (def.sellValue !== undefined && def.sellValue <= 0) {
+    return { allowed: false, reason: 'Item has no vendor value' };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Filters out junk items (Willow Fishing Rod, tools, trophies) from an inventory slot array.
+ */
+export function filterJunkInventorySlots(slots: BackpackSlot[]): BackpackSlot[] {
+  if (!Array.isArray(slots)) return [];
+  return slots.filter((slot) => {
+    const def = ITEMS[slot.itemId];
+    if (!def) return false;
+    return !isUnsellableOrJunkItem(def);
+  });
+}
+

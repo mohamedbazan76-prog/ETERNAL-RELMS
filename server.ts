@@ -98,6 +98,7 @@ import {
 } from './src/server/portalStore.ts';
 import { createPortalRouter, parseCookieHeader } from './src/server/portalRoutes.ts';
 import {
+  canSellInventoryItem,
   inspectRawJoinCharacterPayload,
   sanitizeCharacterOnJoin,
 } from './src/server/joinSanitizer.ts';
@@ -5248,7 +5249,7 @@ export class ErrorOverlay {}
               continue;
             }
             const def = ITEMS[slot.itemId];
-            if (def && isJunkItem(def)) {
+            if (def && isJunkItem(def) && canSellInventoryItem(def).allowed) {
               const count = Math.max(1, slot.qty);
               const sellPrice = getItemSellValue(def) * count;
               totalGold += sellPrice;
@@ -5269,7 +5270,7 @@ export class ErrorOverlay {}
             savedSessions.set(p.id, cloneCharacterData(p.char));
             flushWorldStateSync(true);
           } else {
-            sendSystemMessage(p, 'No junk items in your backpack to sell.', 'system');
+            sendSystemMessage(p, 'No sellable items in your backpack (tools, trophies, and protected items cannot be sold).', 'system');
           }
           break;
         }
@@ -5285,6 +5286,11 @@ export class ErrorOverlay {}
           const slot = p.char.backpack[idx];
           const def = ITEMS[slot.itemId];
           if (!def) return;
+          const sellCheck = canSellInventoryItem(def);
+          if (!sellCheck.allowed) {
+            sendSystemMessage(p, `Cannot sell ${def.name}: ${sellCheck.reason || 'This item cannot be sold.'}`, 'system');
+            return;
+          }
           const qtyToSell = typeof msg.qty === 'number' && msg.qty > 0 ? Math.min(msg.qty, slot.qty) : 1;
           const sellPrice = getItemSellValue(def) * qtyToSell;
           p.char.gold += sellPrice;

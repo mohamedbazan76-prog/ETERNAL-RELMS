@@ -686,6 +686,20 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <circle cx="14" cy="19" r="1.2" fill="#0f172a" />
           </g>
         );
+      case 'cooked_fish':
+        return (
+          <g>
+            <path d="M8 20 Q18 10 30 19 Q18 29 8 20 Z" fill="#b45309" stroke="#f59e0b" strokeWidth="1.1" />
+            <polygon points="29,19 35,13 35,26" fill="#92400e" stroke="#d97706" strokeWidth="0.8" />
+            {/* Char / grill marks */}
+            <line x1="14" y1="15" x2="17" y2="24" stroke="#451a03" strokeWidth="1.3" strokeLinecap="round" />
+            <line x1="19" y1="14" x2="22" y2="24" stroke="#451a03" strokeWidth="1.3" strokeLinecap="round" />
+            <line x1="24" y1="15" x2="27" y2="23" stroke="#451a03" strokeWidth="1.3" strokeLinecap="round" />
+            <circle cx="12" cy="19" r="1.1" fill="#451a03" />
+            <path d="M11 12 Q12 9 10 7" stroke="#fef08a" strokeWidth="0.9" fill="none" opacity="0.85" />
+            <path d="M16 11 Q17 8 15 6" stroke="#fef08a" strokeWidth="0.9" fill="none" opacity="0.85" />
+          </g>
+        );
       case 'golden_fish':
         return (
           <g>

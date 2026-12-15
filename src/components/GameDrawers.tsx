@@ -31,8 +31,17 @@ import {
   Volume2,
   VolumeX,
   X,
+  Ban,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Filter,
+  Heart,
+  Utensils,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { canSellInventoryItem, isUnsellableOrJunkItem } from '../server/joinSanitizer.ts';
 import {
   CAMERA_ZOOM_DEFAULT_DIST,
   CAMERA_ZOOM_MAX_DIST,
@@ -603,10 +612,30 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   const [shopCategory, setShopCategory] = useState<ShopCategory>('all');
   const [showSellJunkConfirm, setShowSellJunkConfirm] = useState<boolean>(false);
 
+  const [backpackCategoryFilter, setBackpackCategoryFilter] = useState<'all' | 'gear' | 'consumable'>('all');
+  const [filterOutJunk, setFilterOutJunk] = useState<boolean>(true);
+
+  const handleSellItemSafe = (uid: string) => {
+    const slot = character.backpack.find((s) => s.uid === uid);
+    if (!slot) return;
+    const def = ITEMS[slot.itemId];
+    if (!def) return;
+    const check = canSellInventoryItem(def);
+    if (!check.allowed) return;
+    props.onSellItem(uid);
+  };
+
+  const junkFilteredCount = useMemo(() => {
+    return character.backpack.filter((slot) => {
+      const def = ITEMS[slot.itemId];
+      return def && isUnsellableOrJunkItem(def);
+    }).length;
+  }, [character.backpack]);
+
   const junkSlots = useMemo(() => {
     return character.backpack.filter((slot) => {
       const def = ITEMS[slot.itemId];
-      return def && isJunkItem(def);
+      return def && isJunkItem(def) && canSellInventoryItem(def).allowed;
     });
   }, [character.backpack]);
 
@@ -623,11 +652,12 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   }, [junkSlots]);
 
   const handleExecuteSellAllJunk = () => {
+    if (junkSlots.length === 0) return;
     if (props.onSellAllJunk) {
       props.onSellAllJunk();
     } else {
       for (const slot of junkSlots) {
-        props.onSellItem(slot.uid);
+        handleSellItemSafe(slot.uid);
       }
     }
   };
@@ -935,6 +965,21 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
         }}
       >
         {def ? <ItemIcon itemId={itemId} size={40} /> : <EmptySlotSilhouette slot={slot} blocked={isShieldBlocked} />}
+        {def && !isShieldBlocked && (
+          def.attack ? (
+            <span className="absolute top-0.5 left-0.5 rounded bg-black/90 px-1 py-px font-mono-num tabular-nums text-[8.5px] font-bold text-rose-300 leading-none">
+              Atk {def.attack}
+            </span>
+          ) : def.defense ? (
+            <span className="absolute top-0.5 left-0.5 rounded bg-black/90 px-1 py-px font-mono-num tabular-nums text-[8.5px] font-bold text-sky-300 leading-none">
+              Def {def.defense}
+            </span>
+          ) : def.armor ? (
+            <span className="absolute top-0.5 left-0.5 rounded bg-black/90 px-1 py-px font-mono-num tabular-nums text-[8.5px] font-bold text-amber-300 leading-none">
+              Arm {def.armor}
+            </span>
+          ) : null
+        )}
         {isAmmoSlot && def && ammoCount > 0 && (
           <span
             data-testid="equip-ammo-count"
@@ -1177,6 +1222,65 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
 
         <p className="text-xs leading-relaxed text-slate-300">{inspectedDef.description}</p>
 
+        {/* Readable Equipment & Consumable Stats */}
+        {(inspectedDef.attack !== undefined ||
+          inspectedDef.defense !== undefined ||
+          inspectedDef.armor !== undefined ||
+          inspectedDef.healHp !== undefined ||
+          inspectedDef.healMp !== undefined ||
+          inspectedDef.magicBonus !== undefined ||
+          inspectedDef.manaBonus !== undefined ||
+          inspectedDef.healingBonus !== undefined ||
+          (inspectedDef.range !== undefined && inspectedDef.range > 1)) && (
+          <div
+            data-testid="inspector-stats-row"
+            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#0d1422] p-2 text-xs"
+          >
+            {inspectedDef.attack !== undefined && inspectedDef.attack > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-rose-500/50 bg-rose-950/50 px-2 py-1 font-bold text-rose-200">
+                <Swords className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                <span>Attack: +{inspectedDef.attack}</span>
+              </span>
+            )}
+            {inspectedDef.defense !== undefined && inspectedDef.defense > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-sky-500/50 bg-sky-950/50 px-2 py-1 font-bold text-sky-200">
+                <Shield className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                <span>Defense: +{inspectedDef.defense}</span>
+              </span>
+            )}
+            {inspectedDef.armor !== undefined && inspectedDef.armor > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-950/50 px-2 py-1 font-bold text-amber-200">
+                <Shield className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span>Armor: +{inspectedDef.armor}</span>
+              </span>
+            )}
+            {inspectedDef.healHp !== undefined && inspectedDef.healHp > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/50 px-2 py-1 font-bold text-emerald-200">
+                <Heart className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span>Restores {inspectedDef.healHp} HP</span>
+              </span>
+            )}
+            {inspectedDef.healMp !== undefined && inspectedDef.healMp > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-indigo-500/50 bg-indigo-950/50 px-2 py-1 font-bold text-indigo-200">
+                <Zap className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                <span>Restores {inspectedDef.healMp} MP</span>
+              </span>
+            )}
+            {inspectedDef.magicBonus !== undefined && inspectedDef.magicBonus > 0 && (
+              <span className="flex items-center gap-1 rounded-md border border-purple-500/50 bg-purple-950/50 px-2 py-1 font-semibold text-purple-200">
+                <Sparkles className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+                <span>+{inspectedDef.magicBonus} Magic Level</span>
+              </span>
+            )}
+            {inspectedDef.range !== undefined && inspectedDef.range > 1 && (
+              <span className="flex items-center gap-1 rounded-md border border-slate-600 bg-slate-800/60 px-2 py-1 font-semibold text-slate-200">
+                <Crosshair className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span>Range: {inspectedDef.range} sqm</span>
+              </span>
+            )}
+          </div>
+        )}
+
         {selectedInspect.source === 'bag' && inspectedDef.slot && !inspectedEquipCheck.ok && inspectedEquipCheck.reason && (
           <div
             data-testid="inspector-equip-error"
@@ -1250,7 +1354,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           ) : (
             inspectedBagSlot && (
               <>
-                {inspectedDef.category !== 'loot' && (
+                {(inspectedDef.category !== 'loot' || inspectedDef.subType === 'consumable' || Boolean(inspectedDef.healHp || inspectedDef.healMp)) && (
                   <button
                     type="button"
                     data-testid="inspector-use-btn"
@@ -1259,9 +1363,17 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       props.onUseItem(inspectedBagSlot.uid);
                       setSelectedInspect(null);
                     }}
-                    className="min-h-[40px] flex-1 rounded-xl bg-[#b8914c] px-4 text-xs font-bold text-[#0d1117] disabled:opacity-45 whitespace-nowrap"
+                    className="min-h-[40px] flex-1 rounded-xl bg-[#b8914c] hover:bg-[#c9a15c] px-4 text-xs font-bold text-[#0d1117] disabled:opacity-45 whitespace-nowrap"
                   >
-                    {inspectedDef.slot ? 'Equip' : inspectedDef.category === 'tool' ? 'Cast Line' : 'Use'}
+                    {inspectedDef.slot
+                      ? 'Equip'
+                      : inspectedDef.category === 'tool'
+                      ? 'Cast Line'
+                      : inspectedDef.subType === 'consumable' && (inspectedDef.id.includes('fish') || inspectedDef.id.includes('meat'))
+                      ? 'Eat Food'
+                      : inspectedDef.category === 'potion' || inspectedDef.id.includes('potion')
+                      ? 'Drink Potion'
+                      : 'Use'}
                   </button>
                 )}
                 {inspectedDef.droppable !== false && (
@@ -1298,17 +1410,37 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     <span>Drop All ({inspectedBagSlot.qty})</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={Boolean(isInspectedLocked)}
-                  onClick={() => {
-                    props.onSellItem(inspectedBagSlot.uid);
-                    setSelectedInspect(null);
-                  }}
-                  className="min-h-[40px] rounded-xl border border-amber-500/40 bg-[#1c1a12] px-3 text-xs font-semibold text-amber-200 hover:bg-[#2a2517] disabled:opacity-45 whitespace-nowrap"
-                >
-                  Sell ({getItemSellValue(inspectedDef)} gp)
-                </button>
+                {(() => {
+                  const sellCheck = canSellInventoryItem(inspectedDef);
+                  if (sellCheck.allowed) {
+                    return (
+                      <button
+                        type="button"
+                        data-testid="inspector-sell-btn"
+                        disabled={Boolean(isInspectedLocked)}
+                        onClick={() => {
+                          handleSellItemSafe(inspectedBagSlot.uid);
+                          setSelectedInspect(null);
+                        }}
+                        className="min-h-[40px] rounded-xl border border-amber-500/40 bg-[#1c1a12] px-3 text-xs font-semibold text-amber-200 hover:bg-[#2a2517] disabled:opacity-45 whitespace-nowrap"
+                      >
+                        Sell ({getItemSellValue(inspectedDef)} gp)
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      type="button"
+                      disabled
+                      data-testid="inspector-sell-disabled-btn"
+                      title={sellCheck.reason || 'This item cannot be sold.'}
+                      className="min-h-[40px] rounded-xl border border-slate-700/70 bg-slate-900/60 px-3 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap flex items-center gap-1.5"
+                    >
+                      <Ban className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Not For Sale</span>
+                    </button>
+                  );
+                })()}
               </>
             )
           )}
@@ -1417,127 +1549,233 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
               </button>
             </div>
           )}
-          <div data-testid="backpack-grid" className="grid grid-cols-4 gap-1.5">
-          {Array.from({ length: maxBagSlots }, (_, idx) => {
-            const slot = character.backpack[idx];
-            const isCellDragOver = dragOverCellIndex === idx;
-            if (!slot) {
-              return (
-                <div
-                  key={`empty-${idx}`}
-                  data-testid={`bag-cell-${idx}`}
-                  onDragOver={(e) => {
-                    if (dragItem?.source === 'bag' || dragItem?.source === 'equip') {
-                      e.preventDefault();
-                      setDragOverCellIndex(idx);
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverCellIndex === idx) setDragOverCellIndex(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDragOverCellIndex(null);
-                    setDragOverTarget(null);
-                    if (dragItem?.source === 'bag') {
-                      props.onMoveBackpackSlot(dragItem.uid, undefined, idx);
-                    } else if (dragItem?.source === 'equip') {
-                      props.onUnequip(dragItem.slot);
-                    }
-                    setDragItem(null);
-                  }}
-                  className={`flex min-h-[56px] flex-col items-center justify-center rounded-lg border border-dashed text-[10px] font-mono-num tabular-nums transition-colors ${
-                    isCellDragOver ? 'border-[#f6d365] bg-[#241e12] text-[#f6d365]' : 'border-slate-800 bg-[#0b1019]/80 text-slate-600'
-                  }`}
-                >
-                  <span>#{idx + 1}</span>
-                </div>
-              );
-            }
-            const def = ITEMS[slot.itemId];
-            if (!def) return null;
-            const isSelected = selectedInspect?.source === 'bag' && selectedInspect.uid === slot.uid;
-            const isLocked = lockedTradeUid === slot.uid;
-            const stackWeight = Math.round((def.weight || 0) * slot.qty * 10) / 10;
+          {/* Backpack filter bar */}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setBackpackCategoryFilter('all')}
+                className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                  backpackCategoryFilter === 'all'
+                    ? 'bg-[#b8914c] text-slate-950 font-bold'
+                    : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setBackpackCategoryFilter('gear')}
+                className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                  backpackCategoryFilter === 'gear'
+                    ? 'bg-[#b8914c] text-slate-950 font-bold'
+                    : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Gear
+              </button>
+              <button
+                type="button"
+                onClick={() => setBackpackCategoryFilter('consumable')}
+                className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                  backpackCategoryFilter === 'consumable'
+                    ? 'bg-[#b8914c] text-slate-950 font-bold'
+                    : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Food & Potions
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="toggle-filter-junk-btn"
+              onClick={() => setFilterOutJunk((prev) => !prev)}
+              className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-all ${
+                filterOutJunk
+                  ? 'border-amber-500/50 bg-amber-950/40 text-amber-300'
+                  : 'border-slate-700 bg-slate-800/40 text-slate-400 hover:text-slate-300'
+              }`}
+              title="Toggle hiding Willow Fishing Rod, tools, and creature trophies from inventory"
+            >
+              {filterOutJunk ? <EyeOff className="h-3 w-3 text-amber-400" /> : <Eye className="h-3 w-3 text-slate-400" />}
+              <span>{filterOutJunk ? 'Hide Junk' : 'Show Junk'}</span>
+              {junkFilteredCount > 0 && (
+                <span className="rounded bg-amber-900/60 px-1 py-px text-[9.5px] font-bold text-amber-200">
+                  {junkFilteredCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {(() => {
+            const visibleEntries = character.backpack
+              .map((slot, originalIdx) => ({ slot, originalIdx }))
+              .filter(({ slot }) => {
+                const def = ITEMS[slot.itemId];
+                if (!def) return false;
+                if (filterOutJunk && isUnsellableOrJunkItem(def)) {
+                  return false;
+                }
+                if (backpackCategoryFilter === 'gear') {
+                  return Boolean(def.slot || def.attack || def.defense || def.armor);
+                }
+                if (backpackCategoryFilter === 'consumable') {
+                  return def.category === 'potion' || def.subType === 'consumable' || Boolean(def.healHp || def.healMp);
+                }
+                return true;
+              });
 
             return (
-              <button
-                key={slot.uid}
-                type="button"
-                data-testid={`bag-cell-${idx}`}
-                draggable={!isLocked}
-                title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
-                onDragStart={(e) => {
-                  if (isLocked) return;
-                  setDragItem({ source: 'bag', uid: slot.uid, itemId: slot.itemId, qty: slot.qty });
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', slot.uid);
-                }}
-                onDragEnd={() => {
-                  setDragItem(null);
-                  setDragOverTarget(null);
-                  setDragOverCellIndex(null);
-                }}
-                onDragOver={(e) => {
-                  if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
-                    e.preventDefault();
-                    setDragOverCellIndex(idx);
+              <div data-testid="backpack-grid" className="grid grid-cols-4 gap-1.5">
+                {Array.from({ length: maxBagSlots }, (_, idx) => {
+                  const entry = visibleEntries[idx];
+                  const isCellDragOver = dragOverCellIndex === idx;
+
+                  if (!entry) {
+                    return (
+                      <div
+                        key={`empty-${idx}`}
+                        data-testid={`bag-cell-${idx}`}
+                        onDragOver={(e) => {
+                          if (dragItem?.source === 'bag' || dragItem?.source === 'equip') {
+                            e.preventDefault();
+                            setDragOverCellIndex(idx);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverCellIndex === idx) setDragOverCellIndex(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDragOverCellIndex(null);
+                          setDragOverTarget(null);
+                          if (dragItem?.source === 'bag') {
+                            props.onMoveBackpackSlot(dragItem.uid, undefined, idx);
+                          } else if (dragItem?.source === 'equip') {
+                            props.onUnequip(dragItem.slot);
+                          }
+                          setDragItem(null);
+                        }}
+                        className={`flex min-h-[58px] flex-col items-center justify-center rounded-lg border border-dashed text-[10px] font-mono-num tabular-nums transition-colors ${
+                          isCellDragOver ? 'border-[#f6d365] bg-[#241e12] text-[#f6d365]' : 'border-slate-800 bg-[#0b1019]/80 text-slate-600'
+                        }`}
+                      >
+                        <span>#{idx + 1}</span>
+                      </div>
+                    );
                   }
-                }}
-                onDragLeave={() => {
-                  if (dragOverCellIndex === idx) setDragOverCellIndex(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDragOverCellIndex(null);
-                  if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
-                    props.onMoveBackpackSlot(dragItem.uid, slot.uid, idx);
-                  }
-                  setDragItem(null);
-                }}
-                onClick={() => {
-                  setSplitQtyInput(Math.max(1, Math.floor(slot.qty / 2)));
-                  setSelectedInspect((prev) =>
-                    prev?.source === 'bag' && prev.uid === slot.uid ? null : { source: 'bag', uid: slot.uid, itemId: slot.itemId }
+
+                  const { slot, originalIdx } = entry;
+                  const def = ITEMS[slot.itemId];
+                  if (!def) return null;
+                  const isSelected = selectedInspect?.source === 'bag' && selectedInspect.uid === slot.uid;
+                  const isLocked = lockedTradeUid === slot.uid;
+                  const stackWeight = Math.round((def.weight || 0) * slot.qty * 10) / 10;
+
+                  return (
+                    <button
+                      key={slot.uid}
+                      type="button"
+                      data-testid={`bag-cell-${idx}`}
+                      draggable={!isLocked}
+                      title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''}${def.attack ? ` · Atk ${def.attack}` : ''}${def.defense ? ` · Def ${def.defense}` : ''}${def.armor ? ` · Arm ${def.armor}` : ''}${def.healHp ? ` · Restores ${def.healHp} HP` : ''}${def.healMp ? ` · Restores ${def.healMp} MP` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
+                      onDragStart={(e) => {
+                        if (isLocked) return;
+                        setDragItem({ source: 'bag', uid: slot.uid, itemId: slot.itemId, qty: slot.qty });
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', slot.uid);
+                      }}
+                      onDragEnd={() => {
+                        setDragItem(null);
+                        setDragOverTarget(null);
+                        setDragOverCellIndex(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
+                          e.preventDefault();
+                          setDragOverCellIndex(idx);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverCellIndex === idx) setDragOverCellIndex(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverCellIndex(null);
+                        if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
+                          props.onMoveBackpackSlot(dragItem.uid, slot.uid, originalIdx);
+                        }
+                        setDragItem(null);
+                      }}
+                      onClick={() => {
+                        setSplitQtyInput(Math.max(1, Math.floor(slot.qty / 2)));
+                        setSelectedInspect((prev) =>
+                          prev?.source === 'bag' && prev.uid === slot.uid ? null : { source: 'bag', uid: slot.uid, itemId: slot.itemId }
+                        );
+                      }}
+                      onDoubleClick={() => {
+                        if (!isLocked && (def.category !== 'loot' || def.subType === 'consumable' || Boolean(def.healHp || def.healMp))) {
+                          props.onUseItem(slot.uid);
+                          setSelectedInspect(null);
+                        }
+                      }}
+                      className={`relative flex min-h-[58px] flex-col items-center justify-center gap-0.5 rounded-lg border p-1 transition-colors ${
+                        isCellDragOver
+                          ? 'border-[#f6d365] bg-[#241e12]'
+                          : isSelected
+                          ? 'border-[#f6d365] bg-[#1b2434]'
+                          : 'border-slate-700/80 bg-[#141c29] hover:border-slate-500'
+                      }`}
+                      style={{
+                        borderColor: !isCellDragOver && !isSelected ? `${RARITY_COLORS[def.rarity]}55` : undefined,
+                      }}
+                    >
+                      <ItemIcon itemId={slot.itemId} size={28} />
+                      <span className="w-full truncate text-center text-[9px] font-semibold leading-tight" style={{ color: RARITY_COLORS[def.rarity] }}>
+                        {def.name}
+                      </span>
+                      {/* Readable Attack / Defense / Armor / Consumable Stat Tag */}
+                      {def.attack ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-rose-300 leading-none">
+                          Atk {def.attack}
+                        </span>
+                      ) : def.defense ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-sky-300 leading-none">
+                          Def {def.defense}
+                        </span>
+                      ) : def.armor ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-amber-300 leading-none">
+                          Arm {def.armor}
+                        </span>
+                      ) : def.healHp ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-emerald-300 leading-none">
+                          +{def.healHp} HP
+                        </span>
+                      ) : def.healMp ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-indigo-300 leading-none">
+                          +{def.healMp} MP
+                        </span>
+                      ) : null}
+
+                      {slot.qty > 1 && (
+                        <span className="absolute right-1 top-0.5 rounded bg-black/80 px-1 py-px font-mono-num tabular-nums text-[9px] font-bold leading-none text-amber-200">
+                          {slot.qty}
+                        </span>
+                      )}
+                      {isLocked && (
+                        <span title="Locked in active trade" className="absolute left-1 top-0.5 rounded bg-amber-950/90 p-0.5 text-amber-300">
+                          <Lock className="h-2.5 w-2.5" />
+                        </span>
+                      )}
+                    </button>
                   );
-                }}
-                onDoubleClick={() => {
-                  if (!isLocked && def.category !== 'loot') {
-                    props.onUseItem(slot.uid);
-                    setSelectedInspect(null);
-                  }
-                }}
-                className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-lg border p-1 transition-colors ${
-                  isCellDragOver
-                    ? 'border-[#f6d365] bg-[#241e12]'
-                    : isSelected
-                    ? 'border-[#f6d365] bg-[#1b2434]'
-                    : 'border-slate-700/80 bg-[#141c29] hover:border-slate-500'
-                }`}
-                style={{
-                  borderColor: !isCellDragOver && !isSelected ? `${RARITY_COLORS[def.rarity]}55` : undefined,
-                }}
-              >
-                <ItemIcon itemId={slot.itemId} size={30} />
-                <span className="w-full truncate text-center text-[9px] font-semibold leading-tight" style={{ color: RARITY_COLORS[def.rarity] }}>
-                  {def.name}
-                </span>
-                {slot.qty > 1 && (
-                  <span className="absolute right-1 top-0.5 rounded bg-black/80 px-1 py-px font-mono-num tabular-nums text-[9px] font-bold leading-none text-amber-200">
-                    {slot.qty}
-                  </span>
-                )}
-                {isLocked && (
-                  <span title="Locked in active trade" className="absolute left-1 top-0.5 rounded bg-amber-950/90 p-0.5 text-amber-300">
-                    <Lock className="h-2.5 w-2.5" />
-                  </span>
-                )}
-              </button>
+                })}
+              </div>
             );
-          })}
-        </div>
+          })()}
         </>
       )}
     </div>
