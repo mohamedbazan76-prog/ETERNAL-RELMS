@@ -1,0 +1,388 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Flame, Leaf, Shield, Crosshair, LogIn, UserCheck, ChevronRight, ArrowLeft } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  APPEARANCE_PRESETS,
+  VOCATIONS,
+  getDefaultAppearanceForVocation,
+  type CharacterAppearance,
+  type CharacterData,
+  type CloakAccentId,
+  type HairColorId,
+  type SkinToneId,
+  type VocationId,
+} from '../shared/gameData';
+import type { AccountCharacterSummary } from '../shared/portalTypes';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface CharacterEntryOverlayProps {
+  user: User | null;
+  authLoading: boolean;
+  savedCharacter: CharacterData | null;
+  accountCharacters?: AccountCharacterSummary[];
+  initialVocation?: VocationId;
+  onGoogleSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onPreviewVocation: (vocation: VocationId, appearance?: CharacterAppearance) => void;
+  onEnterWorld: (
+    name: string,
+    vocation: VocationId,
+    useSaved: boolean,
+    appearance?: CharacterAppearance
+  ) => void;
+  onSelectAccountCharacter?: (charId: string) => void;
+  onBackToWebsite?: () => void;
+  authError: string | null;
+}
+
+const VOC_LIST: VocationId[] = ['knight', 'sorcerer', 'druid', 'paladin'];
+
+function VocationIcon({ id, active }: { id: VocationId; active: boolean }) {
+  const cls = active ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-4 w-4 opacity-80';
+  if (id === 'knight') return <Shield className={`${cls} text-amber-300`} />;
+  if (id === 'sorcerer') return <Flame className={`${cls} text-orange-400`} />;
+  if (id === 'druid') return <Leaf className={`${cls} text-emerald-400`} />;
+  return <Crosshair className={`${cls} text-yellow-300`} />;
+}
+
+export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
+  user,
+  authLoading,
+  savedCharacter,
+  accountCharacters = [],
+  initialVocation,
+  onGoogleSignIn,
+  onSignOut,
+  onPreviewVocation,
+  onEnterWorld,
+  onSelectAccountCharacter,
+  onBackToWebsite,
+  authError,
+}) => {
+  const [selectedVoc, setSelectedVoc] = useState<VocationId>(
+    initialVocation || savedCharacter?.vocation || 'knight'
+  );
+  const [appearance, setAppearance] = useState<CharacterAppearance>(() =>
+    getDefaultAppearanceForVocation(initialVocation || savedCharacter?.vocation || 'knight')
+  );
+  const [customAppearance, setCustomAppearance] = useState(false);
+  const [name, setName] = useState<string>(
+    savedCharacter?.name || user?.displayName?.split(' ')[0] || 'Aldric'
+  );
+  const nameEditedRef = useRef(false);
+  const [busySignIn, setBusySignIn] = useState(false);
+
+  const activeVoc = VOCATIONS[selectedVoc];
+
+  useEffect(() => {
+    if (!savedCharacter) return;
+    if (!nameEditedRef.current) {
+      setName(savedCharacter.name);
+    }
+    if (!initialVocation && !customAppearance) {
+      setSelectedVoc(savedCharacter.vocation);
+      setAppearance(
+        savedCharacter.appearance || getDefaultAppearanceForVocation(savedCharacter.vocation)
+      );
+    }
+  }, [savedCharacter, initialVocation, customAppearance]);
+
+  useEffect(() => {
+    if (initialVocation) {
+      setSelectedVoc(initialVocation);
+      if (!customAppearance) {
+        setAppearance(getDefaultAppearanceForVocation(initialVocation));
+      }
+    }
+  }, [initialVocation, customAppearance]);
+
+  useEffect(() => {
+    onPreviewVocation(selectedVoc, appearance);
+  }, [selectedVoc, appearance, onPreviewVocation]);
+
+  const handleSelectVoc = (vid: VocationId) => {
+    const nextApp = customAppearance ? appearance : getDefaultAppearanceForVocation(vid);
+    setSelectedVoc(vid);
+    if (!customAppearance) {
+      setAppearance(nextApp);
+    }
+    onPreviewVocation(vid, nextApp);
+  };
+
+  const handleAppearancePatch = (patch: Partial<CharacterAppearance>) => {
+    setCustomAppearance(true);
+    setAppearance((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleSignIn = async () => {
+    setBusySignIn(true);
+    try {
+      await onGoogleSignIn();
+    } finally {
+      setBusySignIn(false);
+    }
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-40 flex flex-col justify-between">
+      {/* Subtle top atmospheric scrim for title legibility */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-[#070a10]/85 via-[#070a10]/35 to-transparent" />
+      {/* Subtle bottom atmospheric scrim for docked character panel */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-[#06090f]/95 via-[#06090f]/55 to-transparent" />
+
+      {/* TOP BAR: Title Crest (Left) & Cloud Account / Install (Right) */}
+      <header className="relative z-10 flex items-start justify-between gap-2 px-4 pt-4 sm:px-7 sm:pt-6 pt-safe">
+        <div className="pointer-events-auto">
+          <div className="flex items-center gap-2.5">
+            <span className="h-6 w-[3px] bg-gradient-to-b from-[#f6d365] via-[#c5a059] to-transparent" />
+            <div>
+              <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-wider text-[#f6d365] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
+                Eternal Realms
+              </h1>
+              <p className="text-[10.5px] sm:text-xs uppercase tracking-[0.22em] text-[#d6ccb8]/85 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                Eldoria Citadel
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-2">
+          {onBackToWebsite && (
+            <button
+              type="button"
+              data-testid="back-to-website-btn"
+              onClick={onBackToWebsite}
+              className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1018]/90 px-3 text-xs font-medium text-slate-200 shadow-lg transition-colors hover:border-[#c5a059]/70 hover:text-[#f6d365]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Portal</span>
+            </button>
+          )}
+          <PWAInstallButton compact />
+          {authLoading ? (
+            <span className="rounded-lg border border-[#c5a059]/30 bg-[#0b1018]/90 px-3 py-2 text-[11px] text-slate-300">
+              Checking account...
+            </span>
+          ) : user ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[#c5a059]/35 bg-[#0b1018]/92 px-2.5 py-1.5 shadow-lg">
+              <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline max-w-[140px] truncate text-xs text-slate-200">
+                {user.displayName || user.email}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="rounded border border-slate-600/80 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-[#c5a059]/60 hover:text-white"
+              >
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busySignIn}
+              onClick={() => void handleSignIn()}
+              className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#c5a059]/50 bg-[#0d131d]/92 px-3 text-xs font-semibold text-[#f0e6d2] shadow-lg transition-colors hover:border-[#f6d365] hover:bg-[#172030] disabled:opacity-60"
+            >
+              <LogIn className="h-3.5 w-3.5 text-[#f6d365]" />
+              <span className="whitespace-nowrap">{busySignIn ? 'Signing in...' : 'Google Sign-In'}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* CENTER: Unobstructed 3D Hero Stage (user can drag to orbit preview) */}
+      <div className="relative z-10 flex-1" />
+
+      {/* BOTTOM DOCK: Compact Full-Screen MMORPG Character Selection Bar */}
+      <section className="relative z-10 w-full px-3 pb-3 sm:px-6 sm:pb-6 pb-safe">
+        <div className="pointer-events-auto mx-auto w-full max-w-3xl rounded-xl border border-[#c5a059]/45 bg-[#0b0f17]/92 p-3 sm:p-4 shadow-[0_14px_40px_rgba(0,0,0,0.85)]">
+          {authError && (
+            <p className="mb-2 text-xs text-red-400">{authError}</p>
+          )}
+
+          {/* Account Characters Quick-Launch Strip */}
+          {accountCharacters.length > 0 && onSelectAccountCharacter && (
+            <div className="mb-3 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#cbbda4]">Your Account Characters</div>
+              <div className="flex flex-wrap gap-2">
+                {accountCharacters.map((ac) => (
+                  <button
+                    key={ac.id}
+                    type="button"
+                    onClick={() => onSelectAccountCharacter(ac.id)}
+                    className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:border-emerald-400 hover:bg-[#143026]"
+                  >
+                    <VocationIcon id={ac.vocation} active />
+                    <span>{ac.name}</span>
+                    <span className="font-mono-num text-[10px] text-emerald-300/80">Lv.{ac.level}</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Optional Resume Cloud Hero Strip */}
+          {user && savedCharacter && accountCharacters.length === 0 && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-2">
+              <div className="min-w-0">
+                <div className="truncate font-display text-sm font-bold text-emerald-200">
+                  {savedCharacter.name}
+                </div>
+                <div className="font-mono-num text-[11px] text-emerald-300/85">
+                  Lv.{savedCharacter.level} {VOCATIONS[savedCharacter.vocation].name} · {savedCharacter.gold} gp
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onEnterWorld(savedCharacter.name, savedCharacter.vocation, true, savedCharacter.appearance)}
+                className="flex min-h-[38px] items-center gap-1 rounded-lg bg-emerald-500 px-3.5 text-xs font-bold text-[#05140e] hover:bg-emerald-400 whitespace-nowrap"
+              >
+                <span>Resume Hero</span>
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Vocation Selector Strip (Live 3D Hero Preview) */}
+          <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+            {VOC_LIST.map((vid) => {
+              const v = VOCATIONS[vid];
+              const active = selectedVoc === vid;
+              return (
+                <button
+                  key={vid}
+                  type="button"
+                  data-testid={`voc-${vid}`}
+                  onClick={() => handleSelectVoc(vid)}
+                  className={`flex flex-col sm:flex-row items-center sm:items-center justify-center sm:justify-start gap-1 sm:gap-2.5 rounded-lg border px-2 py-2 sm:px-3 sm:py-2.5 text-center sm:text-left outline-none focus-visible:ring-1 focus-visible:ring-[#f6d365] transition-colors ${
+                    active
+                      ? 'border-[#f6d365] bg-[#1b2230] text-[#fff8e7] shadow-[inset_0_0_12px_rgba(246,211,101,0.16)]'
+                      : 'border-slate-700/75 bg-[#111722] text-slate-300 hover:border-[#c5a059]/60 hover:text-white'
+                  }`}
+                >
+                  <VocationIcon id={vid} active={active} />
+                  <div className="min-w-0">
+                    <div className="truncate font-display text-[11px] sm:text-sm font-bold leading-tight">
+                      {v.name}
+                    </div>
+                    <div className="hidden sm:block font-mono-num text-[10px] text-slate-400">
+                      HP {v.baseHp} · MP {v.baseMp}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Concise Vocation Lore + Appearance Swatches */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#cbbda4]">
+            <p className="truncate">{activeVoc.description}</p>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-1" aria-label="Skin tone">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400">Skin</span>
+                {(Object.keys(APPEARANCE_PRESETS.skinTone) as SkinToneId[]).map((sid) => {
+                  const p = APPEARANCE_PRESETS.skinTone[sid];
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      title={p.label}
+                      aria-label={`Skin tone ${p.label}`}
+                      onClick={() => handleAppearancePatch({ skinTone: sid })}
+                      className={`h-4 w-4 rounded-full border transition-transform ${
+                        appearance.skinTone === sid
+                          ? 'scale-110 border-[#f6d365] ring-1 ring-[#f6d365]'
+                          : 'border-slate-600 opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: p.hex }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1" aria-label="Hair color">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400">Hair</span>
+                {(Object.keys(APPEARANCE_PRESETS.hairColor) as HairColorId[]).map((hid) => {
+                  const p = APPEARANCE_PRESETS.hairColor[hid];
+                  return (
+                    <button
+                      key={hid}
+                      type="button"
+                      title={p.label}
+                      aria-label={`Hair color ${p.label}`}
+                      onClick={() => handleAppearancePatch({ hairColor: hid })}
+                      className={`h-4 w-4 rounded-full border transition-transform ${
+                        appearance.hairColor === hid
+                          ? 'scale-110 border-[#f6d365] ring-1 ring-[#f6d365]'
+                          : 'border-slate-600 opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: p.hex }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1" aria-label="Cloak trim">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400">Cloak</span>
+                {(Object.keys(APPEARANCE_PRESETS.cloakAccent) as CloakAccentId[]).map((cid) => {
+                  const p = APPEARANCE_PRESETS.cloakAccent[cid];
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      title={p.label}
+                      aria-label={`Cloak trim ${p.label}`}
+                      onClick={() => handleAppearancePatch({ cloakAccent: cid })}
+                      className={`h-4 w-4 rounded-full border transition-transform ${
+                        appearance.cloakAccent === cid
+                          ? 'scale-110 border-[#f6d365] ring-1 ring-[#f6d365]'
+                          : 'border-slate-600 opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: p.hex }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Hero Name Input + Enter Realm CTA */}
+          <div className="mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="relative flex-1">
+              <label className="sr-only" htmlFor="hero-name">
+                Hero Name
+              </label>
+              <input
+                id="hero-name"
+                type="text"
+                maxLength={24}
+                value={name}
+                onChange={(e) => {
+                  nameEditedRef.current = true;
+                  setName(e.target.value);
+                }}
+                placeholder="Hero name..."
+                className="min-h-[44px] w-full rounded-lg border border-[#c5a059]/35 bg-[#070b11] px-3.5 text-sm font-medium text-[#f5efe2] outline-none placeholder:text-slate-500 focus:border-[#f6d365]"
+              />
+            </div>
+
+            <button
+              type="button"
+              data-testid="enter-world-btn"
+              onClick={() => onEnterWorld(name.trim() || 'Adventurer', selectedVoc, false, appearance)}
+              className="flex min-h-[44px] sm:min-w-[210px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-5 font-display text-sm font-bold tracking-wide text-[#0b0e14] shadow-lg transition-all hover:from-[#f0cd7e] hover:to-[#c59a4a] active:scale-[0.98]"
+            >
+              <span>
+                {(user && savedCharacter) || accountCharacters.length > 0
+                  ? 'Create New Hero'
+                  : 'Enter Eldoria'}
+              </span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};
+
