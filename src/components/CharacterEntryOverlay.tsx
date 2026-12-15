@@ -22,6 +22,8 @@ interface CharacterEntryOverlayProps {
   accountCharacters?: AccountCharacterSummary[];
   initialVocation?: VocationId;
   onGoogleSignIn: () => Promise<void>;
+  onEmailSignIn?: (email: string, pass: string) => Promise<void>;
+  onEmailSignUp?: (email: string, pass: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onPreviewVocation: (vocation: VocationId, appearance?: CharacterAppearance) => void;
   onEnterWorld: (
@@ -52,6 +54,8 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   accountCharacters = [],
   initialVocation,
   onGoogleSignIn,
+  onEmailSignIn,
+  onEmailSignUp,
   onSignOut,
   onPreviewVocation,
   onEnterWorld,
@@ -71,6 +75,29 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   );
   const nameEditedRef = useRef(false);
   const [busySignIn, setBusySignIn] = useState(false);
+  const [showEmailModal, setShowEmailModal] = useState(false);
+  const [emailInput, setEmailInput] = useState('');
+  const [passInput, setPassInput] = useState('');
+  const [isRegisterMode, setIsRegisterMode] = useState(false);
+  const [emailBusy, setEmailBusy] = useState(false);
+
+  const handleEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailInput.trim() || !passInput) return;
+    setEmailBusy(true);
+    try {
+      if (isRegisterMode && onEmailSignUp) {
+        await onEmailSignUp(emailInput.trim(), passInput);
+      } else if (!isRegisterMode && onEmailSignIn) {
+        await onEmailSignIn(emailInput.trim(), passInput);
+      }
+      setShowEmailModal(false);
+    } catch {
+      // handled by authError
+    } finally {
+      setEmailBusy(false);
+    }
+  };
 
   const activeVoc = VOCATIONS[selectedVoc];
 
@@ -178,15 +205,26 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={busySignIn}
-              onClick={() => void handleSignIn()}
-              className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#c5a059]/50 bg-[#0d131d]/92 px-3 text-xs font-semibold text-[#f0e6d2] shadow-lg transition-colors hover:border-[#f6d365] hover:bg-[#172030] disabled:opacity-60"
-            >
-              <LogIn className="h-3.5 w-3.5 text-[#f6d365]" />
-              <span className="whitespace-nowrap">{busySignIn ? 'Signing in...' : 'Google Sign-In'}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busySignIn}
+                onClick={() => void handleSignIn()}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#c5a059]/50 bg-[#0d131d]/92 px-3 text-xs font-semibold text-[#f0e6d2] shadow-lg transition-colors hover:border-[#f6d365] hover:bg-[#172030] disabled:opacity-60"
+              >
+                <LogIn className="h-3.5 w-3.5 text-[#f6d365]" />
+                <span className="whitespace-nowrap">{busySignIn ? 'Signing in...' : 'Google Sign-In'}</span>
+              </button>
+              {(onEmailSignIn || onEmailSignUp) && (
+                <button
+                  type="button"
+                  onClick={() => setShowEmailModal(true)}
+                  className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1018]/90 px-3 text-xs font-semibold text-slate-200 shadow-lg hover:border-[#c5a059]"
+                >
+                  <span>Email Sign-In</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       </header>
@@ -382,6 +420,71 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Email Sign-In / Register Modal Dialog */}
+      {showEmailModal && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-xl border border-[#c5a059]/50 bg-[#0e131d] p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="font-display text-lg font-bold text-[#f6d365]">
+                {isRegisterMode ? 'Create Account with Email' : 'Email Sign-In'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowEmailModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            {authError && (
+              <div className="rounded-lg border border-red-500/50 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                {authError}
+              </div>
+            )}
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="adventurer@example.com"
+                  className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 text-xs text-white outline-none focus:border-[#f6d365]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">Password (6+ chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={passInput}
+                  onChange={(e) => setPassInput(e.target.value)}
+                  className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 text-xs text-white outline-none focus:border-[#f6d365]"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="submit"
+                  disabled={emailBusy}
+                  className="flex-1 min-h-[40px] rounded-lg bg-[#b8914c] font-display text-xs font-bold text-[#090c12] hover:bg-[#cca358] disabled:opacity-60"
+                >
+                  {emailBusy ? 'Processing...' : isRegisterMode ? 'Register & Sign In' : 'Sign In'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsRegisterMode(!isRegisterMode)}
+                  className="min-h-[40px] rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:border-slate-500"
+                >
+                  {isRegisterMode ? 'Have account? Sign In' : 'New? Register'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

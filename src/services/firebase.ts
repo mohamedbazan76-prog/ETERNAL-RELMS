@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -113,12 +117,40 @@ export function subscribeAuth(callback: (user: User | null) => void) {
 }
 
 export async function signInWithGoogle(): Promise<User> {
-  const res = await signInWithPopup(auth, googleProvider);
-  return res.user;
+  try {
+    const res = await signInWithPopup(auth, googleProvider);
+    return res.user;
+  } catch (error: any) {
+    const code = error?.code || '';
+    const msg = error?.message || String(error);
+    if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        const redirectRes = await getRedirectResult(auth);
+        if (redirectRes?.user) return redirectRes.user;
+      } catch (redirectErr) {
+        console.warn('Redirect sign-in fallback also failed:', redirectErr);
+      }
+      throw new Error(
+        `Firebase Authentication error (auth/unauthorized-domain): The domain "${window.location.hostname}" is not authorized in your Firebase console for project "turnkey-ego-tflln". Please open your Firebase Console -> Authentication -> Settings -> Authorized domains and click "Add domain" to add "${window.location.hostname}".`
+      );
+    }
+    throw error;
+  }
 }
 
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
+}
+
+export async function signInWithEmail(email: string, pass: string): Promise<User> {
+  const res = await signInWithEmailAndPassword(auth, email, pass);
+  return res.user;
+}
+
+export async function signUpWithEmail(email: string, pass: string): Promise<User> {
+  const res = await createUserWithEmailAndPassword(auth, email, pass);
+  return res.user;
 }
 
 function sanitizeCharacterName(raw: string): string {
@@ -372,26 +404,57 @@ export async function loadCharacterFromFirestore(docId: string, ownerUid = docId
   }
 }
 
-export async function loadAllUserCharactersFromFirestore(uid: string): Promise<CharacterData[]> {
-  const path = `characters?ownerUid=${uid}`;
+export async function loadAllUserCharactersFromFirestore(uid: string, email?: string | null): Promise<CharacterData[]> {
   const byId = new Map<string, CharacterData>();
+  const emailKey = email || auth.currentUser?.email;
+
+  // 1. Query by ownerUid == uid
   try {
-    const q = query(collection(db, 'characters'), where('ownerUid', '==', uid));
-    const snap = await getDocs(q);
-    for (const d of snap.docs) {
+    const q1 = query(collection(db, 'characters'), where('ownerUid', '==', uid));
+    const snap1 = await getDocs(q1);
+    for (const d of snap1.docs) {
       byId.set(d.id, docToCharacterData(d.id, uid, d.data() as Record<string, unknown>));
     }
   } catch (error) {
-    console.warn('Firestore multi-character query warning:', error);
+    console.warn('Firestore multi-character query by UID warning:', error);
   }
+
+  // 2. Query by ownerUid == email (e.g. mohamedbazan76@gmail.com)
+  if (emailKey) {
+    try {
+      const q2 = query(collection(db, 'characters'), where('ownerUid', '==', emailKey));
+      const snap2 = await getDocs(q2);
+      for (const d of snap2.docs) {
+        byId.set(d.id, docToCharacterData(d.id, emailKey, d.data() as Record<string, unknown>));
+      }
+    } catch (error) {
+      console.warn('Firestore multi-character query by email warning:', error);
+    }
+  }
+
+  // 3. Direct document lookup for uid
   if (!byId.has(uid)) {
     try {
       const legacy = await loadCharacterFromFirestore(uid, uid);
       if (legacy) byId.set(uid, legacy);
     } catch {
-      // ignore if primary doc does not exist or query already failed
+      // ignore
     }
   }
+
+  // 4. Direct document lookup for email-based document ID
+  if (emailKey) {
+    try {
+      const emailDocId = emailKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const emailSnap = await getDoc(doc(db, 'characters', emailDocId));
+      if (emailSnap.exists()) {
+        byId.set(emailDocId, docToCharacterData(emailDocId, emailKey, emailSnap.data() as Record<string, unknown>));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return Array.from(byId.values()).sort((a, b) => b.level - a.level || b.xp - a.xp);
 }
 

@@ -98,6 +98,8 @@ import {
   loadAllUserCharactersFromFirestore,
   saveCharacterToFirestore,
   signInWithGoogle,
+  signInWithEmail,
+  signUpWithEmail,
   signOutUser,
   subscribeAuth,
   type CloudSaveOptions,
@@ -1310,7 +1312,7 @@ export default function App() {
         setSaveStatus('Loading cloud profile...');
         let cloudChars: CharacterData[] = [];
         try {
-          cloudChars = await loadAllUserCharactersFromFirestore(u.uid);
+          cloudChars = await loadAllUserCharactersFromFirestore(u.uid, u.email);
           const localBackups = listUnsavedCloudBackupsForUser(u.uid);
           for (const backup of localBackups) {
             const idx = cloudChars.findIndex((c) => c.id === backup.docId);
@@ -3104,6 +3106,24 @@ export default function App() {
               await signInWithGoogle();
             } catch (err) {
               setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed');
+            }
+          }}
+          onEmailSignIn={async (email, pass) => {
+            setAuthError(null);
+            try {
+              await signInWithEmail(email, pass);
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Email sign-in failed');
+              throw err;
+            }
+          }}
+          onEmailSignUp={async (email, pass) => {
+            setAuthError(null);
+            try {
+              await signUpWithEmail(email, pass);
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Email sign-up failed');
+              throw err;
             }
           }}
           onSignOut={async () => {

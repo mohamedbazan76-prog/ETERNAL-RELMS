@@ -153,21 +153,26 @@ service cloud.firestore {
         && data.get('saveSeq', 1) <= 999999999;
     }
 
+    function isOwner(data) {
+      return data.get('ownerUid', '') == request.auth.uid
+        || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && data.get('ownerUid', '') == request.auth.token.email);
+    }
+
     // Characters Collection: strict owner-only access, no unknown fields,
     // monotonic saveSeq, bounded containers/stacks, and bounded progression/wealth per write.
     match /characters/{characterId} {
       allow get: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && (resource == null || existing().get('ownerUid', characterId) == request.auth.uid);
+        && (resource == null || isOwner(existing()) || characterId == request.auth.uid);
 
       allow list: if isSignedIn()
-        && existing().get('ownerUid', '') == request.auth.uid;
+        && isOwner(existing());
 
       allow create: if isSignedIn()
         && isValidCharacterDocId(characterId)
         && incoming().keys().hasAll(['ownerUid', 'name', 'vocation', 'level', 'xp', 'gold', 'saveSeq'])
         && incoming().keys().hasOnly(allowedCharacterKeys())
-        && incoming().get('ownerUid', '') == request.auth.uid
+        && (incoming().get('ownerUid', '') == request.auth.uid || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && incoming().get('ownerUid', '') == request.auth.token.email))
         && isValidCharacterPayload(incoming())
         && incoming().level <= maxCreateLevel()
         && incoming().xp <= maxCreateXp()
@@ -176,8 +181,8 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && existing().get('ownerUid', characterId) == request.auth.uid
-        && incoming().get('ownerUid', '') == request.auth.uid
+        && isOwner(existing())
+        && (incoming().get('ownerUid', '') == request.auth.uid || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && incoming().get('ownerUid', '') == request.auth.token.email))
         && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
         && incoming().diff(existing()).affectedKeys().hasOnly(allowedCharacterKeys())
         && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
@@ -190,7 +195,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && existing().get('ownerUid', characterId) == request.auth.uid;
+        && isOwner(existing());
     }
 
     // Guilds Collection: discoverable by signed-in players, managed by leader
