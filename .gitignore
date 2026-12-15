@@ -1,14 +1,9 @@
 node_modules/
 build/
 dist/
-dev-dist/
 coverage/
 data/
 .DS_Store
 *.log
-*.rar
-*.zip
 .env*
 !.env.example
-ETERNAL-REALMS-main/
-ETERNAL-RELMS-main/
