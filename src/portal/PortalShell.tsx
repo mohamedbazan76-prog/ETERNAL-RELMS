@@ -240,7 +240,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               type="button"
               data-testid="nav-play-btn"
               onClick={onPlayNow}
-              className="min-h-[38px] rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-4 py-2 font-display text-xs sm:text-sm font-bold text-[#0b0e14] transition-colors hover:from-[#f0cd7e] hover:to-[#c59a4a] whitespace-nowrap shrink-0"
+              className="min-h-[40px] rounded-lg bg-gradient-to-b from-[#f5d78a] to-[#c59a4a] px-4.5 py-2 font-display text-xs sm:text-sm font-bold text-[#080b10] shadow-lg shadow-[#c5a059]/20 transition-all duration-200 hover:scale-[1.03] hover:from-[#ffe69c] hover:to-[#d5aa54] active:scale-95 whitespace-nowrap shrink-0"
             >
               Play Now
             </button>

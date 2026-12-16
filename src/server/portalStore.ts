@@ -82,6 +82,19 @@ function createSeedNews(): NewsArticle[] {
   const now = Date.now();
   return [
     {
+      id: 'news-food-and-saves',
+      title: 'Tibia-Style Food Feeding, Visible Equipment & Robust Cloud Saves',
+      category: 'Update',
+      summary:
+        'Health & mana regeneration now require an active fed state. Weapons, shields, and armor are fully visible on your hero, backed by verified cloud synchronization.',
+      content:
+        'Adventurers must now maintain their hunger bar by consuming bread, meat, fish, fruit, and mushrooms to sustain health and mana regeneration. Furthermore, all equipped weapons, shields, helmets, armor, and backpacks render visibly on your character in real-time, protected by robust monotonic save sequence safeguards and verified-email cloud synchronization.',
+      author: 'Eldoria Council',
+      publishedAt: now - 3_600_000 * 2,
+      updatedAt: now - 3_600_000 * 2,
+      pinned: true,
+    },
+    {
       id: 'news-launch-portal',
       title: 'Official Eternal Realms Account Portal & World Rankings Live',
       category: 'Update',
@@ -92,7 +105,7 @@ function createSeedNews(): NewsArticle[] {
       author: 'Eldoria Council',
       publishedAt: now - 3_600_000 * 6,
       updatedAt: now - 3_600_000 * 6,
-      pinned: true,
+      pinned: false,
     },
     {
       id: 'news-persistent-equipment',
