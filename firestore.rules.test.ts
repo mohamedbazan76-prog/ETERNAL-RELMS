@@ -12,6 +12,7 @@ import path from 'node:path';
 export interface AuthContext {
   uid: string;
   token?: {
+    email?: string;
     email_verified?: boolean;
     firebase?: { sign_in_provider?: string };
   };
@@ -60,6 +61,7 @@ const ALLOWED_CHARACTER_KEYS = [
   'maxMp',
   'soul',
   'maxSoul',
+  'feedSeconds',
   'gold',
   'bankGold',
   'blessings',
@@ -79,6 +81,11 @@ const ALLOWED_CHARACTER_KEYS = [
   'lastDailyClaimDate',
   'runeMigrationVersion',
   'runeCompensationNotice',
+  'itemCleanupNotice',
+  'itemCleanupVersion',
+  'skull',
+  'skullUntil',
+  'unjustifiedKills',
   'saveSeq',
   'createdAt',
   'updatedAt',
@@ -230,6 +237,7 @@ function isValidCharacterPayload(raw: Record<string, unknown>): boolean {
   const backpack = data.get('backpack', []);
   const depot = data.get('depot', []);
   const floor = data.get('floor', 0);
+  const feedSeconds = data.get('feedSeconds', 300);
   const saveSeq = data.get('saveSeq', 1);
 
   return (
@@ -277,10 +285,23 @@ function isValidCharacterPayload(raw: Record<string, unknown>): boolean {
     isNum(floor) &&
     floor >= -3 &&
     floor <= 0 &&
+    isNum(feedSeconds) &&
+    feedSeconds >= 0 &&
+    feedSeconds <= 1800 &&
     isNum(saveSeq) &&
     saveSeq >= 1 &&
     saveSeq <= 999999999
   );
+}
+
+function hasVerifiedEmail(auth: AuthContext | null): boolean {
+  return Boolean(auth?.token?.email && auth.token.email_verified === true);
+}
+
+function matchesOwnerOrVerifiedEmail(ownerVal: unknown, auth: AuthContext | null): boolean {
+  if (!auth) return false;
+  if (ownerVal === auth.uid) return true;
+  return hasVerifiedEmail(auth) && ownerVal === auth.token?.email;
 }
 
 function evaluateCharacterRule(params: {
@@ -298,12 +319,14 @@ function evaluateCharacterRule(params: {
     const allowed =
       signedIn &&
       isValidCharacterDocId(characterId, auth!.uid) &&
-      (resourceData === null || resourceData.get('ownerUid', characterId) === auth!.uid);
+      (resourceData === null ||
+        matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth) ||
+        characterId === auth!.uid);
     return allowed ? 'ALLOW' : 'PERMISSION_DENIED';
   }
 
   if (operation === 'list') {
-    const allowed = signedIn && resourceData !== null && resourceData.get('ownerUid', '') === auth!.uid;
+    const allowed = signedIn && resourceData !== null && matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth);
     return allowed ? 'ALLOW' : 'PERMISSION_DENIED';
   }
 
@@ -314,7 +337,7 @@ function evaluateCharacterRule(params: {
       isValidCharacterDocId(characterId, auth!.uid) &&
       keysHasAll(incomingDoc, ['ownerUid', 'name', 'vocation', 'level', 'xp', 'gold', 'saveSeq']) &&
       keysHasOnly(incomingDoc, ALLOWED_CHARACTER_KEYS) &&
-      reqData.get('ownerUid', '') === auth!.uid &&
+      matchesOwnerOrVerifiedEmail(reqData.get('ownerUid', ''), auth) &&
       isValidCharacterPayload(incomingDoc) &&
       Number(incomingDoc.level) <= MAX_CREATE_LEVEL &&
       Number(incomingDoc.xp) <= MAX_CREATE_XP &&
@@ -336,13 +359,18 @@ function evaluateCharacterRule(params: {
 
     const allowed =
       isValidCharacterDocId(characterId, auth!.uid) &&
-      resourceData.get('ownerUid', characterId) === auth!.uid &&
-      reqData.get('ownerUid', '') === auth!.uid &&
-      (!resourceData.has('ownerUid') || incomingDoc.ownerUid === existingDoc.ownerUid) &&
+      (resourceData.has('ownerUid') ? matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth) : true) &&
+      matchesOwnerOrVerifiedEmail(reqData.get('ownerUid', ''), auth) &&
+      (!resourceData.has('ownerUid') || incomingDoc.ownerUid === existingDoc.ownerUid || resourceData.get('ownerUid', '') === '') &&
       changed.every((k) => allowedSet.has(k)) &&
       createdAtValid &&
       isValidCharacterPayload(incomingDoc) &&
       saveSeqMonotonic &&
+      String(reqData.get('skull', 'none')) === String(resourceData.get('skull', 'none')) &&
+      Number(reqData.get('skullUntil', 0)) === Number(resourceData.get('skullUntil', 0)) &&
+      JSON.stringify(reqData.get('unjustifiedKills', [])) === JSON.stringify(resourceData.get('unjustifiedKills', [])) &&
+      String(reqData.get('itemCleanupNotice', '')) === String(resourceData.get('itemCleanupNotice', '')) &&
+      Number(reqData.get('itemCleanupVersion', 0)) === Number(resourceData.get('itemCleanupVersion', 0)) &&
       Number(incomingDoc.level) <= Number(resourceData.get('level', 1)) + MAX_LEVEL_GAIN_PER_WRITE &&
       Number(incomingDoc.xp) <= Number(resourceData.get('xp', 0)) + MAX_XP_GAIN_PER_WRITE &&
       Number(incomingDoc.gold) <= Number(resourceData.get('gold', 0)) + MAX_GOLD_GAIN_PER_WRITE &&
@@ -354,7 +382,7 @@ function evaluateCharacterRule(params: {
     if (!signedIn || !resourceData) return 'PERMISSION_DENIED';
     const allowed =
       isValidCharacterDocId(characterId, auth!.uid) &&
-      resourceData.get('ownerUid', characterId) === auth!.uid;
+      matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth);
     return allowed ? 'ALLOW' : 'PERMISSION_DENIED';
   }
 
@@ -372,7 +400,7 @@ function assertRulesSourceMatchesSpec(rulesText: string): void {
   assert.ok(rulesText.includes('keys().hasOnly(allowedCharacterKeys())'), 'Expected create unknown field rejection');
   assert.ok(rulesText.includes("isValidItemContainer(data.get('backpack', []), 24)"), 'Expected bounded backpack check');
   assert.ok(rulesText.includes("isValidItemContainer(data.get('depot', []), 40)"), 'Expected bounded depot check');
-  assert.ok(!rulesText.includes('email_verified'), 'Should not block tokens omitting email_verified');
+  assert.ok(rulesText.includes('request.auth.token.email_verified == true'), 'Expected email_verified == true check for email-linked ownership');
   assert.ok(!rulesText.includes('== request.time'), 'Should not compare serverTimestamp with request.time');
   assert.ok(!rulesText.includes('.matches('), 'Should not use regex .matches() in Enterprise rules');
 }
@@ -593,6 +621,19 @@ function runTests(): void {
     }),
     'ALLOW',
     'Legacy doc missing ownerUid/createdAt MUST allow backfill on owner update'
+  );
+
+  // Client attempting to tamper with server-authoritative skull or unjustifiedKills fields MUST be blocked
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'update',
+      auth: ownerAuth,
+      characterId: 'ch_mx1l2c7k_4db0de',
+      existingDoc: { ...bazanvanCreate, skull: 'none', unjustifiedKills: [] },
+      incomingDoc: { ...bazanvanCreate, skull: 'red', unjustifiedKills: ['victim_1'] },
+    }),
+    'PERMISSION_DENIED',
+    'Client write attempting to modify skull or unjustifiedKills MUST be blocked'
   );
 
   // === BLOCKED CHEAT & ATTACK CASES ===
@@ -842,8 +883,39 @@ function runTests(): void {
     'Negative gold MUST be denied'
   );
 
+  // 9. Email-based linking requires email_verified === true
+  const emailDoc = makeFullValidCharacter('mohamedbazan76@gmail.com', { saveSeq: 5 });
+  const unverifiedEmailAuth: AuthContext = {
+    uid: 'OtherUid001',
+    token: { email: 'mohamedbazan76@gmail.com', email_verified: false },
+  };
+  const verifiedEmailAuth: AuthContext = {
+    uid: 'OtherUid001',
+    token: { email: 'mohamedbazan76@gmail.com', email_verified: true },
+  };
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'get',
+      auth: unverifiedEmailAuth,
+      characterId: 'mohamedbazan76_gmail_com',
+      existingDoc: emailDoc,
+    }),
+    'PERMISSION_DENIED',
+    'Email-linked character read MUST be denied when email_verified is false'
+  );
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'get',
+      auth: verifiedEmailAuth,
+      characterId: 'mohamedbazan76_gmail_com',
+      existingDoc: emailDoc,
+    }),
+    'ALLOW',
+    'Email-linked character read MUST be allowed when email_verified is true'
+  );
+
   console.log(
-    'PASS: tightened firestore.rules verified against 4 normal-play scenarios + 19 negative cheat/tamper scenarios (23 assertions passed).'
+    'PASS: tightened firestore.rules verified against normal-play, email_verified linking, and negative cheat/tamper scenarios.'
   );
 }
 

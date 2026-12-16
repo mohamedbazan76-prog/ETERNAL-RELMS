@@ -30,6 +30,7 @@ const EDITABLE_LIST: HudElementId[] = [
   'hp_bar',
   'mp_bar',
   'xp_bar',
+  'food_bar',
   'target_frame',
   'top_actions',
   'minimap',

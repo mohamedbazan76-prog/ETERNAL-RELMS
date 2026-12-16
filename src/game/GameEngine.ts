@@ -21,9 +21,11 @@ import {
   sanitizeCameraSettings,
   type CameraSettings,
   type CharacterAppearance,
+  type CharacterData,
   type CombatEffectEvent,
   type DamageElement,
   type EffectsQuality,
+  type EquipSlot,
   type FloorId,
   type FpsCapOption,
   type GraphicsQuality,
@@ -671,6 +673,8 @@ export class GameEngine {
   private showcaseVocation: VocationId = 'knight';
   private showcaseAppearance?: CharacterAppearance;
   private showcaseAppearanceSig = '';
+  private showcaseEquipment?: Partial<Record<EquipSlot, string>>;
+  private showcaseEquipSig = '';
   private showcaseAngle = 0.25;
   private previewRig: AnimatedActorRig | null = null;
 
@@ -1128,7 +1132,16 @@ export class GameEngine {
     this.tick();
   }
 
-  private rebuildPreviewHero(vocation: VocationId, appearance?: CharacterAppearance) {
+  private formatShowcaseEquipSig(eq?: Partial<Record<EquipSlot, string>>): string {
+    if (!eq) return 'default';
+    return `${eq.head ?? ''}|${eq.armor ?? ''}|${eq.weapon ?? ''}|${eq.shield ?? ''}|${eq.legs ?? ''}|${eq.boots ?? ''}|${eq.amulet ?? ''}|${eq.ring ?? ''}|${eq.backpack ?? ''}|${eq.ammo ?? ''}`;
+  }
+
+  private rebuildPreviewHero(
+    vocation: VocationId,
+    appearance?: CharacterAppearance,
+    equipment?: Partial<Record<EquipSlot, string>>
+  ) {
     if (this.previewRig) {
       this.scene.remove(this.previewRig.group);
       this.unregisterCsmMaterials(this.previewRig.group);
@@ -1138,12 +1151,26 @@ export class GameEngine {
     this.showcaseVocation = vocation;
     this.showcaseAppearance = appearance;
     this.showcaseAppearanceSig = `${appearance?.skinTone ?? ''}|${appearance?.hairColor ?? ''}|${appearance?.cloakAccent ?? ''}`;
+    this.showcaseEquipment = equipment;
+    this.showcaseEquipSig = this.formatShowcaseEquipSig(equipment);
     const voc = VOCATIONS[vocation];
+    const eq = equipment ?? {
+      weapon: voc.startingWeapon,
+      shield: voc.startingShield,
+      armor: voc.startingArmor,
+      ammo: vocation === 'paladin' ? 'arrows' : undefined,
+    };
     const rig = createCharacterModel(vocation, this.libs, 'preview-hero', true, {
-      weaponId: voc.startingWeapon,
-      shieldId: voc.startingShield,
-      ammoId: vocation === 'paladin' ? 'arrows' : undefined,
-      armorId: voc.startingArmor,
+      weaponId: eq.weapon,
+      shieldId: eq.shield,
+      armorId: eq.armor,
+      headId: eq.head,
+      legsId: eq.legs,
+      bootsId: eq.boots,
+      amuletId: eq.amulet,
+      ringId: eq.ring,
+      backpackId: eq.backpack,
+      ammoId: eq.ammo,
       appearance,
       lowDetail: this.quality === 'low',
     });
@@ -1535,15 +1562,26 @@ export class GameEngine {
     this.camera.updateMatrixWorld();
   }
 
-  public setShowcaseMode(active: boolean, vocation?: VocationId, appearance?: CharacterAppearance) {
+  public setShowcaseMode(
+    active: boolean,
+    vocation?: VocationId,
+    appearance?: CharacterAppearance,
+    equipment?: Partial<Record<EquipSlot, string>>
+  ) {
     const nextVoc = vocation ?? this.showcaseVocation;
     const nextAppSig = `${appearance?.skinTone ?? ''}|${appearance?.hairColor ?? ''}|${appearance?.cloakAccent ?? ''}`;
+    const nextEqSig = this.formatShowcaseEquipSig(equipment);
     const wasShowcase = this.showcaseActive;
     this.showcaseActive = active;
     this.updateCameraFov();
     if (active) {
-      if (!this.previewRig || this.showcaseVocation !== nextVoc || this.showcaseAppearanceSig !== nextAppSig) {
-        this.rebuildPreviewHero(nextVoc, appearance);
+      if (
+        !this.previewRig ||
+        this.showcaseVocation !== nextVoc ||
+        this.showcaseAppearanceSig !== nextAppSig ||
+        this.showcaseEquipSig !== nextEqSig
+      ) {
+        this.rebuildPreviewHero(nextVoc, appearance, equipment);
       }
     } else {
       if (this.previewRig) {
@@ -2023,7 +2061,7 @@ export class GameEngine {
     }
     if (this.previewRig) {
       if (crossedLowDetail && this.showcaseActive) {
-        this.rebuildPreviewHero(this.showcaseVocation, this.showcaseAppearance);
+        this.rebuildPreviewHero(this.showcaseVocation, this.showcaseAppearance, this.showcaseEquipment);
       } else {
         setRigShadowCasting(this.previewRig, shadowsOn);
         if (this.previewRig.dynamicMaterials) {
@@ -2231,6 +2269,88 @@ export class GameEngine {
 
   public setHasteActive(active: boolean) {
     this.selfSpeedBonus = active;
+  }
+
+  public syncSelfEquipment(char: CharacterData) {
+    if (!this.selfId) return;
+    const entry = this.playerRigs.get(this.selfId);
+    if (!entry) return;
+    const nextPlayer: NetworkPlayer = {
+      ...entry.data,
+      vocation: char.vocation,
+      weaponId: char.equipment.weapon,
+      shieldId: char.equipment.shield,
+      armorId: char.equipment.armor,
+      headId: char.equipment.head,
+      legsId: char.equipment.legs,
+      bootsId: char.equipment.boots,
+      amuletId: char.equipment.amulet,
+      ringId: char.equipment.ring,
+      backpackId: char.equipment.backpack,
+      ammoId: char.equipment.ammo,
+      appearance: char.appearance ?? entry.data.appearance,
+    };
+    if (equipMatches(entry.data, nextPlayer)) return;
+    const equipSig = buildEquipSig(nextPlayer);
+    const prevData = entry.data;
+    const prevPos = entry.rig.group.position.clone();
+    const prevRotY = entry.rig.group.rotation.y;
+    const prevHp = entry.rig.lastHp;
+    const prevStepIdx = entry.lastStepIndex;
+    const changedSlot: EquipSlot =
+      prevData.weaponId !== nextPlayer.weaponId
+        ? 'weapon'
+        : prevData.shieldId !== nextPlayer.shieldId
+        ? 'shield'
+        : prevData.armorId !== nextPlayer.armorId
+        ? 'armor'
+        : prevData.headId !== nextPlayer.headId
+        ? 'head'
+        : prevData.legsId !== nextPlayer.legsId
+        ? 'legs'
+        : prevData.bootsId !== nextPlayer.bootsId
+        ? 'boots'
+        : prevData.amuletId !== nextPlayer.amuletId
+        ? 'amulet'
+        : prevData.backpackId !== nextPlayer.backpackId
+        ? 'backpack'
+        : prevData.ammoId !== nextPlayer.ammoId
+        ? 'ammo'
+        : 'ring';
+    soundEngine.playEquip(changedSlot);
+    this.scene.remove(entry.rig.group);
+    this.unregisterCsmMaterials(entry.rig.group);
+    disposeActorRig(entry.rig, this.libs);
+    const rig = createCharacterModel(nextPlayer.vocation, this.libs, nextPlayer.id, true, {
+      weaponId: nextPlayer.weaponId,
+      shieldId: nextPlayer.shieldId,
+      armorId: nextPlayer.armorId,
+      headId: nextPlayer.headId,
+      legsId: nextPlayer.legsId,
+      bootsId: nextPlayer.bootsId,
+      amuletId: nextPlayer.amuletId,
+      ringId: nextPlayer.ringId,
+      backpackId: nextPlayer.backpackId,
+      ammoId: nextPlayer.ammoId,
+      appearance: nextPlayer.appearance,
+      skipContactShadow: true,
+      lowDetail: this.quality === 'low',
+    });
+    rig.lastHp = prevHp;
+    rig.group.position.copy(prevPos);
+    rig.group.rotation.y = prevRotY;
+    const shadowsOn = this.renderer.shadowMap.enabled;
+    if (!shadowsOn) setRigShadowCasting(rig, false);
+    this.scene.add(rig.group);
+    this.registerCsmMaterials(rig.group);
+    this.playerRigs.set(this.selfId, {
+      ...entry,
+      rig,
+      data: nextPlayer,
+      equipSig,
+      shadowsActive: shadowsOn,
+      lastStepIndex: prevStepIdx,
+    });
   }
 
   public syncWorldState(

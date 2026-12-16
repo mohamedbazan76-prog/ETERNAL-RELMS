@@ -53,6 +53,7 @@ service cloud.firestore {
         'maxMp',
         'soul',
         'maxSoul',
+        'feedSeconds',
         'gold',
         'bankGold',
         'blessings',
@@ -72,6 +73,11 @@ service cloud.firestore {
         'lastDailyClaimDate',
         'runeMigrationVersion',
         'runeCompensationNotice',
+        'itemCleanupNotice',
+        'itemCleanupVersion',
+        'skull',
+        'skullUntil',
+        'unjustifiedKills',
         'saveSeq',
         'createdAt',
         'updatedAt'
@@ -148,14 +154,23 @@ service cloud.firestore {
         && data.get('floor', 0) is number
         && data.get('floor', 0) >= -3
         && data.get('floor', 0) <= 0
+        && data.get('feedSeconds', 300) is number
+        && data.get('feedSeconds', 300) >= 0
+        && data.get('feedSeconds', 300) <= 1800
         && data.get('saveSeq', 1) is number
         && data.get('saveSeq', 1) >= 1
         && data.get('saveSeq', 1) <= 999999999;
     }
 
+    function hasVerifiedEmail() {
+      return request.auth.token.keys().hasAll(['email', 'email_verified'])
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
     function isOwner(data) {
       return data.get('ownerUid', '') == request.auth.uid
-        || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && data.get('ownerUid', '') == request.auth.token.email);
+        || (hasVerifiedEmail() && data.get('ownerUid', '') == request.auth.token.email);
     }
 
     // Characters Collection: strict owner-only access, no unknown fields,
@@ -172,7 +187,7 @@ service cloud.firestore {
         && isValidCharacterDocId(characterId)
         && incoming().keys().hasAll(['ownerUid', 'name', 'vocation', 'level', 'xp', 'gold', 'saveSeq'])
         && incoming().keys().hasOnly(allowedCharacterKeys())
-        && (incoming().get('ownerUid', '') == request.auth.uid || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && incoming().get('ownerUid', '') == request.auth.token.email))
+        && (incoming().get('ownerUid', '') == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
         && isValidCharacterPayload(incoming())
         && incoming().level <= maxCreateLevel()
         && incoming().xp <= maxCreateXp()
@@ -181,13 +196,18 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && isOwner(existing())
-        && (incoming().get('ownerUid', '') == request.auth.uid || (request.auth.token.keys().hasAll(['email']) && request.auth.token.email != null && incoming().get('ownerUid', '') == request.auth.token.email))
-        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
+        && (isOwner(existing()) || !('ownerUid' in existing()) || existing().get('ownerUid', '') == '')
+        && (incoming().get('ownerUid', '') == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
+        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid || existing().get('ownerUid', '') == '')
         && incoming().diff(existing()).affectedKeys().hasOnly(allowedCharacterKeys())
         && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
         && isValidCharacterPayload(incoming())
         && (!('saveSeq' in existing()) || !(existing().saveSeq is number) || incoming().saveSeq >= existing().saveSeq)
+        && incoming().get('skull', 'none') == existing().get('skull', 'none')
+        && incoming().get('skullUntil', 0) == existing().get('skullUntil', 0)
+        && incoming().get('unjustifiedKills', []) == existing().get('unjustifiedKills', [])
+        && incoming().get('itemCleanupNotice', '') == existing().get('itemCleanupNotice', '')
+        && incoming().get('itemCleanupVersion', 0) == existing().get('itemCleanupVersion', 0)
         && incoming().level <= existing().get('level', 1) + maxLevelGainPerWrite()
         && incoming().xp <= existing().get('xp', 0) + maxXpGainPerWrite()
         && incoming().gold <= existing().get('gold', 0) + maxGoldGainPerWrite()

@@ -1,0 +1,192 @@
+import type { CharacterData } from './gameData.ts';
+
+export function sanitizeEmailDocId(email: string | null | undefined): string {
+  const norm = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  return norm ? norm.replace(/[^a-zA-Z0-9_-]/g, '_') : '';
+}
+
+export interface EmailLinkCheckInput {
+  docId?: string | null;
+  ownerUidField?: string | null;
+  email?: string | null;
+  emailVerified?: boolean | null;
+}
+
+/**
+ * Email-based character linking / ownership matching is strictly permitted ONLY when
+ * Firebase reports emailVerified === true. Unverified tokens must never match or claim
+ * records stored under an email ownerUid or email-derived document ID.
+ */
+export function canLinkCharacterByEmail(input: EmailLinkCheckInput): boolean {
+  if (input.emailVerified !== true) return false;
+  const normEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!normEmail) return false;
+  const expectedEmailDocId = sanitizeEmailDocId(normEmail);
+  const candidateDocId = typeof input.docId === 'string' ? input.docId.trim() : '';
+  const candidateOwner = typeof input.ownerUidField === 'string' ? input.ownerUidField.trim() : '';
+
+  if (candidateOwner && candidateOwner.toLowerCase() === normEmail) return true;
+  if (expectedEmailDocId && candidateOwner === expectedEmailDocId) return true;
+  if (expectedEmailDocId && candidateDocId === expectedEmailDocId) return true;
+  return false;
+}
+
+export function isLikelyStarterStubCharacter(char: Partial<CharacterData> | null | undefined): boolean {
+  if (!char || typeof char !== 'object') return false;
+  const bankGold = Number(char.bankGold || 0);
+  const blessings = Number(char.blessings || 0);
+  const depotLen = Array.isArray(char.depot) ? char.depot.length : 0;
+  if (bankGold > 0 || blessings > 0 || depotLen > 0) return false;
+  const bp = Array.isArray(char.backpack) ? char.backpack : [];
+  const allStarterUids =
+    bp.length <= 6 && bp.every((s) => typeof s?.uid === 'string' && s.uid.startsWith('bp-'));
+  const seq =
+    typeof char.saveSeq === 'number' && Number.isFinite(char.saveSeq) ? Math.floor(char.saveSeq) : 0;
+  return allStarterUids && seq === 0;
+}
+
+function hasVaultProgress(char: Partial<CharacterData> | null | undefined): boolean {
+  if (!char || typeof char !== 'object') return false;
+  return (
+    Number(char.bankGold || 0) > 0 ||
+    (Array.isArray(char.depot) && char.depot.length > 0) ||
+    Number(char.blessings || 0) > 0
+  );
+}
+
+function toFiniteSeq(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0;
+}
+
+/**
+ * Determines whether a remote/cloud or local-backup character snapshot is strictly newer
+ * than the currently stored character using monotonic saveSeq ordering first.
+ * Older saveSeq snapshots (including stale pre-death high-XP snapshots) are always rejected.
+ */
+export function isCandidateNewerThanLocal(
+  candidate: Partial<CharacterData> | null | undefined,
+  local: Partial<CharacterData> | null | undefined
+): boolean {
+  if (
+    !candidate ||
+    typeof candidate.name !== 'string' ||
+    !candidate.skills ||
+    !candidate.equipment ||
+    !Array.isArray(candidate.backpack)
+  ) {
+    return false;
+  }
+  if (!local) return true;
+
+  const candSeq = toFiniteSeq(candidate.saveSeq);
+  const localSeq = toFiniteSeq(local.saveSeq);
+  const candXp = Math.max(0, Math.floor(Number(candidate.xp || 0)));
+  const localXp = Math.max(0, Math.floor(Number(local.xp || 0)));
+  const candLvl = Math.max(1, Math.floor(Number(candidate.level || 1)));
+  const localLvl = Math.max(1, Math.floor(Number(local.level || 1)));
+
+  // Guard against uninitialized starter/stub snapshots wiping out vault progress
+  if (isLikelyStarterStubCharacter(candidate) && (localSeq > 0 || localLvl > 1 || localXp > 0 || hasVaultProgress(local))) {
+    return false;
+  }
+  if (hasVaultProgress(local) && !hasVaultProgress(candidate) && candSeq <= localSeq) {
+    return false;
+  }
+
+  // Monotonic saveSeq takes strict precedence when either side has sequence tracking
+  if (localSeq > 0) {
+    if (candSeq === 0) return false;
+    if (candSeq < localSeq) return false;
+    if (candSeq > localSeq) return true;
+    return false; // equal saveSeq is not newer
+  }
+
+  if (candSeq > 0) {
+    return true;
+  }
+
+  // Legacy fallback only when both snapshots lack saveSeq (saveSeq === 0)
+  if (candXp > localXp) return true;
+  if (candXp === localXp && candLvl > localLvl) return true;
+  return false;
+}
+
+export interface CloudOverwriteCheckResult {
+  allowed: boolean;
+  reason?: string;
+}
+
+/**
+ * Authoritative client-side monotonic guard run right before updating an existing
+ * Firestore character document so older snapshots can never overwrite newer cloud data.
+ */
+export function evaluateCloudOverwriteGuard(params: {
+  existing: Record<string, unknown>;
+  incoming: Partial<CharacterData>;
+  confirmedSeq?: number;
+}): CloudOverwriteCheckResult {
+  const { existing, incoming, confirmedSeq = 0 } = params;
+  const existingLevel = Math.max(1, Math.floor(Number(existing.level || 1)));
+  const existingXp = Math.max(0, Math.floor(Number(existing.xp || 0)));
+  const existingBankGold = Math.max(0, Math.floor(Number(existing.bankGold || 0)));
+  const existingBlessings = Math.max(0, Math.floor(Number(existing.blessings || 0)));
+  const existingDepotLen = Array.isArray(existing.depot) ? existing.depot.length : 0;
+  const existingSeq = toFiniteSeq(existing.saveSeq);
+  const incomingSeq = toFiniteSeq(incoming.saveSeq);
+  const incomingLevel = Math.max(1, Math.floor(Number(incoming.level || 1)));
+  const incomingXp = Math.max(0, Math.floor(Number(incoming.xp || 0)));
+  const incomingBankGold = Math.max(0, Math.floor(Number(incoming.bankGold || 0)));
+  const incomingBlessings = Math.max(0, Math.floor(Number(incoming.blessings || 0)));
+  const incomingDepotLen = Array.isArray(incoming.depot) ? incoming.depot.length : 0;
+
+  if (incomingLevel === 1 && incomingXp === 0 && (existingLevel > 1 || existingXp > 0)) {
+    return {
+      allowed: false,
+      reason: `Blocked accidental Lv.1/0XP overwrite of Lv.${existingLevel} (${existingXp} XP) cloud character.`,
+    };
+  }
+
+  if (isLikelyStarterStubCharacter(incoming) && (existingLevel > 1 || existingXp > 0 || existingSeq > 0)) {
+    return {
+      allowed: false,
+      reason: `Blocked starter-stub overwrite of cloud character (seq=${existingSeq}).`,
+    };
+  }
+
+  if (existingSeq > 0 && incomingSeq === 0) {
+    return {
+      allowed: false,
+      reason: `Blocked uninitialized (saveSeq=0) overwrite of cloud seq=${existingSeq}.`,
+    };
+  }
+
+  if (existingSeq > 0 && incomingSeq < existingSeq) {
+    return {
+      allowed: false,
+      reason: `Blocked stale snapshot write (incoming saveSeq=${incomingSeq} < cloud saveSeq=${existingSeq}).`,
+    };
+  }
+
+  const effectiveConfirmed = toFiniteSeq(confirmedSeq);
+  if (effectiveConfirmed > 0 && incomingSeq > 0 && incomingSeq < effectiveConfirmed) {
+    return {
+      allowed: false,
+      reason: `Blocked stale write (incoming saveSeq=${incomingSeq} < confirmed saveSeq=${effectiveConfirmed}).`,
+    };
+  }
+
+  if (
+    (existingBankGold > 0 || existingDepotLen > 0 || existingBlessings > 0) &&
+    incomingBankGold === 0 &&
+    incomingDepotLen === 0 &&
+    incomingBlessings === 0 &&
+    incomingSeq <= existingSeq
+  ) {
+    return {
+      allowed: false,
+      reason: `Blocked incomplete vault/blessing regression write (incoming seq=${incomingSeq}, cloud seq=${existingSeq}).`,
+    };
+  }
+
+  return { allowed: true };
+}

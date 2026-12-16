@@ -30,6 +30,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   CURRENT_RUNE_MIGRATION_VERSION,
   ITEMS,
+  MAX_FEED_SECONDS,
+  getEffectiveFeedSeconds,
   migrateLegacyRunes,
   normalizeFloor,
   sanitizeAppearance,
@@ -40,6 +42,11 @@ import {
   type VocationId,
   type ZoneId,
 } from '../shared/gameData';
+import {
+  canLinkCharacterByEmail,
+  evaluateCloudOverwriteGuard,
+  sanitizeEmailDocId,
+} from '../shared/cloudSyncGuard';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -348,6 +355,11 @@ export function docToCharacterData(docId: string, uidFallback: string, data: Rec
   };
   migrateLegacyRunes(migState);
 
+  const feedSeconds =
+    typeof data.feedSeconds === 'number' && Number.isFinite(data.feedSeconds)
+      ? Math.max(0, Math.min(MAX_FEED_SECONDS, Math.floor(data.feedSeconds)))
+      : undefined;
+
   return {
     id: docId,
     ownerUid: String(data.ownerUid || uidFallback),
@@ -359,6 +371,7 @@ export function docToCharacterData(docId: string, uidFallback: string, data: Rec
     maxHp: Number(data.maxHp || 150),
     mp: Number(data.mp || 60),
     maxMp: Number(data.maxMp || 60),
+    ...(feedSeconds !== undefined ? { feedSeconds } : {}),
     soul,
     maxSoul,
     gold: Math.max(0, Math.min(999999999, Math.floor(migState.gold || 0))),
@@ -404,9 +417,15 @@ export async function loadCharacterFromFirestore(docId: string, ownerUid = docId
   }
 }
 
-export async function loadAllUserCharactersFromFirestore(uid: string, email?: string | null): Promise<CharacterData[]> {
+export async function loadAllUserCharactersFromFirestore(
+  uid: string,
+  email?: string | null,
+  emailVerified?: boolean
+): Promise<CharacterData[]> {
   const byId = new Map<string, CharacterData>();
-  const emailKey = email || auth.currentUser?.email;
+  const rawEmail = (email ?? auth.currentUser?.email ?? '').trim();
+  const isVerifiedEmail = emailVerified ?? auth.currentUser?.emailVerified === true;
+  const emailKey = isVerifiedEmail && rawEmail ? rawEmail : null;
 
   // 1. Query by ownerUid == uid
   try {
@@ -419,7 +438,7 @@ export async function loadAllUserCharactersFromFirestore(uid: string, email?: st
     console.warn('Firestore multi-character query by UID warning:', error);
   }
 
-  // 2. Query by ownerUid == email (e.g. mohamedbazan76@gmail.com)
+  // 2. Query by ownerUid == email ONLY when Firebase reports email_verified === true
   if (emailKey) {
     try {
       const q2 = query(collection(db, 'characters'), where('ownerUid', '==', emailKey));
@@ -442,13 +461,15 @@ export async function loadAllUserCharactersFromFirestore(uid: string, email?: st
     }
   }
 
-  // 4. Direct document lookup for email-based document ID
+  // 4. Direct document lookup for email-based document ID (verified emails only)
   if (emailKey) {
     try {
-      const emailDocId = emailKey.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const emailSnap = await getDoc(doc(db, 'characters', emailDocId));
-      if (emailSnap.exists()) {
-        byId.set(emailDocId, docToCharacterData(emailDocId, emailKey, emailSnap.data() as Record<string, unknown>));
+      const emailDocId = sanitizeEmailDocId(emailKey);
+      if (emailDocId) {
+        const emailSnap = await getDoc(doc(db, 'characters', emailDocId));
+        if (emailSnap.exists()) {
+          byId.set(emailDocId, docToCharacterData(emailDocId, emailKey, emailSnap.data() as Record<string, unknown>));
+        }
       }
     } catch {
       // ignore
@@ -458,8 +479,25 @@ export async function loadAllUserCharactersFromFirestore(uid: string, email?: st
   return Array.from(byId.values()).sort((a, b) => b.level - a.level || b.xp - a.xp);
 }
 
-export function isCloudSyncableCharacterId(docId: string, ownerUid: string): boolean {
-  return docId === ownerUid || /^ch_[a-zA-Z0-9_-]{1,125}$/.test(docId);
+export { sanitizeEmailDocId };
+
+export function isCloudSyncableCharacterId(
+  docId: string,
+  ownerUid: string,
+  ownerEmail?: string | null,
+  emailVerified?: boolean
+): boolean {
+  if (!docId) return false;
+  if (docId === ownerUid || /^ch_[a-zA-Z0-9_-]{1,125}$/.test(docId)) {
+    return true;
+  }
+  const effectiveEmail = ownerEmail ?? auth.currentUser?.email ?? null;
+  const effectiveVerified = emailVerified ?? auth.currentUser?.emailVerified === true;
+  return canLinkCharacterByEmail({
+    docId,
+    email: effectiveEmail,
+    emailVerified: effectiveVerified,
+  });
 }
 
 export interface CloudSaveResult {
@@ -516,6 +554,9 @@ export async function saveCharacterToFirestore(
     return null;
   }
 
+  const isEmailVerified = auth.currentUser?.emailVerified === true;
+  const currentEmail = isEmailVerified ? (auth.currentUser?.email || '').trim().toLowerCase() : '';
+  const emailDocId = sanitizeEmailDocId(currentEmail);
   const resolvedDocId = (targetDocId || char.id || ownerUid).trim();
   if (!resolvedDocId || resolvedDocId === 'guest-preview' || resolvedDocId.startsWith('guest_')) {
     console.warn(`Blocked guest/preview character write (${resolvedDocId}).`);
@@ -525,9 +566,19 @@ export async function saveCharacterToFirestore(
     console.warn(`Blocked mismatched character ID write (char.id=${char.id}, docId=${resolvedDocId}).`);
     return null;
   }
-  const docId = isCloudSyncableCharacterId(resolvedDocId, ownerUid) ? resolvedDocId : ownerUid;
+  const docId = isCloudSyncableCharacterId(resolvedDocId, ownerUid, currentEmail, isEmailVerified)
+    ? resolvedDocId
+    : ownerUid;
   const charOwner = typeof char.ownerUid === 'string' ? char.ownerUid.trim() : '';
-  if (charOwner && charOwner !== ownerUid && charOwner !== docId && !charOwner.startsWith('acc_')) {
+  const charOwnerLower = charOwner.toLowerCase();
+  if (
+    charOwner &&
+    charOwner !== ownerUid &&
+    charOwner !== docId &&
+    !charOwner.startsWith('acc_') &&
+    !(isEmailVerified && currentEmail && charOwnerLower === currentEmail) &&
+    !(isEmailVerified && emailDocId && charOwner === emailDocId)
+  ) {
     console.warn(`Blocked character write with invalid ownerUid (${charOwner}).`);
     return null;
   }
@@ -563,6 +614,7 @@ export async function saveCharacterToFirestore(
     maxHp: Math.max(50, Math.min(100000, Math.floor(Number(char.maxHp) || 150))),
     mp: Math.max(0, Math.min(100000, Math.floor(Number(char.mp) || 0))),
     maxMp: Math.max(20, Math.min(100000, Math.floor(Number(char.maxMp) || 60))),
+    feedSeconds: getEffectiveFeedSeconds(char),
     soul,
     maxSoul,
     gold: Math.max(0, Math.min(999999999, Math.floor(Number(char.gold) || 0))),
@@ -667,42 +719,31 @@ export async function saveCharacterToFirestore(
       const existingLevel = Number(existingData.level || 1);
       const existingXp = Number(existingData.xp || 0);
       const existingBankGold = Number(existingData.bankGold || 0);
-      const existingBlessings = Number(existingData.blessings || 0);
-      const existingDepotLen = Array.isArray(existingData.depot) ? existingData.depot.length : 0;
       const existingSeq =
         typeof existingData.saveSeq === 'number' && Number.isFinite(existingData.saveSeq)
           ? Math.max(0, Math.floor(existingData.saveSeq))
           : 0;
 
-      if (payloadBase.level === 1 && payloadBase.xp === 0 && (existingLevel > 1 || existingXp > 0)) {
-        console.warn(`Blocked accidental Lv.1 overwrite of ${path} (cloud Lv.${existingLevel}, ${existingXp} XP).`);
+      const guardResult = evaluateCloudOverwriteGuard({
+        existing: existingData,
+        incoming: {
+          ...char,
+          ...payloadBase,
+          saveSeq: incomingSeq,
+        },
+        confirmedSeq,
+      });
+      if (!guardResult.allowed) {
+        console.warn(`Blocked stale/regressive cloud write to ${path}: ${guardResult.reason}`);
         return null;
       }
-      if (isLikelyStarterStubPayload(char) && (existingLevel > 1 || existingXp > 0 || existingSeq > 0)) {
-        console.warn(`Blocked starter-stub overwrite of ${path} (cloud Lv.${existingLevel}, seq=${existingSeq}).`);
-        return null;
-      }
-      if (existingSeq > 0 && incomingSeq === 0 && !options?.authoritative) {
-        console.warn(`Blocked uninitialized (saveSeq=0) overwrite of ${path} (cloud seq=${existingSeq}).`);
-        return null;
-      }
-      if (existingSeq > 0 && incomingSeq > 0 && incomingSeq < existingSeq) {
-        console.warn(`Blocked stale snapshot write to ${path} (incoming seq=${incomingSeq} < cloud seq=${existingSeq}).`);
-        return null;
-      }
-      if (
-        (existingBankGold > 0 || existingDepotLen > 0 || existingBlessings > 0) &&
-        payloadBase.bankGold === 0 &&
-        payloadBase.depot.length === 0 &&
-        payloadBase.blessings === 0 &&
-        incomingSeq <= existingSeq
-      ) {
-        console.warn(
-          `Blocked incomplete vault/blessing regression write to ${path} (incoming seq=${incomingSeq}, cloud seq=${existingSeq}).`
-        );
-        return null;
-      }
-      if (typeof existingData.ownerUid === 'string' && existingData.ownerUid !== ownerUid) {
+
+      const existingOwner = typeof existingData.ownerUid === 'string' ? existingData.ownerUid.trim() : '';
+      const existingOwnerMatches =
+        !existingOwner ||
+        existingOwner === ownerUid ||
+        Boolean(isEmailVerified && currentEmail && existingOwner.toLowerCase() === currentEmail);
+      if (existingOwner && !existingOwnerMatches) {
         throw new Error(`Owner mismatch on ${path}; refusing to modify another user's character.`);
       }
       const nextSeq = Math.min(999999999, Math.max(existingSeq, confirmedSeq, incomingSeq) + 1);
@@ -713,7 +754,7 @@ export async function saveCharacterToFirestore(
       );
       Object.assign(diag, {
         hasValidCreatedAt,
-        existingOwnerMatches: !existingData.ownerUid || existingData.ownerUid === ownerUid,
+        existingOwnerMatches,
         existingSeq,
         existingLevel,
         existingXp,

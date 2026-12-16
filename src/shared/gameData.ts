@@ -382,6 +382,11 @@ export type ItemSubType =
   | 'tool'
   | 'loot';
 
+export type FoodGroup = 'meat' | 'fish' | 'bread' | 'fruit' | 'mushroom';
+
+export const DEFAULT_INITIAL_FEED_SECONDS = 300;
+export const MAX_FEED_SECONDS = 1200;
+
 export interface ItemDef {
   id: string;
   name: string;
@@ -417,6 +422,8 @@ export interface ItemDef {
   projectileColor?: number;
   healHp?: number;
   healMp?: number;
+  feedDurationSec?: number;
+  foodGroup?: FoodGroup;
   rarity: ItemRarity;
   price: number;
   sellValue?: number;
@@ -543,12 +550,22 @@ export const ITEMS: Record<string, ItemDef> = {
   expedition_backpack: { id: 'expedition_backpack', name: 'Expedition Backpack', category: 'backpack', subType: 'loot', slot: 'backpack', bagSlots: 20, armor: 1, minLevel: 3, rarity: 'uncommon', price: 280, sellValue: 165, weight: 9.0, stackable: false, maxStack: 1, tradeable: true, droppable: true, description: 'Brass-framed trail pack with side pouches expanding inventory to 20 slots (+1 Arm).' },
   dragonhide_backpack: { id: 'dragonhide_backpack', name: 'Dragonhide Backpack', category: 'backpack', subType: 'loot', slot: 'backpack', bagSlots: 24, armor: 2, minLevel: 8, rarity: 'rare', price: 950, sellValue: 570, weight: 9.5, stackable: false, maxStack: 1, tradeable: true, droppable: true, description: 'Reinforced emerald drake-hide pack unlocking full 24 inventory slots (+2 Arm).' },
 
-  // Tools & Consumables
+  // Tools & Consumables (Food grants Tibia-style feeding duration for HP/MP regen; potions heal directly)
   fishing_rod: { id: 'fishing_rod', name: 'Willow Fishing Rod', category: 'tool', subType: 'tool', rarity: 'common', price: 35, weight: 8.5, stackable: false, maxStack: 1, tradeable: true, droppable: true, description: 'Cast near rivers, moats, or fountains to train Fishing and catch fresh fish.' },
-  rat_meat: { id: 'rat_meat', name: 'Roasted Haunch', category: 'potion', subType: 'consumable', healHp: 22, healMp: 8, rarity: 'common', price: 10, sellValue: 6, weight: 2.2, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Simple wild game meat. Eat to restore 22 HP and 8 MP.' },
-  fish: { id: 'fish', name: 'Silver Trout', category: 'potion', subType: 'consumable', healHp: 35, healMp: 15, rarity: 'common', price: 14, weight: 5.0, stackable: true, maxStack: 100, description: 'Fresh river trout. Eat to restore 35 HP and 15 MP.' },
-  cooked_fish: { id: 'cooked_fish', name: 'Cooked Fish', category: 'potion', subType: 'consumable', healHp: 65, healMp: 25, rarity: 'uncommon', price: 28, sellValue: 18, weight: 4.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Succulent seasoned grilled fish. Eat to restore 65 HP and 25 MP.' },
-  golden_fish: { id: 'golden_fish', name: 'Golden Koi', category: 'potion', subType: 'consumable', healHp: 95, healMp: 55, rarity: 'rare', price: 90, weight: 6.0, stackable: true, maxStack: 100, description: 'Prized golden catch restoring 95 HP and 55 MP.' },
+  rat_meat: { id: 'rat_meat', name: 'Roasted Haunch', category: 'potion', subType: 'consumable', feedDurationSec: 72, foodGroup: 'meat', rarity: 'common', price: 10, sellValue: 6, weight: 2.2, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Simple wild game meat. Feeds you for 1m 12s to sustain health and mana regeneration.' },
+  meat: { id: 'meat', name: 'Fresh Meat', category: 'potion', subType: 'consumable', feedDurationSec: 120, foodGroup: 'meat', rarity: 'common', price: 16, sellValue: 9, weight: 3.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Hearty cut of wild meat. Feeds you for 2m 00s to sustain health and mana regeneration.' },
+  ham: { id: 'ham', name: 'Smoked Ham', category: 'potion', subType: 'consumable', feedDurationSec: 240, foodGroup: 'meat', rarity: 'uncommon', price: 30, sellValue: 18, weight: 5.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Cured hunter ham. Feeds you for 4m 00s to sustain health and mana regeneration.' },
+  dragon_ham: { id: 'dragon_ham', name: 'Wyrm Haunch', category: 'potion', subType: 'consumable', feedDurationSec: 420, foodGroup: 'meat', rarity: 'rare', price: 75, sellValue: 45, weight: 7.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Prime seared wyrm meat. Feeds you for 7m 00s to sustain health and mana regeneration.' },
+  fish: { id: 'fish', name: 'Silver Trout', category: 'potion', subType: 'consumable', feedDurationSec: 96, foodGroup: 'fish', rarity: 'common', price: 14, sellValue: 8, weight: 5.0, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Fresh river trout. Feeds you for 1m 36s to sustain health and mana regeneration.' },
+  cooked_fish: { id: 'cooked_fish', name: 'Cooked Fish', category: 'potion', subType: 'consumable', feedDurationSec: 180, foodGroup: 'fish', rarity: 'uncommon', price: 28, sellValue: 18, weight: 4.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Seasoned grilled trout. Feeds you for 3m 00s to sustain health and mana regeneration.' },
+  golden_fish: { id: 'golden_fish', name: 'Golden Koi', category: 'potion', subType: 'consumable', feedDurationSec: 300, foodGroup: 'fish', rarity: 'rare', price: 90, sellValue: 54, weight: 6.0, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Prized golden catch. Feeds you for 5m 00s to sustain health and mana regeneration.' },
+  bread: { id: 'bread', name: 'Hearth Bread', category: 'potion', subType: 'consumable', feedDurationSec: 120, foodGroup: 'bread', rarity: 'common', price: 14, sellValue: 8, weight: 3.0, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Warm tavern loaf. Feeds you for 2m 00s to sustain health and mana regeneration.' },
+  brown_bread: { id: 'brown_bread', name: 'Seeded Rye Loaf', category: 'potion', subType: 'consumable', feedDurationSec: 180, foodGroup: 'bread', rarity: 'common', price: 22, sellValue: 13, weight: 3.6, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Dense traveler rye bread. Feeds you for 3m 00s to sustain health and mana regeneration.' },
+  apple: { id: 'apple', name: 'Crimson Apple', category: 'potion', subType: 'consumable', feedDurationSec: 72, foodGroup: 'fruit', rarity: 'common', price: 8, sellValue: 4, weight: 1.5, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Crisp orchard apple. Feeds you for 1m 12s to sustain health and mana regeneration.' },
+  blueberry: { id: 'blueberry', name: 'Wild Blueberries', category: 'potion', subType: 'consumable', feedDurationSec: 48, foodGroup: 'fruit', rarity: 'common', price: 6, sellValue: 3, weight: 0.8, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Sweet woodland berries. Feeds you for 48s to sustain health and mana regeneration.' },
+  plum: { id: 'plum', name: 'Sunlit Plum', category: 'potion', subType: 'consumable', feedDurationSec: 90, foodGroup: 'fruit', rarity: 'common', price: 11, sellValue: 6, weight: 1.4, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Juicy coastal plum. Feeds you for 1m 30s to sustain health and mana regeneration.' },
+  brown_mushroom: { id: 'brown_mushroom', name: 'Brown Cave Mushroom', category: 'potion', subType: 'consumable', feedDurationSec: 264, foodGroup: 'mushroom', rarity: 'uncommon', price: 34, sellValue: 20, weight: 0.6, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Lightweight cavern mushroom. Feeds you for 4m 24s to sustain health and mana regeneration.' },
+  red_mushroom: { id: 'red_mushroom', name: 'Crimson Cap Mushroom', category: 'potion', subType: 'consumable', feedDurationSec: 150, foodGroup: 'mushroom', rarity: 'common', price: 20, sellValue: 12, weight: 0.8, stackable: true, maxStack: 100, tradeable: true, droppable: true, description: 'Earthy forest mushroom. Feeds you for 2m 30s to sustain health and mana regeneration.' },
   health_potion: { id: 'health_potion', name: 'Health Potion', category: 'potion', subType: 'consumable', healHp: 110, rarity: 'common', price: 35, weight: 2.5, stackable: true, maxStack: 100, description: 'Restores 110 HP instantly.' },
   mana_potion: { id: 'mana_potion', name: 'Mana Potion', category: 'potion', subType: 'consumable', healMp: 85, rarity: 'common', price: 40, weight: 2.5, stackable: true, maxStack: 100, description: 'Restores 85 MP instantly.' },
 
@@ -1296,6 +1313,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     lootTable: [
       { itemId: 'rat_tail', chance: 0.6 },
       { itemId: 'rat_meat', chance: 0.45 },
+      { itemId: 'bread', chance: 0.18 },
       { itemId: 'dagger', chance: 0.14 },
       { itemId: 'wooden_club', chance: 0.14 },
       { itemId: 'short_sword', chance: 0.1 },
@@ -1327,6 +1345,9 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     secondaryColor: 0xa67452,
     accentColor: 0xe7d6b8,
     lootTable: [
+      { itemId: 'meat', chance: 0.28 },
+      { itemId: 'red_mushroom', chance: 0.25 },
+      { itemId: 'brown_mushroom', chance: 0.14 },
       { itemId: 'health_potion', chance: 0.25 },
       { itemId: 'mana_potion', chance: 0.18 },
       { itemId: 'iron_hammer', chance: 0.1 },
@@ -1363,6 +1384,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     lootTable: [
       { itemId: 'troll_hide', chance: 0.48 },
       { itemId: 'rat_meat', chance: 0.28 },
+      { itemId: 'meat', chance: 0.3 },
+      { itemId: 'brown_mushroom', chance: 0.16 },
       { itemId: 'health_potion', chance: 0.25 },
       { itemId: 'morning_star', chance: 0.09 },
       { itemId: 'hand_axe', chance: 0.12 },
@@ -1395,6 +1418,9 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0xeab308,
     lootTable: [
       { itemId: 'wolf_pelt', chance: 0.55 },
+      { itemId: 'meat', chance: 0.55 },
+      { itemId: 'ham', chance: 0.2 },
+      { itemId: 'blueberry', chance: 0.22 },
       { itemId: 'wolf_tooth_amulet', chance: 0.14 },
       { itemId: 'antler_circlet', chance: 0.09 },
       { itemId: 'health_potion', chance: 0.22 },
@@ -1423,6 +1449,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     secondaryColor: 0x5e432b,
     accentColor: 0xfacc15,
     lootTable: [
+      { itemId: 'bread', chance: 0.28 },
+      { itemId: 'apple', chance: 0.25 },
       { itemId: 'mana_potion', chance: 0.25 },
       { itemId: 'dagger', chance: 0.16 },
       { itemId: 'battle_axe', chance: 0.08 },
@@ -1460,6 +1488,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0xef4444,
     lootTable: [
       { itemId: 'orc_tooth', chance: 0.55 },
+      { itemId: 'meat', chance: 0.34 },
+      { itemId: 'ham', chance: 0.22 },
       { itemId: 'steel_axe', chance: 0.1 },
       { itemId: 'two_handed_sword', chance: 0.07 },
       { itemId: 'steel_shield', chance: 0.09 },
@@ -1496,6 +1526,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0xdc2626,
     lootTable: [
       { itemId: 'spider_silk', chance: 0.5 },
+      { itemId: 'brown_mushroom', chance: 0.24 },
       { itemId: 'platinum_amulet', chance: 0.09 },
       { itemId: 'knight_legs', chance: 0.08 },
       { itemId: 'knight_armor', chance: 0.08 },
@@ -1677,6 +1708,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'sunfire_arrows', chance: 0.2 },
       { itemId: 'dragon_shield', chance: 0.18 },
       { itemId: 'demon_essence', chance: 0.5 },
+      { itemId: 'dragon_ham', chance: 0.35 },
     ],
   },
   necropolis_lich: {
@@ -1753,6 +1785,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'dragon_slayer', chance: 0.28 },
       { itemId: 'mastermind_shield', chance: 0.26 },
       { itemId: 'dragon_shield', chance: 0.42 },
+      { itemId: 'dragon_ham', chance: 0.65 },
     ],
   },
 
@@ -1788,6 +1821,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'leather_legs', chance: 0.12 },
       { itemId: 'manaweave_legs', chance: 0.08 },
       { itemId: 'dagger', chance: 0.15 },
+      { itemId: 'red_mushroom', chance: 0.26 },
+      { itemId: 'blueberry', chance: 0.22 },
     ],
   },
   marsh_stalker: {
@@ -1820,6 +1855,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'royal_throwing_knives', chance: 0.09 },
       { itemId: 'mana_potion', chance: 0.25 },
       { itemId: 'arrows', chance: 0.2 },
+      { itemId: 'meat', chance: 0.32 },
+      { itemId: 'brown_mushroom', chance: 0.2 },
     ],
   },
   venom_hydra: {
@@ -1855,6 +1892,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'grove_boots', chance: 0.12 },
       { itemId: 'brood_venom_ring', chance: 0.12 },
       { itemId: 'greater_health_potion', chance: 0.22 },
+      { itemId: 'ham', chance: 0.36 },
+      { itemId: 'dragon_ham', chance: 0.16 },
     ],
   },
   broodmother_vileweb: {
@@ -1931,6 +1970,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'boots_of_haste', chance: 0.05 },
       { itemId: 'health_potion', chance: 0.3 },
       { itemId: 'mana_potion', chance: 0.25 },
+      { itemId: 'meat', chance: 0.48 },
+      { itemId: 'ham', chance: 0.24 },
     ],
   },
   ice_golem: {
@@ -2778,6 +2819,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     lootTable: [
       { itemId: 'pearl_shard', chance: 0.42 },
       { itemId: 'fish', chance: 0.35 },
+      { itemId: 'cooked_fish', chance: 0.16 },
+      { itemId: 'plum', chance: 0.2 },
       { itemId: 'hunting_spear', chance: 0.14 },
       { itemId: 'scholar_hat', chance: 0.12 },
       { itemId: 'ranger_hood', chance: 0.12 },
@@ -2808,6 +2851,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0x5eead4,
     lootTable: [
       { itemId: 'pearl_shard', chance: 0.52 },
+      { itemId: 'fish', chance: 0.42 },
+      { itemId: 'plum', chance: 0.18 },
       { itemId: 'antler_circlet', chance: 0.14 },
       { itemId: 'mossweave_robe', chance: 0.14 },
       { itemId: 'apprentice_robe', chance: 0.14 },
@@ -2838,6 +2883,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0xfbbf24,
     lootTable: [
       { itemId: 'corsair_insignia', chance: 0.45 },
+      { itemId: 'brown_bread', chance: 0.28 },
+      { itemId: 'cooked_fish', chance: 0.24 },
       { itemId: 'corsair_cutlass', chance: 0.14 },
       { itemId: 'royal_throwing_knives', chance: 0.16 },
       { itemId: 'ranger_scale_hauberk', chance: 0.12 },
@@ -3062,6 +3109,8 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
     accentColor: 0xa855f7,
     lootTable: [
       { itemId: 'shadow_wolf_pelt', chance: 0.78 },
+      { itemId: 'ham', chance: 0.42 },
+      { itemId: 'dragon_ham', chance: 0.3 },
       { itemId: 'shadowfang_bow', chance: 0.08 },
       { itemId: 'darkwood_warden_mantle', chance: 0.09 },
       { itemId: 'greater_health_potion', chance: 0.45 },
@@ -4322,6 +4371,7 @@ export interface CharacterData {
   maxMp: number;
   soul?: number;
   maxSoul?: number;
+  feedSeconds?: number;
   gold: number;
   bankGold: number;
   blessings: number;
@@ -4607,6 +4657,7 @@ export function createStarterCharacter(
   const starterBackpack: BackpackSlot[] = [
     { uid: 'bp-hp-1', itemId: 'health_potion', qty: 6 },
     { uid: 'bp-mp-1', itemId: 'mana_potion', qty: 6 },
+    { uid: 'bp-food-1', itemId: 'bread', qty: 3 },
     { uid: 'bp-rod-1', itemId: 'fishing_rod', qty: 1 },
   ];
   if (vocation === 'paladin') {
@@ -4625,6 +4676,7 @@ export function createStarterCharacter(
     maxMp: voc.baseMp,
     soul: 100,
     maxSoul: 100,
+    feedSeconds: DEFAULT_INITIAL_FEED_SECONDS,
     gold: 150,
     bankGold: 0,
     blessings: 0,
@@ -4919,11 +4971,30 @@ export function isNonCombatExcludedItem(def: ItemDef): boolean {
   );
 }
 
+export function isFoodItem(def: ItemDef | undefined | null): boolean {
+  return Boolean(def && typeof def.feedDurationSec === 'number' && def.feedDurationSec > 0);
+}
+
+export function getEffectiveFeedSeconds(char: { feedSeconds?: number } | null | undefined): number {
+  if (!char || typeof char.feedSeconds !== 'number' || !Number.isFinite(char.feedSeconds)) {
+    return DEFAULT_INITIAL_FEED_SECONDS;
+  }
+  return Math.max(0, Math.min(MAX_FEED_SECONDS, Math.floor(char.feedSeconds)));
+}
+
+export function formatFeedDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 export function isJunkItem(def: ItemDef): boolean {
   // Consumables, potions, food are vital functional items, never junk
   if (
     def.category === 'potion' ||
     def.subType === 'consumable' ||
+    isFoodItem(def) ||
     (def.healHp && def.healHp > 0) ||
     (def.healMp && def.healMp > 0)
   ) {
@@ -4951,7 +5022,7 @@ export function isJunkItem(def: ItemDef): boolean {
 
 export function isLevelAppropriateLoot(tpl: MonsterTemplate, def: ItemDef): boolean {
   // Potions and food can drop from any monster, high tier potions require level >= 6
-  if (def.category === 'potion' || def.subType === 'consumable') {
+  if (def.category === 'potion' || def.subType === 'consumable' || isFoodItem(def)) {
     if (def.healHp && def.healHp >= 300 && tpl.level < 6) return false;
     if (def.healMp && def.healMp >= 200 && tpl.level < 6) return false;
     return true;

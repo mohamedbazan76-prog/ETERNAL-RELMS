@@ -56,6 +56,10 @@
           "type": "integer",
           "description": "Maximum soul points (100 to 200)"
         },
+        "feedSeconds": {
+          "type": "integer",
+          "description": "Remaining Tibia-style fed regeneration duration in seconds (0 to 1200)"
+        },
         "gold": {
           "type": "integer",
           "description": "Gold coins carried"

@@ -22,6 +22,7 @@ export type HudElementId =
   | 'hp_bar'
   | 'mp_bar'
   | 'xp_bar'
+  | 'food_bar'
   | 'target_frame'
   | 'top_actions'
   | 'minimap'
@@ -122,6 +123,15 @@ export const HUD_ELEMENT_META: Record<HudElementId, HudElementMeta> = {
     hideable: true,
     minW: 130,
     maxW: 420,
+  },
+  food_bar: {
+    id: 'food_bar',
+    label: 'Food Timer & Quick Eat',
+    category: 'vitals',
+    resizable: true,
+    hideable: true,
+    minW: 150,
+    maxW: 380,
   },
   target_frame: {
     id: 'target_frame',
@@ -379,8 +389,9 @@ export function getDefaultHudLayout(
       hp_bar: { id: 'hp_bar', x: 14, y: 78, w: 236, visible: true, zIndex: 20 },
       mp_bar: { id: 'mp_bar', x: 14, y: 112, w: 236, visible: true, zIndex: 20 },
       xp_bar: { id: 'xp_bar', x: 14, y: 146, w: 236, visible: true, zIndex: 20 },
-      quest_tracker: { id: 'quest_tracker', x: 14, y: 184, w: 236, visible: true, minimized: false, zIndex: 21 },
-      battle_list: { id: 'battle_list', x: 14, y: 378, w: 236, h: 224, visible: true, minimized: false, zIndex: 22 },
+      food_bar: { id: 'food_bar', x: 14, y: 180, w: 236, visible: true, zIndex: 20 },
+      quest_tracker: { id: 'quest_tracker', x: 14, y: 218, w: 236, visible: true, minimized: false, zIndex: 21 },
+      battle_list: { id: 'battle_list', x: 14, y: 412, w: 236, h: 224, visible: true, minimized: false, zIndex: 22 },
       perf_overlay: { id: 'perf_overlay', x: 264, y: 14, visible: true, zIndex: 22 },
       target_frame: { id: 'target_frame', x: Math.round((safeW - 232) / 2), y: 14, w: 232, visible: true, zIndex: 21 },
       top_actions: { id: 'top_actions', x: Math.max(270, safeW - 446), y: 14, scale: 1, visible: true, zIndex: 24 },
@@ -403,7 +414,7 @@ export function getDefaultHudLayout(
       action_bar: {
         id: 'action_bar',
         x: Math.max(safeW - 336, Math.round(safeW / 2 + 225)),
-        y: safeH - 144,
+        y: safeH - 160,
         scale: 1,
         visible: true,
         zIndex: 25,
@@ -520,9 +531,10 @@ export function getDefaultHudLayout(
       hp_bar: { id: 'hp_bar', x: 8, y: 58, w: 136, visible: true, zIndex: 20 },
       mp_bar: { id: 'mp_bar', x: 148, y: 58, w: 136, visible: true, zIndex: 20 },
       xp_bar: { id: 'xp_bar', x: 8, y: 88, w: 276, visible: true, zIndex: 20 },
-      quest_tracker: { id: 'quest_tracker', x: 8, y: 118, w: 176, visible: true, minimized: true, zIndex: 21 },
-      battle_list: { id: 'battle_list', x: 8, y: 152, w: 176, h: 170, visible: true, minimized: true, zIndex: 22 },
-      perf_overlay: { id: 'perf_overlay', x: 8, y: 186, visible: true, zIndex: 22 },
+      food_bar: { id: 'food_bar', x: 8, y: 118, w: 276, visible: true, zIndex: 20 },
+      quest_tracker: { id: 'quest_tracker', x: 8, y: 152, w: 176, visible: true, minimized: true, zIndex: 21 },
+      battle_list: { id: 'battle_list', x: 8, y: 186, w: 176, h: 170, visible: true, minimized: true, zIndex: 22 },
+      perf_overlay: { id: 'perf_overlay', x: 8, y: 220, visible: true, zIndex: 22 },
       target_frame: { id: 'target_frame', x: 300, y: 6, w: 184, visible: true, zIndex: 21 },
       top_actions: { id: 'top_actions', x: Math.max(492, safeW - 332), y: 6, scale: 0.92, visible: true, zIndex: 24 },
       minimap: { id: 'minimap', x: safeW - 154, y: 46, w: 146, visible: true, minimized: false, zIndex: 23 },
@@ -544,8 +556,8 @@ export function getDefaultHudLayout(
       action_bar: {
         id: 'action_bar',
         x: Math.max(326, safeW - 296),
-        y: safeH - 118,
-        scale: 0.92,
+        y: safeH - 148,
+        scale: 0.9,
         visible: true,
         zIndex: 25,
       },
@@ -568,18 +580,19 @@ export function getDefaultHudLayout(
   const miniW = Math.min(164, safeW - rightColX - 8);
   const winW = Math.min(460, safeW - 16);
   const winH = Math.min(540, safeH - 108);
-  const potY = safeH - 166;
+  const potY = safeH - 196;
   const items: Record<HudElementId, HudElementLayout> = {
     hero_status: { id: 'hero_status', x: 8, y: 8, w: leftW, visible: true, minimized: false, zIndex: 20 },
     hp_bar: { id: 'hp_bar', x: 8, y: 66, w: leftW, visible: true, zIndex: 20 },
     mp_bar: { id: 'mp_bar', x: 8, y: 98, w: leftW, visible: true, zIndex: 20 },
     xp_bar: { id: 'xp_bar', x: 8, y: 130, w: leftW, visible: true, zIndex: 20 },
-    quest_tracker: { id: 'quest_tracker', x: 8, y: 164, w: leftW, visible: true, minimized: true, zIndex: 21 },
-    battle_list: { id: 'battle_list', x: 8, y: 202, w: leftW, h: 196, visible: true, minimized: true, zIndex: 22 },
-    perf_overlay: { id: 'perf_overlay', x: 8, y: 240, visible: true, zIndex: 22 },
+    food_bar: { id: 'food_bar', x: 8, y: 162, w: leftW, visible: true, zIndex: 20 },
+    quest_tracker: { id: 'quest_tracker', x: 8, y: 198, w: leftW, visible: true, minimized: true, zIndex: 21 },
+    battle_list: { id: 'battle_list', x: 8, y: 236, w: leftW, h: 196, visible: true, minimized: true, zIndex: 22 },
+    perf_overlay: { id: 'perf_overlay', x: 8, y: 274, visible: true, zIndex: 22 },
     top_actions: { id: 'top_actions', x: Math.max(rightColX, safeW - 186), y: 8, scale: 1, visible: true, zIndex: 24 },
     minimap: { id: 'minimap', x: safeW - miniW - 8, y: 86, w: miniW, visible: true, minimized: false, zIndex: 23 },
-    target_frame: { id: 'target_frame', x: Math.round((safeW - 208) / 2), y: safeH - 224, w: 208, visible: true, zIndex: 21 },
+    target_frame: { id: 'target_frame', x: Math.round((safeW - 208) / 2), y: safeH - 254, w: 208, visible: true, zIndex: 21 },
     joystick: { id: 'joystick', x: 8, y: safeH - 110, size: 96, scale: 1, visible: true, zIndex: 20 },
     potion_health_potion: { id: 'potion_health_potion', x: 8, y: potY, size: 46, visible: true, zIndex: 25 },
     potion_mana_potion: { id: 'potion_mana_potion', x: 58, y: potY, size: 46, visible: true, zIndex: 25 },
@@ -588,7 +601,7 @@ export function getDefaultHudLayout(
     chat_window: {
       id: 'chat_window',
       x: 8,
-      y: safeH - 300,
+      y: safeH - 306,
       w: Math.min(320, safeW - 16),
       h: 178,
       visible: true,
@@ -597,9 +610,9 @@ export function getDefaultHudLayout(
     },
     action_bar: {
       id: 'action_bar',
-      x: Math.max(108, safeW - (safeW < 380 ? 238 : 254)),
-      y: safeH - 116,
-      scale: safeW < 380 ? 0.86 : 0.92,
+      x: Math.max(114, safeW - 248),
+      y: safeH - 146,
+      scale: safeW < 380 ? 0.82 : 0.85,
       visible: true,
       zIndex: 25,
     },
@@ -677,14 +690,24 @@ export function loadHudLayout(
     const parsed = JSON.parse(raw) as Partial<HudLayoutState> | null;
     if (!parsed || typeof parsed !== 'object' || !parsed.items) return defaults;
 
+    const hadFoodBar = Boolean(parsed.items.food_bar);
     const mergedItems: Record<HudElementId, HudElementLayout> = { ...defaults.items };
     for (const key of Object.keys(defaults.items) as HudElementId[]) {
       const saved = parsed.items[key];
       if (saved && typeof saved === 'object') {
+        const shiftY =
+          !hadFoodBar && (key === 'quest_tracker' || key === 'battle_list' || key === 'perf_overlay') &&
+          typeof saved.y === 'number' &&
+          saved.y <= defaults.items.food_bar.y + 38
+            ? 36
+            : 0;
         mergedItems[key] = {
           ...defaults.items[key],
           x: typeof saved.x === 'number' && Number.isFinite(saved.x) ? saved.x : defaults.items[key].x,
-          y: typeof saved.y === 'number' && Number.isFinite(saved.y) ? saved.y : defaults.items[key].y,
+          y:
+            typeof saved.y === 'number' && Number.isFinite(saved.y)
+              ? saved.y + shiftY
+              : defaults.items[key].y,
           w: typeof saved.w === 'number' && Number.isFinite(saved.w) ? saved.w : defaults.items[key].w,
           h: typeof saved.h === 'number' && Number.isFinite(saved.h) ? saved.h : defaults.items[key].h,
           size: typeof saved.size === 'number' && Number.isFinite(saved.size) ? saved.size : defaults.items[key].size,

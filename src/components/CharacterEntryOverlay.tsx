@@ -19,13 +19,18 @@ interface CharacterEntryOverlayProps {
   user: User | null;
   authLoading: boolean;
   savedCharacter: CharacterData | null;
+  cloudCharacters?: CharacterData[];
   accountCharacters?: AccountCharacterSummary[];
   initialVocation?: VocationId;
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn?: (email: string, pass: string) => Promise<void>;
   onEmailSignUp?: (email: string, pass: string) => Promise<void>;
   onSignOut: () => Promise<void>;
-  onPreviewVocation: (vocation: VocationId, appearance?: CharacterAppearance) => void;
+  onPreviewVocation: (
+    vocation: VocationId,
+    appearance?: CharacterAppearance,
+    equipment?: Partial<CharacterData['equipment']>
+  ) => void;
   onEnterWorld: (
     name: string,
     vocation: VocationId,
@@ -51,6 +56,7 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   user,
   authLoading,
   savedCharacter,
+  cloudCharacters = [],
   accountCharacters = [],
   initialVocation,
   onGoogleSignIn,
@@ -63,6 +69,39 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   onBackToWebsite,
   authError,
 }) => {
+  const mergedCharacters = React.useMemo<AccountCharacterSummary[]>(() => {
+    const byId = new Map<string, AccountCharacterSummary>();
+    for (const ac of accountCharacters) {
+      byId.set(ac.id, ac);
+    }
+    for (const cc of cloudCharacters) {
+      const prev = byId.get(cc.id);
+      if (!prev || cc.level > prev.level || (cc.level === prev.level && cc.xp > prev.xp)) {
+        byId.set(cc.id, {
+          id: cc.id,
+          name: cc.name,
+          vocation: cc.vocation,
+          level: cc.level,
+          xp: cc.xp,
+          zone: cc.zone,
+          floor: cc.floor ?? prev?.floor,
+          guildId: cc.guildId || prev?.guildId || '',
+          guildTag: cc.guildTag ?? prev?.guildTag,
+          guildName: prev?.guildName,
+          online: prev?.online ?? false,
+          appearance: cc.appearance ?? prev?.appearance,
+          createdAt: prev?.createdAt ?? 0,
+          lastLoginAt: prev?.lastLoginAt ?? 0,
+          achievementsCount: prev?.achievementsCount ?? 0,
+          achievementPoints: prev?.achievementPoints ?? 0,
+          fistLevel: prev?.fistLevel ?? 10,
+          deaths: prev?.deaths,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.level - a.level || b.xp - a.xp);
+  }, [accountCharacters, cloudCharacters]);
+
   const [selectedVoc, setSelectedVoc] = useState<VocationId>(
     initialVocation || savedCharacter?.vocation || 'knight'
   );
@@ -70,6 +109,9 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
     getDefaultAppearanceForVocation(initialVocation || savedCharacter?.vocation || 'knight')
   );
   const [customAppearance, setCustomAppearance] = useState(false);
+  const [previewEquipment, setPreviewEquipment] = useState<Partial<CharacterData['equipment']> | undefined>(
+    savedCharacter?.equipment
+  );
   const [name, setName] = useState<string>(
     savedCharacter?.name || user?.displayName?.split(' ')[0] || 'Aldric'
   );
@@ -111,12 +153,14 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
       setAppearance(
         savedCharacter.appearance || getDefaultAppearanceForVocation(savedCharacter.vocation)
       );
+      setPreviewEquipment(savedCharacter.equipment);
     }
   }, [savedCharacter, initialVocation, customAppearance]);
 
   useEffect(() => {
     if (initialVocation) {
       setSelectedVoc(initialVocation);
+      setPreviewEquipment(undefined);
       if (!customAppearance) {
         setAppearance(getDefaultAppearanceForVocation(initialVocation));
       }
@@ -124,16 +168,47 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   }, [initialVocation, customAppearance]);
 
   useEffect(() => {
-    onPreviewVocation(selectedVoc, appearance);
-  }, [selectedVoc, appearance, onPreviewVocation]);
+    onPreviewVocation(selectedVoc, appearance, previewEquipment);
+  }, [selectedVoc, appearance, previewEquipment, onPreviewVocation]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || showEmailModal) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      e.preventDefault();
+      if (mergedCharacters.length > 0 && onSelectAccountCharacter) {
+        onSelectAccountCharacter(mergedCharacters[0].id);
+      } else if (user && savedCharacter) {
+        onEnterWorld(savedCharacter.name, savedCharacter.vocation, true, savedCharacter.appearance);
+      } else {
+        onEnterWorld(name.trim() || 'Adventurer', selectedVoc, false, appearance);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    showEmailModal,
+    mergedCharacters,
+    onSelectAccountCharacter,
+    user,
+    savedCharacter,
+    name,
+    selectedVoc,
+    appearance,
+    onEnterWorld,
+  ]);
 
   const handleSelectVoc = (vid: VocationId) => {
     const nextApp = customAppearance ? appearance : getDefaultAppearanceForVocation(vid);
     setSelectedVoc(vid);
+    setPreviewEquipment(undefined);
     if (!customAppearance) {
       setAppearance(nextApp);
     }
-    onPreviewVocation(vid, nextApp);
+    onPreviewVocation(vid, nextApp, undefined);
   };
 
   const handleAppearancePatch = (patch: Partial<CharacterAppearance>) => {
@@ -210,18 +285,18 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
                 type="button"
                 disabled={busySignIn}
                 onClick={() => void handleSignIn()}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#c5a059]/50 bg-[#0d131d]/92 px-3 text-xs font-semibold text-[#f0e6d2] shadow-lg transition-colors hover:border-[#f6d365] hover:bg-[#172030] disabled:opacity-60"
+                className="flex min-h-[38px] items-center gap-1 rounded-lg border border-[#c5a059]/50 bg-[#0d131d]/92 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-[#f0e6d2] shadow-lg transition-colors hover:border-[#f6d365] hover:bg-[#172030] disabled:opacity-60 whitespace-nowrap"
               >
-                <LogIn className="h-3.5 w-3.5 text-[#f6d365]" />
-                <span className="whitespace-nowrap">{busySignIn ? 'Signing in...' : 'Google Sign-In'}</span>
+                <LogIn className="h-3.5 w-3.5 text-[#f6d365] shrink-0" />
+                <span>{busySignIn ? 'Signing in...' : 'Google'}</span>
               </button>
               {(onEmailSignIn || onEmailSignUp) && (
                 <button
                   type="button"
                   onClick={() => setShowEmailModal(true)}
-                  className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1018]/90 px-3 text-xs font-semibold text-slate-200 shadow-lg hover:border-[#c5a059]"
+                  className="flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1018]/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-slate-200 shadow-lg hover:border-[#c5a059] whitespace-nowrap"
                 >
-                  <span>Email Sign-In</span>
+                  <span>Email</span>
                 </button>
               )}
             </div>
@@ -240,29 +315,43 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
           )}
 
           {/* Account Characters Quick-Launch Strip */}
-          {accountCharacters.length > 0 && onSelectAccountCharacter && (
+          {mergedCharacters.length > 0 && onSelectAccountCharacter && (
             <div className="mb-3 space-y-1.5">
               <div className="text-[11px] font-semibold text-[#cbbda4]">Your Account Characters</div>
               <div className="flex flex-wrap gap-2">
-                {accountCharacters.map((ac) => (
-                  <button
-                    key={ac.id}
-                    type="button"
-                    onClick={() => onSelectAccountCharacter(ac.id)}
-                    className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:border-emerald-400 hover:bg-[#143026]"
-                  >
-                    <VocationIcon id={ac.vocation} active />
-                    <span>{ac.name}</span>
-                    <span className="font-mono-num text-[10px] text-emerald-300/80">Lv.{ac.level}</span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                ))}
+                {mergedCharacters.map((ac) => {
+                  const cloudMatch = cloudCharacters.find((cc) => cc.id === ac.id);
+                  return (
+                    <button
+                      key={ac.id}
+                      type="button"
+                      data-testid={`account-char-${ac.id}`}
+                      onMouseEnter={() => {
+                        setSelectedVoc(ac.vocation);
+                        if (ac.appearance) setAppearance(ac.appearance);
+                        setPreviewEquipment(cloudMatch?.equipment);
+                      }}
+                      onFocus={() => {
+                        setSelectedVoc(ac.vocation);
+                        if (ac.appearance) setAppearance(ac.appearance);
+                        setPreviewEquipment(cloudMatch?.equipment);
+                      }}
+                      onClick={() => onSelectAccountCharacter(ac.id)}
+                      className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:border-emerald-400 hover:bg-[#143026]"
+                    >
+                      <VocationIcon id={ac.vocation} active />
+                      <span>{ac.name}</span>
+                      <span className="font-mono-num text-[10px] text-emerald-300/80">Lv.{ac.level}</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
 
           {/* Optional Resume Cloud Hero Strip */}
-          {user && savedCharacter && accountCharacters.length === 0 && (
+          {user && savedCharacter && mergedCharacters.length === 0 && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-2">
               <div className="min-w-0">
                 <div className="truncate font-display text-sm font-bold text-emerald-200">
@@ -316,8 +405,8 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
 
           {/* Concise Vocation Lore + Appearance Swatches */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#cbbda4]">
-            <p className="truncate">{activeVoc.description}</p>
-            <div className="flex items-center gap-3 shrink-0">
+            <p className="truncate max-w-full">{activeVoc.description}</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 w-full sm:w-auto">
               <div className="flex items-center gap-1" aria-label="Skin tone">
                 <span className="text-[10px] uppercase tracking-wider text-slate-400">Skin</span>
                 {(Object.keys(APPEARANCE_PRESETS.skinTone) as SkinToneId[]).map((sid) => {
@@ -406,12 +495,13 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
 
             <button
               type="button"
+              data-start="true"
               data-testid="enter-world-btn"
               onClick={() => onEnterWorld(name.trim() || 'Adventurer', selectedVoc, false, appearance)}
               className="flex min-h-[44px] sm:min-w-[210px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-5 font-display text-sm font-bold tracking-wide text-[#0b0e14] shadow-lg transition-all hover:from-[#f0cd7e] hover:to-[#c59a4a] active:scale-[0.98]"
             >
               <span>
-                {(user && savedCharacter) || accountCharacters.length > 0
+                {(user && savedCharacter) || mergedCharacters.length > 0
                   ? 'Create New Hero'
                   : 'Enter Eldoria'}
               </span>

@@ -1,5 +1,6 @@
 import {
   ITEMS,
+  MAX_FEED_SECONDS,
   VOCATIONS,
   canEquipItem,
   getItemMaxStack,
@@ -242,6 +243,17 @@ export function sanitizeCharacterOnJoin(params: {
         : char.maxMp;
     findings.push(`mp=${String(char.mp)} clamped to ${cleanMp}`);
     char.mp = cleanMp;
+  }
+
+  if (char.feedSeconds !== undefined) {
+    const cleanFeed =
+      typeof char.feedSeconds === 'number' && Number.isFinite(char.feedSeconds)
+        ? Math.max(0, Math.min(MAX_FEED_SECONDS, Math.floor(char.feedSeconds)))
+        : 0;
+    if (char.feedSeconds !== cleanFeed) {
+      findings.push(`feedSeconds=${String(char.feedSeconds)} clamped to ${cleanFeed}`);
+      char.feedSeconds = cleanFeed;
+    }
   }
 
   // 3. Gold, bankGold, blessings

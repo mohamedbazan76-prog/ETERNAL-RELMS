@@ -3,6 +3,8 @@ import {
   Activity,
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   Backpack,
   CheckCircle2,
   ChevronDown,
@@ -56,7 +58,9 @@ import {
   canEquipItem,
   computeCarriedWeight,
   computeCombatStats,
+  formatFeedDuration,
   getActiveQuestStep,
+  isFoodItem,
   isJunkItem,
   isNonCombatExcludedItem,
   getItemSellValue,
@@ -324,7 +328,18 @@ const EmptySlotSilhouette: React.FC<{ slot: EquipSlot; blocked?: boolean }> = ({
 type ShopCategory = 'all' | 'weapons' | 'armor' | 'consumables';
 
 const SHOP_STOCK = [
-  // Consumables & Ammo
+  // Consumables, Food & Ammo
+  'bread',
+  'brown_bread',
+  'apple',
+  'blueberry',
+  'plum',
+  'meat',
+  'ham',
+  'fish',
+  'cooked_fish',
+  'brown_mushroom',
+  'red_mushroom',
   'health_potion',
   'greater_health_potion',
   'mana_potion',
@@ -602,6 +617,17 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
 
   const [selectedInspect, setSelectedInspect] = useState<InspectTarget>(null);
   const [dragItem, setDragItem] = useState<DragItem>(null);
+  const dragItemRef = useRef<DragItem>(null);
+  const beginDrag = (next: Exclude<DragItem, null>) => {
+    dragItemRef.current = next;
+    setDragItem(next);
+  };
+  const finishDrag = () => {
+    dragItemRef.current = null;
+    setDragItem(null);
+    setDragOverTarget(null);
+    setDragOverCellIndex(null);
+  };
   const [dragOverTarget, setDragOverTarget] = useState<EquipSlot | 'backpackArea' | 'ground' | null>(null);
   const [dragOverCellIndex, setDragOverCellIndex] = useState<number | null>(null);
   const [splitQtyInput, setSplitQtyInput] = useState<number>(1);
@@ -899,17 +925,25 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
         draggable={Boolean(def)}
         onDragStart={(e) => {
           if (!def || !itemId) return;
-          setDragItem({ source: 'equip', slot, itemId });
+          beginDrag({ source: 'equip', slot, itemId });
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', itemId);
         }}
         onDragEnd={() => {
-          setDragItem(null);
-          setDragOverTarget(null);
-          setDragOverCellIndex(null);
+          finishDrag();
+        }}
+        onDragEnter={(e) => {
+          const active = dragItemRef.current;
+          const activeDef = active?.source === 'bag' ? ITEMS[active.itemId] : undefined;
+          if (active?.source === 'bag' && activeDef?.slot === slot) {
+            e.preventDefault();
+            setDragOverTarget(slot);
+          }
         }}
         onDragOver={(e) => {
-          if (dragItem?.source === 'bag' && draggedDef?.slot === slot) {
+          const active = dragItemRef.current;
+          const activeDef = active?.source === 'bag' ? ITEMS[active.itemId] : undefined;
+          if (active?.source === 'bag' && activeDef?.slot === slot) {
             e.preventDefault();
             setDragOverTarget(slot);
           }
@@ -919,11 +953,12 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
         }}
         onDrop={(e) => {
           e.preventDefault();
-          setDragOverTarget(null);
-          if (dragItem?.source === 'bag' && draggedDef?.slot === slot) {
-            props.onUseItem(dragItem.uid);
+          const active = dragItemRef.current;
+          const activeDef = active?.source === 'bag' ? ITEMS[active.itemId] : undefined;
+          if (active?.source === 'bag' && activeDef?.slot === slot) {
+            props.onUseItem(active.uid);
           }
-          setDragItem(null);
+          finishDrag();
         }}
         onClick={() => {
           if (slot === 'backpack') {
@@ -1228,6 +1263,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           inspectedDef.armor !== undefined ||
           inspectedDef.healHp !== undefined ||
           inspectedDef.healMp !== undefined ||
+          isFoodItem(inspectedDef) ||
           inspectedDef.magicBonus !== undefined ||
           inspectedDef.manaBonus !== undefined ||
           inspectedDef.healingBonus !== undefined ||
@@ -1252,6 +1288,12 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
               <span className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-950/50 px-2 py-1 font-bold text-amber-200">
                 <Shield className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                 <span>Armor: +{inspectedDef.armor}</span>
+              </span>
+            )}
+            {isFoodItem(inspectedDef) && inspectedDef.feedDurationSec && (
+              <span className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-950/50 px-2 py-1 font-bold text-amber-200">
+                <Utensils className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span>Feeds {formatFeedDuration(inspectedDef.feedDurationSec)}</span>
               </span>
             )}
             {inspectedDef.healHp !== undefined && inspectedDef.healHp > 0 && (
@@ -1354,7 +1396,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           ) : (
             inspectedBagSlot && (
               <>
-                {(inspectedDef.category !== 'loot' || inspectedDef.subType === 'consumable' || Boolean(inspectedDef.healHp || inspectedDef.healMp)) && (
+                {(inspectedDef.category !== 'loot' || inspectedDef.subType === 'consumable' || isFoodItem(inspectedDef) || Boolean(inspectedDef.healHp || inspectedDef.healMp)) && (
                   <button
                     type="button"
                     data-testid="inspector-use-btn"
@@ -1369,7 +1411,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       ? 'Equip'
                       : inspectedDef.category === 'tool'
                       ? 'Cast Line'
-                      : inspectedDef.subType === 'consumable' && (inspectedDef.id.includes('fish') || inspectedDef.id.includes('meat'))
+                      : isFoodItem(inspectedDef)
                       ? 'Eat Food'
                       : inspectedDef.category === 'potion' || inspectedDef.id.includes('potion')
                       ? 'Drink Potion'
@@ -1441,6 +1483,36 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     </button>
                   );
                 })()}
+                {character.backpack.length > 1 && (() => {
+                  const bagIdx = character.backpack.findIndex((b) => b.uid === inspectedBagSlot.uid);
+                  if (bagIdx === -1) return null;
+                  return (
+                    <div className="flex items-center gap-1" role="group" aria-label="Reorder backpack slot">
+                      <button
+                        type="button"
+                        data-testid="inspector-move-prev-btn"
+                        disabled={Boolean(isInspectedLocked) || bagIdx <= 0}
+                        title="Move slot earlier"
+                        aria-label="Move slot earlier"
+                        onClick={() => props.onMoveBackpackSlot(inspectedBagSlot.uid, undefined, bagIdx - 1)}
+                        className="flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border border-slate-600 bg-[#182132] text-slate-200 hover:bg-slate-800 disabled:opacity-35"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="inspector-move-next-btn"
+                        disabled={Boolean(isInspectedLocked) || bagIdx >= character.backpack.length - 1}
+                        title="Move slot later"
+                        aria-label="Move slot later"
+                        onClick={() => props.onMoveBackpackSlot(inspectedBagSlot.uid, undefined, bagIdx + 1)}
+                        className="flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border border-slate-600 bg-[#182132] text-slate-200 hover:bg-slate-800 disabled:opacity-35"
+                      >
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })()}
               </>
             )
           )}
@@ -1453,6 +1525,10 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     dragItem ? (
       <div
         data-testid="ground-drop-zone"
+        onDragEnter={(e) => {
+          e.preventDefault();
+          setDragOverTarget('ground');
+        }}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOverTarget('ground');
@@ -1462,14 +1538,14 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
         }}
         onDrop={(e) => {
           e.preventDefault();
-          setDragOverTarget(null);
-          if (dragItem.source === 'bag') {
-            requestDrop({ source: 'bag', uid: dragItem.uid, qty: dragItem.qty }, dragItem.itemId, dragItem.qty);
-          } else if (dragItem.source === 'equip') {
-            const qty = dragItem.slot === 'ammo' ? Math.max(1, character.ammoCount || 1) : 1;
-            requestDrop({ source: 'equip', slot: dragItem.slot }, dragItem.itemId, qty);
+          const active = dragItemRef.current;
+          if (active?.source === 'bag') {
+            requestDrop({ source: 'bag', uid: active.uid, qty: active.qty }, active.itemId, active.qty);
+          } else if (active?.source === 'equip') {
+            const qty = active.slot === 'ammo' ? Math.max(1, character.ammoCount || 1) : 1;
+            requestDrop({ source: 'equip', slot: active.slot }, active.itemId, qty);
           }
-          setDragItem(null);
+          finishDrag();
         }}
         className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl border-2 border-dashed px-3 py-2 text-xs font-semibold transition-colors ${
           dragOverTarget === 'ground' ? 'border-amber-400 bg-amber-950/40 text-amber-200' : 'border-slate-600 bg-[#121824] text-slate-300'
@@ -1484,8 +1560,16 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     <div
       ref={backpackSectionRef}
       data-testid="backpack-container"
+      onDragEnter={(e) => {
+        const active = dragItemRef.current;
+        if (active?.source === 'equip') {
+          e.preventDefault();
+          setDragOverTarget('backpackArea');
+        }
+      }}
       onDragOver={(e) => {
-        if (dragItem?.source === 'equip') {
+        const active = dragItemRef.current;
+        if (active?.source === 'equip') {
           e.preventDefault();
           setDragOverTarget('backpackArea');
         }
@@ -1495,11 +1579,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       }}
       onDrop={(e) => {
         e.preventDefault();
-        setDragOverTarget(null);
-        if (dragItem?.source === 'equip') {
-          props.onUnequip(dragItem.slot);
-          setDragItem(null);
+        const active = dragItemRef.current;
+        if (active?.source === 'equip') {
+          props.onUnequip(active.slot);
         }
+        finishDrag();
       }}
       className={`rounded-xl border border-slate-800/90 bg-[#0d131d]/75 p-2.5 transition-all ${
         dragOverTarget === 'backpackArea'
@@ -1621,7 +1705,12 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                   return Boolean(def.slot || def.attack || def.defense || def.armor);
                 }
                 if (backpackCategoryFilter === 'consumable') {
-                  return def.category === 'potion' || def.subType === 'consumable' || Boolean(def.healHp || def.healMp);
+                  return (
+                    def.category === 'potion' ||
+                    def.subType === 'consumable' ||
+                    isFoodItem(def) ||
+                    Boolean(def.healHp || def.healMp)
+                  );
                 }
                 return true;
               });
@@ -1637,8 +1726,16 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       <div
                         key={`empty-${idx}`}
                         data-testid={`bag-cell-${idx}`}
+                        onDragEnter={(e) => {
+                          const active = dragItemRef.current;
+                          if (active?.source === 'bag' || active?.source === 'equip') {
+                            e.preventDefault();
+                            setDragOverCellIndex(idx);
+                          }
+                        }}
                         onDragOver={(e) => {
-                          if (dragItem?.source === 'bag' || dragItem?.source === 'equip') {
+                          const active = dragItemRef.current;
+                          if (active?.source === 'bag' || active?.source === 'equip') {
                             e.preventDefault();
                             setDragOverCellIndex(idx);
                           }
@@ -1649,14 +1746,13 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         onDrop={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          setDragOverCellIndex(null);
-                          setDragOverTarget(null);
-                          if (dragItem?.source === 'bag') {
-                            props.onMoveBackpackSlot(dragItem.uid, undefined, idx);
-                          } else if (dragItem?.source === 'equip') {
-                            props.onUnequip(dragItem.slot);
+                          const active = dragItemRef.current;
+                          if (active?.source === 'bag') {
+                            props.onMoveBackpackSlot(active.uid, undefined, Math.min(idx, maxBagSlots - 1));
+                          } else if (active?.source === 'equip') {
+                            props.onUnequip(active.slot);
                           }
-                          setDragItem(null);
+                          finishDrag();
                         }}
                         className={`flex min-h-[58px] flex-col items-center justify-center rounded-lg border border-dashed text-[10px] font-mono-num tabular-nums transition-colors ${
                           isCellDragOver ? 'border-[#f6d365] bg-[#241e12] text-[#f6d365]' : 'border-slate-800 bg-[#0b1019]/80 text-slate-600'
@@ -1680,20 +1776,26 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       type="button"
                       data-testid={`bag-cell-${idx}`}
                       draggable={!isLocked}
-                      title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''}${def.attack ? ` · Atk ${def.attack}` : ''}${def.defense ? ` · Def ${def.defense}` : ''}${def.armor ? ` · Arm ${def.armor}` : ''}${def.healHp ? ` · Restores ${def.healHp} HP` : ''}${def.healMp ? ` · Restores ${def.healMp} MP` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
+                      title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''}${def.attack ? ` · Atk ${def.attack}` : ''}${def.defense ? ` · Def ${def.defense}` : ''}${def.armor ? ` · Arm ${def.armor}` : ''}${isFoodItem(def) && def.feedDurationSec ? ` · Feeds ${formatFeedDuration(def.feedDurationSec)}` : ''}${def.healHp ? ` · Restores ${def.healHp} HP` : ''}${def.healMp ? ` · Restores ${def.healMp} MP` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
                       onDragStart={(e) => {
                         if (isLocked) return;
-                        setDragItem({ source: 'bag', uid: slot.uid, itemId: slot.itemId, qty: slot.qty });
+                        beginDrag({ source: 'bag', uid: slot.uid, itemId: slot.itemId, qty: slot.qty });
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', slot.uid);
                       }}
                       onDragEnd={() => {
-                        setDragItem(null);
-                        setDragOverTarget(null);
-                        setDragOverCellIndex(null);
+                        finishDrag();
+                      }}
+                      onDragEnter={(e) => {
+                        const active = dragItemRef.current;
+                        if (active?.source === 'bag' && active.uid !== slot.uid) {
+                          e.preventDefault();
+                          setDragOverCellIndex(idx);
+                        }
                       }}
                       onDragOver={(e) => {
-                        if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
+                        const active = dragItemRef.current || dragItem;
+                        if (active?.source === 'bag' && active.uid !== slot.uid) {
                           e.preventDefault();
                           setDragOverCellIndex(idx);
                         }
@@ -1704,11 +1806,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       onDrop={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setDragOverCellIndex(null);
-                        if (dragItem?.source === 'bag' && dragItem.uid !== slot.uid) {
-                          props.onMoveBackpackSlot(dragItem.uid, slot.uid, originalIdx);
+                        const active = dragItemRef.current || dragItem;
+                        if (active?.source === 'bag' && active.uid !== slot.uid) {
+                          props.onMoveBackpackSlot(active.uid, slot.uid, originalIdx);
                         }
-                        setDragItem(null);
+                        finishDrag();
                       }}
                       onClick={() => {
                         setSplitQtyInput(Math.max(1, Math.floor(slot.qty / 2)));
@@ -1749,6 +1851,10 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       ) : def.armor ? (
                         <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-amber-300 leading-none">
                           Arm {def.armor}
+                        </span>
+                      ) : isFoodItem(def) && def.feedDurationSec ? (
+                        <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-amber-300 leading-none">
+                          +{formatFeedDuration(def.feedDurationSec)}
                         </span>
                       ) : def.healHp ? (
                         <span className="font-mono-num tabular-nums text-[8.5px] font-bold text-emerald-300 leading-none">
@@ -1804,8 +1910,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           <div className="flex-1 min-w-0 space-y-2.5">
             {renderCombatStatsCard()}
             {renderInspectorCard()}
-            {renderGroundDropZone()}
             {renderBackpackSection()}
+            {renderGroundDropZone()}
           </div>
         </div>
       </HudWindow>
@@ -1856,8 +1962,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       >
         <div className="space-y-2.5">
           {renderInspectorCard('bag')}
-          {renderGroundDropZone()}
           {renderBackpackSection()}
+          {renderGroundDropZone()}
         </div>
       </HudWindow>
 
@@ -1908,6 +2014,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
               }
               return (
                 def.category === 'potion' ||
+                def.subType === 'consumable' ||
+                isFoodItem(def) ||
                 def.category === 'tool' ||
                 def.subType === 'arrow' ||
                 def.subType === 'bolt'
@@ -2014,7 +2122,16 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                               {def.magicBonus ? `Mag +${def.magicBonus} ` : ''}
                               {def.healingBonus ? `Heal +${def.healingBonus}% ` : ''}
                               {def.manaBonus ? `MP +${def.manaBonus} ` : ''}
-                              {!def.attack && !def.defense && !def.armor && !def.magicBonus && !def.healingBonus && !def.manaBonus
+                              {isFoodItem(def) && def.feedDurationSec
+                                ? `Feeds +${formatFeedDuration(def.feedDurationSec)} (${def.foodGroup}) `
+                                : ''}
+                              {!def.attack &&
+                              !def.defense &&
+                              !def.armor &&
+                              !def.magicBonus &&
+                              !def.healingBonus &&
+                              !def.manaBonus &&
+                              !isFoodItem(def)
                                 ? def.description
                                 : ''}
                             </div>

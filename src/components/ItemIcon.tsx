@@ -1334,6 +1334,85 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <polygon points="20,12 23,16 27,20 23,24 20,28 17,24 13,20 17,16" fill="#dc2626" stroke="#fef08a" strokeWidth="1" />
           </g>
         );
+      case 'meat':
+      case 'ham':
+      case 'dragon_ham': {
+        const isDragon = item.id === 'dragon_ham';
+        const isHam = item.id === 'ham' || isDragon;
+        const meatFill = isDragon ? '#b91c1c' : isHam ? '#c2410c' : '#9a3412';
+        const crustStroke = isDragon ? '#f59e0b' : '#fdba74';
+        return (
+          <g>
+            <ellipse cx="21" cy="21" rx={isHam ? 11 : 9.5} ry={isHam ? 7.5 : 6.5} fill={meatFill} stroke={crustStroke} strokeWidth="1.2" transform="rotate(-18 21 21)" />
+            <path d="M12 24 L8 28" stroke="#fef3c7" strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="7.5" cy="28.5" r="2.1" fill="#fef3c7" />
+            <ellipse cx="24" cy="19" rx="3.2" ry="2.1" fill="#fca5a5" opacity="0.7" transform="rotate(-18 24 19)" />
+            {isDragon && <path d="M17 16 L20 13 M23 15 L26 12" stroke="#fde047" strokeWidth="1.3" strokeLinecap="round" />}
+          </g>
+        );
+      }
+      case 'bread':
+      case 'brown_bread': {
+        const isBrown = item.id === 'brown_bread';
+        return (
+          <g>
+            <path
+              d="M9 24 C9 15 15 12 20 12 C25 12 31 15 31 24 C31 27 28 28 20 28 C12 28 9 27 9 24 Z"
+              fill={isBrown ? '#78350f' : '#d97706'}
+              stroke={isBrown ? '#b45309' : '#fde68a'}
+              strokeWidth="1.2"
+            />
+            <path d="M14 16 L17 20 M20 15 L22 20 M25 16 L27 20" stroke={isBrown ? '#d97706' : '#fef3c7'} strokeWidth="1.4" strokeLinecap="round" />
+          </g>
+        );
+      }
+      case 'apple':
+        return (
+          <g>
+            <path d="M20 14 C14 11 10 16 11 23 C12 29 17 31 20 29 C23 31 28 29 29 23 C30 16 26 11 20 14 Z" fill="#dc2626" stroke="#fca5a5" strokeWidth="1.1" />
+            <path d="M20 14 Q21 9 24 8" fill="none" stroke="#78350f" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M21 11 Q26 9 27 13 Q23 14 21 11 Z" fill="#22c55e" />
+          </g>
+        );
+      case 'blueberry':
+        return (
+          <g>
+            <circle cx="15" cy="23" r="5.2" fill="#2563eb" stroke="#93c5fd" strokeWidth="1" />
+            <circle cx="24" cy="24" r="5.2" fill="#1d4ed8" stroke="#93c5fd" strokeWidth="1" />
+            <circle cx="20" cy="16" r="5.4" fill="#3b82f6" stroke="#bfdbfe" strokeWidth="1" />
+            <path d="M19 10 L21 10" stroke="#4ade80" strokeWidth="1.8" strokeLinecap="round" />
+          </g>
+        );
+      case 'plum':
+        return (
+          <g>
+            <ellipse cx="20" cy="22" rx="8.5" ry="9.5" fill="#7e22ce" stroke="#d8b4fe" strokeWidth="1.1" />
+            <path d="M20 12.5 Q22 8 25 8" fill="none" stroke="#78350f" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M17 16 Q16 22 18 27" fill="none" stroke="#c084fc" strokeWidth="1.2" opacity="0.7" strokeLinecap="round" />
+          </g>
+        );
+      case 'brown_mushroom':
+      case 'red_mushroom': {
+        const isRed = item.id === 'red_mushroom';
+        return (
+          <g>
+            <path d="M17 21 H23 V31 C23 32 17 32 17 31 Z" fill="#f5f5f4" stroke="#d6d3d1" strokeWidth="1" />
+            <path
+              d="M9 22 C9 13 15 10 20 10 C25 10 31 13 31 22 Z"
+              fill={isRed ? '#dc2626' : '#92400e'}
+              stroke={isRed ? '#fca5a5' : '#fbbf24'}
+              strokeWidth="1.1"
+            />
+            {isRed && (
+              <>
+                <circle cx="15" cy="16" r="1.6" fill="#fef2f2" />
+                <circle cx="21" cy="14" r="1.8" fill="#fef2f2" />
+                <circle cx="25" cy="18" r="1.4" fill="#fef2f2" />
+              </>
+            )}
+          </g>
+        );
+      }
       default:
         return <circle cx="20" cy="20" r="9" fill="#94a3b8" stroke="#e2e8f0" strokeWidth="1.2" />;
     }

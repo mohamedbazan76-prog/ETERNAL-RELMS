@@ -1710,16 +1710,18 @@ export function createCharacterModel(
     : cloakMat;
 
   if (isKnight) {
-    // Knight: short contoured mail skirt & armored steel side tassets (no giant cartoon red apron)
-    for (const sx of [-1, 1]) {
-      const sideTasset = new THREE.Mesh(
-        createCurvedCapeGeo(0.145, 0.185, 0.28, 0.016, seg(5, 3), seg(4, 2)),
-        tassetMat
-      );
-      sideTasset.position.set(sx * 0.168, 0.085, 0);
-      sideTasset.rotation.y = sx * (Math.PI / 2);
-      sideTasset.castShadow = true;
-      torso.add(sideTasset);
+    // Knight: short contoured mail skirt & armored steel side tassets when wearing armor/legs
+    if (armorId || legsId) {
+      for (const sx of [-1, 1]) {
+        const sideTasset = new THREE.Mesh(
+          createCurvedCapeGeo(0.145, 0.185, 0.28, 0.016, seg(5, 3), seg(4, 2)),
+          tassetMat
+        );
+        sideTasset.position.set(sx * 0.168, 0.085, 0);
+        sideTasset.rotation.y = sx * (Math.PI / 2);
+        sideTasset.castShadow = true;
+        torso.add(sideTasset);
+      }
     }
     const frontSurcoat = new THREE.Mesh(
       createCurvedCapeGeo(0.125, 0.155, 0.3, 0.015, seg(5, 3), seg(4, 2)),
@@ -1765,8 +1767,8 @@ export function createCharacterModel(
     torso.add(backTail);
   }
 
-  // Contoured Shoulder Pauldrons / Vocation Mantles
-  if (armorId || !isLowDetail) {
+  // Contoured Shoulder Pauldrons / Vocation Mantles (visible only when chest armor is equipped)
+  if (armorId) {
     const pauldronMat =
       armorId === 'dragon_scale_mail'
         ? libs.emeraldScaleMat

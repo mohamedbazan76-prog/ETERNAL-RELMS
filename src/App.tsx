@@ -34,6 +34,7 @@ import {
   Sun,
   Swords,
   Users,
+  Utensils,
   Vault,
   X,
   Zap,
@@ -42,15 +43,19 @@ import type { User } from 'firebase/auth';
 import {
   CONDITION_META,
   DEFAULT_CAMERA_SETTINGS,
+  DEFAULT_INITIAL_FEED_SECONDS,
   ITEMS,
+  MAX_FEED_SECONDS,
   QUESTS,
   SPELLS,
   VOCATIONS,
   ZONES,
   computeCarriedWeight,
   createStarterCharacter,
+  formatFeedDuration,
   getActiveQuestStep,
   getDefaultAppearanceForVocation,
+  getEffectiveFeedSeconds,
   getLandmarkAt,
   getMaxCapacity,
   migrateLegacyRunes,
@@ -80,6 +85,8 @@ import {
   type VocationId,
   type WorldLootBag,
 } from './shared/gameData';
+import { isCandidateNewerThanLocal } from './shared/cloudSyncGuard';
+import { countTotalFoodItems, getFoodStatusLabel } from './shared/foodOps';
 import { WORLD_NPCS, findStairPortalNear } from './shared/worldGrid';
 import type {
   AccountCharacterSummary,
@@ -687,6 +694,11 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [savedCharacter, setSavedCharacter] = useState<CharacterData | null>(null);
+  const [cloudCharacters, setCloudCharacters] = useState<CharacterData[]>([]);
+  const cloudCharactersRef = useRef<CharacterData[]>([]);
+  cloudCharactersRef.current = cloudCharacters;
+  const googleLinkPromiseRef = useRef<Promise<void> | null>(null);
+  const autostartDoneRef = useRef(false);
   const [saveStatus, setSaveStatus] = useState('Guest session');
 
   // Portal Account & SPA Router State
@@ -702,9 +714,15 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Active Game Session & Website View State
-  const [viewMode, setViewMode] = useState<'website' | 'game'>(() =>
-    window.location.pathname === '/play' ? 'game' : 'website'
-  );
+  const [viewMode, setViewMode] = useState<'website' | 'game'>(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      if (window.location.pathname === '/play' || qs.get('autostart') === '1') {
+        return 'game';
+      }
+    }
+    return 'website';
+  });
   const [websiteVocation, setWebsiteVocation] = useState<VocationId>('knight');
   const [enteredWorld, setEnteredWorld] = useState(false);
   const enteredWorldRef = useRef(enteredWorld);
@@ -714,6 +732,7 @@ export default function App() {
   const [previewAppearance, setPreviewAppearance] = useState<CharacterAppearance>(() =>
     getDefaultAppearanceForVocation('knight')
   );
+  const [previewEquipment, setPreviewEquipment] = useState<Partial<Record<EquipSlot, string>> | undefined>(undefined);
   const [character, setCharacter] = useState<CharacterData>(() =>
     createStarterCharacter('guest-preview', 'Aldric', 'knight')
   );
@@ -786,6 +805,11 @@ export default function App() {
     kind: 'error' | 'info';
   } | null>(null);
   const lastPotionClientAtRef = useRef(0);
+  const [feedClockMs, setFeedClockMs] = useState(() => Date.now());
+  const feedSyncAnchorRef = useRef<{ feedSeconds: number; atMs: number }>({
+    feedSeconds: DEFAULT_INITIAL_FEED_SECONDS,
+    atMs: Date.now(),
+  });
   const liveDragRef = useRef<{
     id: HudElementId;
     pointerId: number;
@@ -857,6 +881,14 @@ export default function App() {
   }, [skull, skullUntil, combatLockUntil, respawnProtectedUntil, serverClockOffsetMs]);
 
   useEffect(() => {
+    if (!enteredWorld) return;
+    const id = window.setInterval(() => {
+      setFeedClockMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [enteredWorld]);
+
+  useEffect(() => {
     if (!logoutBlockedMsg) return;
     const t = window.setTimeout(() => setLogoutBlockedMsg(null), 5000);
     return () => window.clearTimeout(t);
@@ -904,7 +936,14 @@ export default function App() {
       options?: CloudSaveOptions
     ): Promise<boolean> => {
       const resolvedDocId = (targetDocId || char.id || ownerUid).trim();
-      const docId = isCloudSyncableCharacterId(resolvedDocId, ownerUid) ? resolvedDocId : ownerUid;
+      const docId = isCloudSyncableCharacterId(
+        resolvedDocId,
+        ownerUid,
+        userRef.current?.email,
+        userRef.current?.emailVerified
+      )
+        ? resolvedDocId
+        : ownerUid;
       const isAuthorizedCall =
         options?.allowNew === true ||
         (options?.authoritative === true &&
@@ -1183,13 +1222,14 @@ export default function App() {
 
   // Sync live 3D Showcase Preview Hero when on character selection screen
   useEffect(() => {
-    engineRef.current?.setShowcaseMode(!enteredWorld, previewVocation, previewAppearance);
-  }, [enteredWorld, previewVocation, previewAppearance]);
+    engineRef.current?.setShowcaseMode(!enteredWorld, previewVocation, previewAppearance, previewEquipment);
+  }, [enteredWorld, previewVocation, previewAppearance, previewEquipment]);
 
-  // Toggle scrollable document mode and pause background 3D loop when viewing the game website
+  // Toggle scrollable document mode, body state tag, and pause background 3D loop when viewing the game website
   useEffect(() => {
     const isWebsite = !enteredWorld && viewMode === 'website';
     document.documentElement.classList.toggle('website-mode', isWebsite);
+    document.body.dataset.state = enteredWorld ? 'playing' : isWebsite ? 'website' : 'title';
     engineRef.current?.setPaused(isWebsite);
     return () => {
       document.documentElement.classList.remove('website-mode');
@@ -1312,35 +1352,12 @@ export default function App() {
         setSaveStatus('Loading cloud profile...');
         let cloudChars: CharacterData[] = [];
         try {
-          cloudChars = await loadAllUserCharactersFromFirestore(u.uid, u.email);
+          cloudChars = await loadAllUserCharactersFromFirestore(u.uid, u.email, u.emailVerified);
           const localBackups = listUnsavedCloudBackupsForUser(u.uid);
           for (const backup of localBackups) {
             const idx = cloudChars.findIndex((c) => c.id === backup.docId);
             const existing = idx >= 0 ? cloudChars[idx] : null;
-            const backupSeq = Number(backup.character.saveSeq || 0);
-            const existingSeq = Number(existing?.saveSeq || 0);
-            const existingHasVault =
-              Boolean(existing) &&
-              ((existing!.bankGold || 0) > 0 ||
-                (Array.isArray(existing!.depot) && existing!.depot.length > 0) ||
-                (existing!.blessings || 0) > 0);
-            const backupHasVault =
-              (backup.character.bankGold || 0) > 0 ||
-              (Array.isArray(backup.character.depot) && backup.character.depot.length > 0) ||
-              (backup.character.blessings || 0) > 0;
-            const backupHasStarterBp =
-              Array.isArray(backup.character.backpack) &&
-              backup.character.backpack.some((s) => typeof s?.uid === 'string' && s.uid.startsWith('bp-'));
-            const backupIsAhead =
-              !existing ||
-              (backupSeq > 0 &&
-                (!existingHasVault || backupHasVault) &&
-                (!backupHasStarterBp || backup.character.xp > existing.xp) &&
-                (backup.character.xp > existing.xp ||
-                  (backup.character.xp === existing.xp && backup.character.level > existing.level) ||
-                  (backup.character.xp === existing.xp &&
-                    backup.character.level === existing.level &&
-                    backupSeq > existingSeq)));
+            const backupIsAhead = isCandidateNewerThanLocal(backup.character, existing);
             if (backupIsAhead) {
               if (idx >= 0) {
                 cloudChars[idx] = { ...backup.character, id: backup.docId, ownerUid: u.uid };
@@ -1354,40 +1371,68 @@ export default function App() {
               clearUnsavedCloudBackup(u.uid, backup.docId);
             }
           }
-          const primary = cloudChars.find((c) => c.id === u.uid) || cloudChars[0] || null;
+          cloudChars.sort(
+            (a, b) =>
+              b.level - a.level ||
+              b.xp - a.xp ||
+              Number(b.saveSeq || 0) - Number(a.saveSeq || 0) ||
+              (b.id === u.uid ? 1 : 0) - (a.id === u.uid ? 1 : 0)
+          );
+          cloudCharactersRef.current = cloudChars;
+          setCloudCharacters(cloudChars);
+          const primary = cloudChars[0] || null;
           setSavedCharacter(primary);
           setSaveStatus(primary ? 'Cloud profile loaded' : 'Ready to save');
         } catch (err) {
           console.error(err);
           const localBackups = listUnsavedCloudBackupsForUser(u.uid);
           if (localBackups.length > 0) {
-            const primaryBackup = localBackups.find((b) => b.docId === u.uid) || localBackups[0];
-            setSavedCharacter({ ...primaryBackup.character, id: primaryBackup.docId, ownerUid: u.uid });
-            if ((primaryBackup.character.saveSeq || 0) > 0) {
-              void saveCharacterCloudWithBackup(u.uid, primaryBackup.character, primaryBackup.docId, {
+            const mapped = localBackups
+              .map((b) => ({ ...b.character, id: b.docId, ownerUid: u.uid }))
+              .sort((a, b) => b.level - a.level || b.xp - a.xp || Number(b.saveSeq || 0) - Number(a.saveSeq || 0));
+            cloudCharactersRef.current = mapped;
+            setCloudCharacters(mapped);
+            const primaryBackup = mapped[0];
+            setSavedCharacter(primaryBackup);
+            if ((primaryBackup.saveSeq || 0) > 0) {
+              void saveCharacterCloudWithBackup(u.uid, primaryBackup, primaryBackup.id, {
                 authoritative: true,
               });
             }
             setSaveStatus('Saved locally — retrying cloud...');
           } else {
+            cloudCharactersRef.current = [];
+            setCloudCharacters([]);
             setSaveStatus('Cloud sync standby');
           }
         }
-        try {
-          const idToken = await u.getIdToken();
-          const linked = await portalApi.linkGoogleToken(idToken, cloudChars);
-          setPortalAuthToken(linked.token);
-          setPortalAccount(linked.account);
-          setPortalCharacters(linked.characters || []);
-          pendingGoogleLinkCharsRef.current = null;
-        } catch (err) {
-          pendingGoogleLinkCharsRef.current = cloudChars;
-          console.warn('Portal link sync deferred:', err instanceof Error ? err.message : err);
-        }
+        let linkTask: Promise<void> | null = null;
+        linkTask = (async () => {
+          try {
+            const idToken = await u.getIdToken();
+            const linked = await portalApi.linkGoogleToken(idToken, cloudChars);
+            setPortalAuthToken(linked.token);
+            setPortalAccount(linked.account);
+            setPortalCharacters(linked.characters || []);
+            pendingGoogleLinkCharsRef.current = null;
+          } catch (err) {
+            pendingGoogleLinkCharsRef.current = cloudChars;
+            console.warn('Portal link sync deferred:', err instanceof Error ? err.message : err);
+          } finally {
+            if (linkTask && googleLinkPromiseRef.current === linkTask) {
+              googleLinkPromiseRef.current = null;
+            }
+          }
+        })();
+        googleLinkPromiseRef.current = linkTask;
+        await linkTask;
       } else {
         clearCloudRetryTimer();
         pendingCloudSaveRef.current = null;
         pendingGoogleLinkCharsRef.current = null;
+        googleLinkPromiseRef.current = null;
+        cloudCharactersRef.current = [];
+        setCloudCharacters([]);
         cloudRetryAttemptRef.current = 0;
         setSavedCharacter(null);
         setSaveStatus(portalAccountRef.current ? 'Account synced' : 'Guest session');
@@ -1467,6 +1512,11 @@ export default function App() {
           characterRef.current = joinedChar;
         }
         setSelfId(msg.playerId);
+        feedSyncAnchorRef.current = {
+          feedSeconds: getEffectiveFeedSeconds(joinedChar),
+          atMs: Date.now(),
+        };
+        setFeedClockMs(Date.now());
         setCharacter(joinedChar);
         setPortalCharacters((prev) =>
           prev.map((pc) =>
@@ -1516,7 +1566,12 @@ export default function App() {
         const serverSeq = typeof joinedChar.saveSeq === 'number' ? joinedChar.saveSeq : 0;
         if (
           userRef.current &&
-          isCloudSyncableCharacterId(joinedChar.id, userRef.current.uid) &&
+          isCloudSyncableCharacterId(
+            joinedChar.id,
+            userRef.current.uid,
+            userRef.current.email,
+            userRef.current.emailVerified
+          ) &&
           (msg.dailyReward || msg.runeMigrationNotice || serverSeq > getConfirmedCloudSaveSeq(joinedChar.id))
         ) {
           void saveCharacterCloudWithBackup(userRef.current.uid, joinedChar, joinedChar.id, {
@@ -1616,7 +1671,13 @@ export default function App() {
             }
           }
         }
+        feedSyncAnchorRef.current = {
+          feedSeconds: getEffectiveFeedSeconds(updated),
+          atMs: Date.now(),
+        };
+        setFeedClockMs(Date.now());
         setCharacter(updated);
+        engineRef.current?.syncSelfEquipment(updated);
         setPortalCharacters((prev) =>
           prev.map((pc) =>
             pc.id === updated.id
@@ -1814,7 +1875,7 @@ export default function App() {
     const cid = selfIdRef.current;
     if (!activeUser || !enteredWorldRef.current || !cid) return;
     if (authoritativeCharIdRef.current !== cid || characterRef.current.id !== cid) return;
-    if (!isCloudSyncableCharacterId(cid, activeUser.uid)) return;
+    if (!isCloudSyncableCharacterId(cid, activeUser.uid, activeUser.email, activeUser.emailVerified)) return;
     setSaveStatus('Saving...');
     await saveCharacterCloudWithBackup(activeUser.uid, characterRef.current, cid, {
       authoritative: true,
@@ -1858,7 +1919,7 @@ export default function App() {
       const canCloudSync = Boolean(
         activeUser &&
           cid &&
-          isCloudSyncableCharacterId(cid, activeUser.uid) &&
+          isCloudSyncableCharacterId(cid, activeUser.uid, activeUser.email, activeUser.emailVerified) &&
           authoritativeCharIdRef.current === cid &&
           characterRef.current.id === cid
       );
@@ -1883,7 +1944,7 @@ export default function App() {
       if (
         activeUser &&
         cid &&
-        isCloudSyncableCharacterId(cid, activeUser.uid) &&
+        isCloudSyncableCharacterId(cid, activeUser.uid, activeUser.email, activeUser.emailVerified) &&
         authoritativeCharIdRef.current === cid &&
         characterRef.current.id === cid
       ) {
@@ -2005,7 +2066,7 @@ export default function App() {
         isAuthoritative &&
         userRef.current &&
         cid &&
-        isCloudSyncableCharacterId(cid, userRef.current.uid)
+        isCloudSyncableCharacterId(cid, userRef.current.uid, userRef.current.email, userRef.current.emailVerified)
       ) {
         writeUnsavedCloudBackup(userRef.current.uid, cid, characterRef.current);
         void saveCharacterCloudWithBackup(userRef.current.uid, characterRef.current, cid, {
@@ -2040,8 +2101,31 @@ export default function App() {
     connectMultiplayer(saved.character, saved.playerId);
   }, [authLoading, user, portalAccount, routePath, enteredWorld, connectMultiplayer]);
 
+  const ensureGooglePortalLinked = useCallback(async (seedChars?: CharacterData[]) => {
+    const activeUser = userRef.current;
+    if (!activeUser) return;
+    if (googleLinkPromiseRef.current) {
+      await googleLinkPromiseRef.current.catch(() => null);
+    }
+    if (!portalAccountRef.current || !getPortalAuthToken()) {
+      try {
+        const idToken = await activeUser.getIdToken();
+        const linked = await portalApi.linkGoogleToken(
+          idToken,
+          seedChars ?? cloudCharactersRef.current
+        );
+        setPortalAuthToken(linked.token);
+        setPortalAccount(linked.account);
+        setPortalCharacters(linked.characters || []);
+        portalAccountRef.current = linked.account;
+      } catch {
+        // remain resilient if offline
+      }
+    }
+  }, []);
+
   // Enter World handler
-  const handleEnterWorld = async (
+  const handleEnterWorld = useCallback(async (
     name: string,
     vocation: VocationId,
     useSaved: boolean,
@@ -2050,6 +2134,9 @@ export default function App() {
     setAuthError(null);
     authoritativeCharIdRef.current = null;
     const activeUser = userRef.current;
+    if (activeUser && (!portalAccountRef.current || !getPortalAuthToken())) {
+      await ensureGooglePortalLinked();
+    }
     const activePortal = portalAccountRef.current;
 
     if (useSaved && savedCharacter) {
@@ -2060,6 +2147,9 @@ export default function App() {
         ownerUid: activePortal?.id || activeUser?.uid || uid,
         appearance: sanitizeAppearance(appearance ?? savedCharacter.appearance, savedCharacter.vocation),
       };
+      if (activePortal && getPortalAuthToken()) {
+        await portalApi.syncCloudCharacters([chosenChar]).catch(() => null);
+      }
       setCharacter(chosenChar);
       setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
       setActiveWalkPath([]);
@@ -2072,7 +2162,7 @@ export default function App() {
       return;
     }
 
-    if (activePortal || activeUser) {
+    if (activePortal) {
       try {
         const cleanApp = sanitizeAppearance(appearance, vocation);
         const created = await portalApi.createCharacter({
@@ -2091,15 +2181,40 @@ export default function App() {
         navigateTo('/play');
         setEnteredWorld(true);
         connectMultiplayer(newChar, newChar.id);
-        if (activeUser && isCloudSyncableCharacterId(newChar.id, activeUser.uid)) {
+        if (
+          activeUser &&
+          isCloudSyncableCharacterId(newChar.id, activeUser.uid, activeUser.email, activeUser.emailVerified)
+        ) {
           void saveCharacterCloudWithBackup(activeUser.uid, newChar, newChar.id, {
             allowNew: true,
           }).then((ok) => {
-            if (ok && !savedCharacter) setSavedCharacter(newChar);
+            if (ok) {
+              setCloudCharacters((prev) => [newChar, ...prev.filter((c) => c.id !== newChar.id)]);
+              if (!savedCharacter) setSavedCharacter(newChar);
+            }
           });
         }
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Could not create character.');
+      }
+      return;
+    }
+
+    if (activeUser) {
+      const uid = savedCharacter ? `ch_${Math.random().toString(36).slice(2, 10)}` : activeUser.uid;
+      const chosenChar = createStarterCharacter(uid, name, vocation, appearance);
+      chosenChar.ownerUid = activeUser.uid;
+      setCharacter(chosenChar);
+      setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
+      setActiveWalkPath([]);
+      setSelfId(uid);
+      selfIdRef.current = uid;
+      setTrackedQuestId(readTrackedQuest(uid));
+      navigateTo('/play');
+      setEnteredWorld(true);
+      connectMultiplayer(chosenChar, uid);
+      if (isCloudSyncableCharacterId(uid, activeUser.uid, activeUser.email, activeUser.emailVerified)) {
+        void saveCharacterCloudWithBackup(activeUser.uid, chosenChar, uid, { allowNew: true });
       }
       return;
     }
@@ -2116,36 +2231,71 @@ export default function App() {
     navigateTo('/play');
     setEnteredWorld(true);
     connectMultiplayer(chosenChar, uid);
-  };
+  }, [savedCharacter, ensureGooglePortalLinked, navigateTo, connectMultiplayer, saveCharacterCloudWithBackup]);
 
-  // Launch an existing Portal Account character directly into 3D Eldoria
+  // Launch an existing Portal or Cloud Account character directly into 3D Eldoria
   const handlePlayAccountCharacter = useCallback(
-    (charId: string) => {
+    async (charId: string) => {
       const ac = portalCharacters.find((c) => c.id === charId);
-      if (!ac) return;
+      const cloudMatch = cloudCharactersRef.current.find((c) => c.id === charId);
+      if (!ac && !cloudMatch) return;
       setAuthError(null);
       authoritativeCharIdRef.current = null;
-      const stub = createStarterCharacter(
-        portalAccount?.id || ac.id,
-        ac.name,
-        ac.vocation,
-        ac.appearance
-      );
-      stub.id = ac.id;
-      stub.level = ac.level;
-      stub.xp = ac.xp;
-      setCharacter(stub);
-      setSelfTransform({ x: stub.posX, z: stub.posZ, rotY: 0 });
+      if (userRef.current && (!portalAccountRef.current || !getPortalAuthToken())) {
+        await ensureGooglePortalLinked(cloudMatch ? [cloudMatch] : undefined);
+      }
+      if (cloudMatch && portalAccountRef.current && getPortalAuthToken()) {
+        await portalApi.syncCloudCharacters([cloudMatch]).catch(() => null);
+      }
+      const initialChar: CharacterData = cloudMatch
+        ? {
+            ...cloudMatch,
+            id: charId,
+            ownerUid: portalAccountRef.current?.id || userRef.current?.uid || cloudMatch.ownerUid || charId,
+          }
+        : (() => {
+            const stub = createStarterCharacter(
+              portalAccountRef.current?.id || ac!.id,
+              ac!.name,
+              ac!.vocation,
+              ac!.appearance
+            );
+            stub.id = ac!.id;
+            stub.level = ac!.level;
+            stub.xp = ac!.xp;
+            return stub;
+          })();
+      setCharacter(initialChar);
+      setSelfTransform({ x: initialChar.posX, z: initialChar.posZ, rotY: 0 });
       setActiveWalkPath([]);
-      setSelfId(ac.id);
-      selfIdRef.current = ac.id;
-      setTrackedQuestId(readTrackedQuest(ac.id));
+      setSelfId(charId);
+      selfIdRef.current = charId;
+      setTrackedQuestId(readTrackedQuest(charId));
       navigateTo('/play');
       setEnteredWorld(true);
-      connectMultiplayer(stub, ac.id);
+      connectMultiplayer(initialChar, charId);
     },
-    [portalCharacters, portalAccount?.id, navigateTo, connectMultiplayer]
+    [portalCharacters, ensureGooglePortalLinked, navigateTo, connectMultiplayer]
   );
+
+  // Direct ?autostart=1 launch for instant world entry
+  useEffect(() => {
+    if (authLoading || enteredWorld || autostartDoneRef.current) return;
+    if (typeof window === 'undefined') return;
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get('autostart') !== '1') return;
+    autostartDoneRef.current = true;
+    const reqVoc = qs.get('vocation') as VocationId | null;
+    const voc: VocationId =
+      reqVoc && reqVoc in VOCATIONS ? reqVoc : websiteVocation;
+    if (portalCharacters.length > 0 && !reqVoc) {
+      void handlePlayAccountCharacter(portalCharacters[0].id);
+    } else if (savedCharacter && !reqVoc) {
+      void handleEnterWorld(savedCharacter.name, savedCharacter.vocation, true, savedCharacter.appearance);
+    } else {
+      void handleEnterWorld('Aldric', voc, false, getDefaultAppearanceForVocation(voc));
+    }
+  }, [authLoading, enteredWorld, portalCharacters, savedCharacter, websiteVocation, handlePlayAccountCharacter, handleEnterWorld]);
 
   const handleExitWorldToPortal = useCallback(
     async (targetPath = '/') => {
@@ -2875,6 +3025,17 @@ export default function App() {
   const prevXp = xpForLevel(character.level);
   const nextXp = xpForLevel(character.level + 1);
   const xpPct = Math.max(0, Math.min(100, ((character.xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100));
+  const liveFeedSeconds = Math.max(
+    0,
+    feedSyncAnchorRef.current.feedSeconds -
+      Math.max(0, Math.floor((feedClockMs - feedSyncAnchorRef.current.atMs) / 1000))
+  );
+  const foodPct = Math.max(0, Math.min(100, (liveFeedSeconds / MAX_FEED_SECONDS) * 100));
+  const foodStatus = getFoodStatusLabel(liveFeedSeconds);
+  const totalFoodCount = useMemo(
+    () => countTotalFoodItems(character.backpack),
+    [character.backpack]
+  );
   const usedCap = useMemo(() => computeCarriedWeight(character), [character]);
   const maxCap = useMemo(
     () => getMaxCapacity(character.vocation, character.level),
@@ -3092,12 +3253,14 @@ export default function App() {
           user={user}
           authLoading={authLoading}
           savedCharacter={savedCharacter}
+          cloudCharacters={cloudCharacters}
           accountCharacters={portalCharacters}
           initialVocation={websiteVocation}
           authError={authError}
-          onPreviewVocation={(voc, app) => {
+          onPreviewVocation={(voc, app, eq) => {
             setPreviewVocation(voc);
             if (app) setPreviewAppearance(app);
+            setPreviewEquipment(eq);
           }}
           onBackToWebsite={() => navigateTo('/')}
           onGoogleSignIn={async () => {
@@ -3313,6 +3476,87 @@ export default function App() {
                     </span>
                   </span>
                 </div>
+              </div>
+            </HudDraggableBox>
+          )}
+
+          {/* 4b. INDEPENDENT TIBIA-STYLE FOOD TIMER & QUICK EAT */}
+          {(hudLayout.items.food_bar?.visible !== false || editHudMode) && (
+            <HudDraggableBox
+              id="food_bar"
+              layout={hudLayout.items.food_bar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'food_bar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              testId="hud-food-bar"
+              className={hudLayout.items.food_bar?.visible === false ? 'opacity-45' : ''}
+            >
+              <div
+                {...makeLiveDragHandlers('food_bar', hudLayout.items.food_bar)}
+                className={`touch-none flex items-center gap-1 rounded-md border bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing ${
+                  liveFeedSeconds <= 0 ? 'border-amber-600/80' : 'border-emerald-900/75'
+                }`}
+              >
+                <GripVertical className="h-3 w-3 shrink-0 text-amber-400/75" />
+                <div className="relative h-5 flex-1 overflow-hidden rounded-sm bg-[#16130d] border border-amber-950/80">
+                  <div
+                    className={`h-full transition-all duration-200 ${
+                      liveFeedSeconds <= 0
+                        ? 'bg-slate-800/70'
+                        : liveFeedSeconds >= MAX_FEED_SECONDS - 120
+                        ? 'bg-gradient-to-r from-[#047857] to-[#10b981]'
+                        : 'bg-gradient-to-r from-[#b45309] to-[#f59e0b]'
+                    }`}
+                    style={{ width: `${foodPct}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                    <span className="flex items-center gap-1 truncate">
+                      <Utensils className="h-2.5 w-2.5 shrink-0 text-amber-200" />
+                      <span data-testid="hud-food-status">
+                        {liveFeedSeconds <= 0 ? 'Hungry (No Regen)' : foodStatus}
+                      </span>
+                    </span>
+                    <span data-testid="hud-food-timer" className="tabular-nums text-amber-100">
+                      {formatFeedDuration(liveFeedSeconds)}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="hud-quick-eat-btn"
+                  title={
+                    totalFoodCount > 0
+                      ? liveFeedSeconds >= MAX_FEED_SECONDS
+                        ? 'You are full'
+                        : `Quick Eat (${totalFoodCount} food left)`
+                      : 'No food in backpack'
+                  }
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (editHudMode) return;
+                    if (totalFoodCount <= 0) {
+                      setPotionFeedbackMsg({ text: 'No food in backpack', kind: 'error' });
+                      return;
+                    }
+                    if (liveFeedSeconds >= MAX_FEED_SECONDS) {
+                      setPotionFeedbackMsg({ text: 'You are full.', kind: 'info' });
+                    }
+                    sendWs({ type: 'eat_food' });
+                  }}
+                  className={`flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 font-mono-num text-[9px] font-bold transition-colors ${
+                    totalFoodCount > 0
+                      ? 'border-amber-500/70 bg-amber-950/80 text-amber-200 hover:bg-amber-900/90 active:scale-95'
+                      : 'border-slate-700 bg-slate-900/80 text-slate-500'
+                  }`}
+                >
+                  <span>Eat</span>
+                  <span data-testid="hud-quick-eat-count" className="text-[8.5px] text-amber-300">
+                    {totalFoodCount}
+                  </span>
+                </button>
               </div>
             </HudDraggableBox>
           )}
@@ -4242,7 +4486,7 @@ export default function App() {
               if (
                 user &&
                 authoritativeCharIdRef.current === selfIdRef.current &&
-                isCloudSyncableCharacterId(selfIdRef.current, user.uid)
+                isCloudSyncableCharacterId(selfIdRef.current, user.uid, user.email, user.emailVerified)
               ) {
                 void saveCharacterCloudWithBackup(
                   user.uid,

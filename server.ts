@@ -29,6 +29,7 @@ import {
   type WorldLootBag,
   type WorldLootItem,
   CURRENT_RUNE_MIGRATION_VERSION,
+  DEFAULT_INITIAL_FEED_SECONDS,
   GROUP_COOLDOWN_MS,
   ITEMS,
   LEGACY_RUNE_COMPENSATION_PRICES,
@@ -44,9 +45,11 @@ import {
   computeCarriedWeight,
   createStarterCharacter,
   findSpellByWords,
+  formatFeedDuration,
   formatRuneCompensationMessage,
   getDailyRewardForStreak,
   getDefaultAppearanceForVocation,
+  getEffectiveFeedSeconds,
   getItemMaxStack,
   getItemSellValue,
   getMaxBackpackSlots,
@@ -54,6 +57,7 @@ import {
   getPreviousUtcDateKey,
   getUtcDateKey,
   getZoneAt,
+  isFoodItem,
   isHighRarity,
   isJunkItem,
   isLevelAppropriateLoot,
@@ -67,6 +71,14 @@ import {
   sanitizeDailyClaimDate,
   sanitizeRuneCompensationNotice,
 } from './src/shared/gameData.ts';
+import {
+  addItemToList as addInventoryItemToList,
+  canFitItemsInList,
+  equipBackpackItem,
+  moveBackpackSlot,
+  splitBackpackStack,
+  unequipEquipmentSlot,
+} from './src/shared/inventoryOps.ts';
 import {
   type FloorId,
   WORLD_MAX_X,
@@ -102,6 +114,11 @@ import {
   inspectRawJoinCharacterPayload,
   sanitizeCharacterOnJoin,
 } from './src/server/joinSanitizer.ts';
+import {
+  eatFoodItem,
+  pickQuickEatSlot,
+  tickFeedAndRegen,
+} from './src/shared/foodOps.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -152,6 +169,7 @@ interface ServerPlayer {
   conditions: Map<ConditionId, { expiresAt: number; power: number; sourcePlayerId?: string }>;
   lastConditionTickAt: number;
   lastFishAt: number;
+  lastFoodAt: number;
   lastPotionAt: number;
   lastStairAt: number;
   lastRegenAt: number;
@@ -1121,29 +1139,6 @@ function canCarryAdditionalWeight(char: CharacterData, itemId: string, qty: numb
   return curOz + addOz <= maxOz + 0.05;
 }
 
-function canFitItemsInList(
-  list: BackpackSlot[],
-  maxSlots: number,
-  itemId: string,
-  qty: number
-): boolean {
-  const def = ITEMS[itemId];
-  if (!def || qty <= 0) return false;
-  const maxStack = getItemMaxStack(def);
-  let remaining = qty;
-  if (def.stackable) {
-    for (const s of list) {
-      if (s.itemId === itemId && s.qty < maxStack) {
-        const room = maxStack - s.qty;
-        remaining -= Math.min(room, remaining);
-        if (remaining <= 0) return true;
-      }
-    }
-  }
-  const neededSlots = def.stackable ? Math.ceil(remaining / maxStack) : remaining;
-  return list.length + neededSlots <= maxSlots;
-}
-
 function addItemToList(
   list: BackpackSlot[],
   maxSlots: number,
@@ -1151,41 +1146,7 @@ function addItemToList(
   qty: number,
   preserveUid?: string
 ): boolean {
-  const def = ITEMS[itemId];
-  if (!def || qty <= 0) return false;
-  if (!canFitItemsInList(list, maxSlots, itemId, qty)) return false;
-
-  const maxStack = getItemMaxStack(def);
-  let remaining = qty;
-  if (def.stackable) {
-    for (const s of list) {
-      if (s.itemId === itemId && s.qty < maxStack) {
-        const add = Math.min(maxStack - s.qty, remaining);
-        s.qty += add;
-        remaining -= add;
-        if (remaining <= 0) return true;
-      }
-    }
-    while (remaining > 0) {
-      const chunk = Math.min(maxStack, remaining);
-      const uid =
-        preserveUid && !list.some((x) => x.uid === preserveUid)
-          ? preserveUid
-          : nextId('inst');
-      list.push({ uid, itemId, qty: chunk });
-      remaining -= chunk;
-    }
-    return true;
-  }
-
-  for (let i = 0; i < remaining; i++) {
-    const uid =
-      i === 0 && preserveUid && !list.some((x) => x.uid === preserveUid)
-        ? preserveUid
-        : nextId('inst');
-    list.push({ uid, itemId, qty: 1 });
-  }
-  return true;
+  return addInventoryItemToList(list, maxSlots, itemId, qty, nextId, preserveUid);
 }
 
 function addItemToBackpack(
@@ -2978,14 +2939,27 @@ function serverTick() {
     if (now - p.lastRegenAt >= 1000) {
       p.lastRegenAt = now;
       const inSafe = isInSafeZone(p.x, p.z, p.floor);
-      const mult = inSafe ? 2.8 : 1.0;
-      const ringBonus = p.char.equipment.ring === 'ring_of_healing' ? 2.5 : 0;
-      if (p.char.hp < p.char.maxHp) {
-        p.char.hp = Math.min(p.char.maxHp, p.char.hp + (voc.hpRegenPerSec + ringBonus) * mult);
+      const ringBonus = p.char.equipment.ring === 'ring_of_healing';
+      const tickRes = tickFeedAndRegen(p.char, voc, {
+        inSafe,
+        ringBonus,
+        elapsedSec: 1,
+      });
+      if (p.char.feedSeconds !== tickRes.nextFeedSeconds) {
+        p.char.feedSeconds = tickRes.nextFeedSeconds;
+        if (tickRes.becameHungry || tickRes.nextFeedSeconds % 5 === 0) {
+          p.dirtySync = true;
+        }
+      }
+      if (tickRes.becameHungry) {
+        sendSystemMessage(p, 'You are hungry. Regeneration stops until you eat.', 'system');
+      }
+      if (tickRes.hpDelta > 0) {
+        p.char.hp = tickRes.nextHp;
         p.dirtySync = true;
       }
-      if (p.char.mp < p.char.maxMp) {
-        p.char.mp = Math.min(p.char.maxMp, p.char.mp + (voc.mpRegenPerSec + ringBonus) * mult);
+      if (tickRes.mpDelta > 0) {
+        p.char.mp = tickRes.nextMp;
         p.dirtySync = true;
       }
       const soulIntervalMs = inSafe ? 12_000 : 30_000;
@@ -4167,6 +4141,9 @@ export class ErrorOverlay {}
           pendingRuneNotice = sanitizeRuneCompensationNotice(prevConn.char.runeCompensationNotice);
           prevConn.char.runeCompensationNotice = null;
           dailyReward = applyDailyLoginReward(prevConn.char, nowJoin);
+          if (prevConn.char.feedSeconds === undefined) {
+            prevConn.char.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
+          }
           sp = prevConn;
           savedSessions.set(requestedId, cloneCharacterData(sp.char));
           flushWorldStateSync(true);
@@ -4176,6 +4153,9 @@ export class ErrorOverlay {}
           pendingRuneNotice = sanitizeRuneCompensationNotice(mergedChar.runeCompensationNotice);
           mergedChar.runeCompensationNotice = null;
           dailyReward = applyDailyLoginReward(mergedChar, nowJoin);
+          if (mergedChar.feedSeconds === undefined) {
+            mergedChar.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
+          }
           const restoredKills = pruneUnjustifiedKills(mergedChar.unjustifiedKills, nowJoin);
           const restoredSkullUntil =
             typeof mergedChar.skullUntil === 'number' && mergedChar.skullUntil > nowJoin
@@ -4231,6 +4211,7 @@ export class ErrorOverlay {}
             conditions: new Map(),
             lastConditionTickAt: nowJoin,
             lastFishAt: 0,
+            lastFoodAt: 0,
             lastPotionAt: 0,
             lastStairAt: 0,
             lastRegenAt: nowJoin,
@@ -4822,7 +4803,49 @@ export class ErrorOverlay {}
             break;
           }
 
-          if (msg.type === 'use_item' && def.category === 'potion') {
+          if (msg.type === 'use_item' && isFoodItem(def)) {
+            const now = Date.now();
+            if (now - p.lastFoodAt < 250) {
+              return;
+            }
+            p.lastFoodAt = now;
+            const eatRes = eatFoodItem(getEffectiveFeedSeconds(p.char), def);
+            if (!eatRes.ok) {
+              sendSystemMessage(p, eatRes.message, 'system');
+              return;
+            }
+            p.char.feedSeconds = eatRes.nextFeedSeconds;
+            slot.qty -= 1;
+            if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+            pendingEffects.push({
+              id: nextId('fx'),
+              kind: 'heal',
+              floor: p.floor,
+              fromX: p.x,
+              fromZ: p.z,
+              toX: p.x,
+              toZ: p.z,
+              element: 'heal',
+              amount: eatRes.addedSec,
+              text: `+${formatFeedDuration(eatRes.addedSec)} Fed`,
+              targetId: p.id,
+            });
+            sendSystemMessage(
+              p,
+              `You eat ${def.name} (${formatFeedDuration(eatRes.nextFeedSeconds)} fed).`,
+              'system'
+            );
+            for (const qDef of QUESTS) {
+              const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+              p.char.quests[qDef.id] = prog;
+              if (prog.status !== 'in_progress' || prog.claimed) continue;
+              const step = qDef.steps[prog.stepIndex];
+              if (step && step.type === 'use_item' && step.targetItemId === def.id) {
+                advanceActiveQuestStep(p, qDef, 1);
+              }
+            }
+            p.dirtySync = true;
+          } else if (msg.type === 'use_item' && def.category === 'potion') {
             const now = Date.now();
             if (now - p.lastPotionAt < 900) {
               return;
@@ -4873,247 +4896,132 @@ export class ErrorOverlay {}
             }
             p.dirtySync = true;
           } else if (def.slot) {
-            const check = canEquipItem(p.char, def);
-            if (!check.ok) {
-              sendSystemMessage(p, check.reason || `Cannot equip ${def.name}.`, 'system');
-              return;
-            }
-            const targetSlot = def.slot;
             const equipUids = getOrInitEquipUids(p.id, p.char);
-            const prevItemId = p.char.equipment[targetSlot];
-            const prevItemUid = equipUids[targetSlot];
-            const prevAmmoCount = Math.max(1, p.char.ammoCount || 1);
-
-            if (targetSlot === 'ammo' && def.stackable) {
-              const maxStack = getItemMaxStack(def);
-              if (prevItemId === def.id) {
-                const room = maxStack - prevAmmoCount;
-                if (room <= 0) {
-                  sendSystemMessage(p, `${def.name} stack in Ammunition slot is already full (${maxStack}).`, 'system');
-                  return;
-                }
-                const moved = Math.min(room, slot.qty);
-                p.char.ammoCount = prevAmmoCount + moved;
-                slot.qty -= moved;
-                if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
-                sendSystemMessage(p, `Loaded +${moved} ${def.name} (${p.char.ammoCount} equipped).`, 'system');
-                p.dirtySync = true;
-                return;
-              }
-
-              const moveQty = Math.min(maxStack, slot.qty);
-              const freeingSlot = slot.qty <= moveQty ? 1 : 0;
-              const projectedAfter = p.char.backpack.length - freeingSlot;
-              if (
-                prevItemId &&
-                !canFitItemsInList(
-                  p.char.backpack.filter((_, bIdx) => !(freeingSlot === 1 && bIdx === idx)),
-                  getMaxBackpackSlots(p.char),
-                  prevItemId,
-                  prevAmmoCount
-                )
-              ) {
-                sendSystemMessage(p, 'Not enough Backpack space to swap ammunition.', 'system');
-                return;
-              }
-              if (projectedAfter < 0) return;
-
-              const equippedInstanceUid = slot.qty === moveQty ? slot.uid : nextId('inst');
-              p.char.equipment.ammo = def.id;
-              p.char.ammoCount = moveQty;
-              equipUids.ammo = equippedInstanceUid;
-              slot.qty -= moveQty;
-              if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
-
-              if (prevItemId) {
-                addItemToBackpack(p.char, prevItemId, prevAmmoCount, true, prevItemUid);
-              }
-              sendSystemMessage(p, `Equipped ${moveQty}x ${def.name} in Ammunition slot.`, 'system');
+            const result = equipBackpackItem(p.char, {
+              backpackIdx: idx,
+              equipUids,
+              genId: nextId,
+            });
+            for (const m of result.messages) {
+              sendSystemMessage(p, m, 'system');
+            }
+            if (result.changed) {
               p.dirtySync = true;
-              return;
             }
-
-            const currentWeaponId = p.char.equipment.weapon;
-            const currentWeapon = currentWeaponId ? ITEMS[currentWeaponId] : undefined;
-            const currentShieldId = p.char.equipment.shield;
-            const currentShield = currentShieldId ? ITEMS[currentShieldId] : undefined;
-            const currentShieldUid = equipUids.shield;
-            const currentWeaponUid = equipUids.weapon;
-
-            // Enforce Two-Handed Weapon <-> Physical Shield mutual exclusion
-            const shouldUnequipShield =
-              targetSlot === 'weapon' &&
-              Boolean(def.twoHanded) &&
-              Boolean(currentShieldId);
-            const shouldUnequipTwoHanded =
-              targetSlot === 'shield' &&
-              Boolean(currentWeapon?.twoHanded);
-
-            const freeingSlot = slot.qty === 1 ? 1 : 0;
-            let extraBackpackEntries = 0;
-            if (prevItemId && !(ITEMS[prevItemId]?.stackable && p.char.backpack.some((b) => b.itemId === prevItemId))) {
-              extraBackpackEntries += 1;
-            }
-            if (shouldUnequipShield && currentShieldId && !(ITEMS[currentShieldId]?.stackable && p.char.backpack.some((b) => b.itemId === currentShieldId))) {
-              extraBackpackEntries += 1;
-            }
-            if (shouldUnequipTwoHanded && currentWeaponId) {
-              extraBackpackEntries += 1;
-            }
-            const nextMaxSlots =
-              targetSlot === 'backpack'
-                ? Math.max(12, Math.min(24, def.bagSlots ?? 12))
-                : getMaxBackpackSlots(p.char);
-            const projectedCount = p.char.backpack.length - freeingSlot + extraBackpackEntries;
-            if (projectedCount > nextMaxSlots) {
-              sendSystemMessage(
-                p,
-                targetSlot === 'backpack'
-                  ? `Free ${projectedCount - nextMaxSlots} backpack slot(s) before switching to ${def.name}.`
-                  : 'Not enough Backpack space to swap equipment.',
-                'system'
-              );
-              return;
-            }
-
-            const equippedInstanceUid = slot.qty === 1 ? slot.uid : nextId('inst');
-            p.char.equipment[targetSlot] = def.id;
-            equipUids[targetSlot] = equippedInstanceUid;
-            slot.qty -= 1;
-            if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
-
-            if (prevItemId) {
-              addItemToBackpack(p.char, prevItemId, 1, true, prevItemUid);
-            }
-            if (shouldUnequipShield && currentShieldId) {
-              delete p.char.equipment.shield;
-              delete equipUids.shield;
-              addItemToBackpack(p.char, currentShieldId, 1, true, currentShieldUid);
-              sendSystemMessage(p, `Unequipped ${currentShield?.name || currentShieldId} to wield ${def.name}.`, 'system');
-            }
-            if (shouldUnequipTwoHanded && currentWeaponId) {
-              delete p.char.equipment.weapon;
-              delete equipUids.weapon;
-              addItemToBackpack(p.char, currentWeaponId, 1, true, currentWeaponUid);
-              sendSystemMessage(p, `Unequipped two-handed ${currentWeapon?.name || currentWeaponId} to equip ${def.name}.`, 'system');
-            }
-
-            sendSystemMessage(p, `Equipped ${def.name}.`, 'system');
-            p.dirtySync = true;
           }
+          break;
+        }
+
+        case 'eat_food': {
+          const now = Date.now();
+          if (now - p.lastFoodAt < 250) {
+            return;
+          }
+          const reqUid = typeof msg.uid === 'string' ? msg.uid : '';
+          let targetIdx = -1;
+          if (reqUid) {
+            targetIdx = p.char.backpack.findIndex((s) => s.uid === reqUid);
+          } else {
+            const picked = pickQuickEatSlot(p.char.backpack, getEffectiveFeedSeconds(p.char));
+            targetIdx = picked ? picked.index : -1;
+          }
+          if (targetIdx === -1) {
+            sendSystemMessage(p, 'You have no food in your backpack.', 'system');
+            return;
+          }
+          const slot = p.char.backpack[targetIdx];
+          const def = ITEMS[slot.itemId];
+          const eatRes = eatFoodItem(getEffectiveFeedSeconds(p.char), def);
+          if (!eatRes.ok) {
+            sendSystemMessage(p, eatRes.message, 'system');
+            return;
+          }
+          p.lastFoodAt = now;
+          p.char.feedSeconds = eatRes.nextFeedSeconds;
+          slot.qty -= 1;
+          if (slot.qty <= 0) p.char.backpack.splice(targetIdx, 1);
+          pendingEffects.push({
+            id: nextId('fx'),
+            kind: 'heal',
+            floor: p.floor,
+            fromX: p.x,
+            fromZ: p.z,
+            toX: p.x,
+            toZ: p.z,
+            element: 'heal',
+            amount: eatRes.addedSec,
+            text: `+${formatFeedDuration(eatRes.addedSec)} Fed`,
+            targetId: p.id,
+          });
+          sendSystemMessage(
+            p,
+            `You eat ${def.name} (${formatFeedDuration(eatRes.nextFeedSeconds)} fed).`,
+            'system'
+          );
+          for (const qDef of QUESTS) {
+            const prog = normalizeQuestProgress(qDef, p.char.quests[qDef.id]);
+            p.char.quests[qDef.id] = prog;
+            if (prog.status !== 'in_progress' || prog.claimed) continue;
+            const step = qDef.steps[prog.stepIndex];
+            if (step && step.type === 'use_item' && step.targetItemId === def.id) {
+              advanceActiveQuestStep(p, qDef, 1);
+            }
+          }
+          p.dirtySync = true;
           break;
         }
 
         case 'unequip_slot': {
           const slotName = msg.slot as EquipSlot;
-          if (!VALID_EQUIP_SLOTS.includes(slotName)) return;
-          const itemId = p.char.equipment[slotName];
-          if (!itemId) return;
           const equipUids = getOrInitEquipUids(p.id, p.char);
-          const itemUid = equipUids[slotName];
-          const qtyToReturn = slotName === 'ammo' ? Math.max(1, p.char.ammoCount || 1) : 1;
-          const nextMaxSlots = slotName === 'backpack' ? 12 : getMaxBackpackSlots(p.char);
-          if (!canFitItemsInList(p.char.backpack, nextMaxSlots, itemId, qtyToReturn)) {
-            sendSystemMessage(
-              p,
-              slotName === 'backpack'
-                ? `Store or drop items so at most 12 slots are used before removing your Backpack.`
-                : 'Backpack is full!',
-              'system'
-            );
-            return;
+          const result = unequipEquipmentSlot(p.char, {
+            slotName,
+            equipUids,
+            genId: nextId,
+          });
+          for (const m of result.messages) {
+            sendSystemMessage(p, m, 'system');
           }
-          delete p.char.equipment[slotName];
-          delete equipUids[slotName];
-          if (slotName === 'ammo') p.char.ammoCount = 0;
-          addItemToBackpack(p.char, itemId, qtyToReturn, true, itemUid);
-          sendSystemMessage(
-            p,
-            qtyToReturn > 1
-              ? `Unequipped ${qtyToReturn}x ${ITEMS[itemId]?.name || itemId}.`
-              : `Unequipped ${ITEMS[itemId]?.name || itemId}.`,
-            'system'
-          );
-          p.dirtySync = true;
+          if (result.changed) {
+            p.dirtySync = true;
+          }
           break;
         }
 
         case 'split_stack': {
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
-          if (isItemTradeLocked(p.id, uid)) {
-            sendSystemMessage(p, 'Cannot split an item locked in an active trade.', 'system');
-            return;
-          }
-          const idx = p.char.backpack.findIndex((s) => s.uid === uid);
-          if (idx === -1) return;
-          const slot = p.char.backpack[idx];
-          const def = ITEMS[slot.itemId];
-          if (!def || !def.stackable || slot.qty < 2) {
-            sendSystemMessage(p, 'Need at least 2 stacked items to split.', 'system');
-            return;
-          }
-          const maxSlots = getMaxBackpackSlots(p.char);
-          if (p.char.backpack.length >= maxSlots) {
-            sendSystemMessage(p, `Backpack is full (${maxSlots} slots).`, 'system');
-            return;
-          }
-          const reqQty = Math.floor(Number(msg.qty));
-          const splitQty =
-            Number.isFinite(reqQty) && reqQty >= 1 && reqQty < slot.qty
-              ? reqQty
-              : Math.floor(slot.qty / 2);
-          if (splitQty < 1 || splitQty >= slot.qty) return;
-          slot.qty -= splitQty;
-          p.char.backpack.splice(idx + 1, 0, {
-            uid: nextId('inst'),
-            itemId: slot.itemId,
-            qty: splitQty,
+          const reqQty = msg.qty !== undefined ? Number(msg.qty) : undefined;
+          const result = splitBackpackStack(p.char, {
+            uid,
+            qty: reqQty,
+            genId: nextId,
+            isTradeLocked: (targetUid) => isItemTradeLocked(p.id, targetUid),
           });
-          sendSystemMessage(p, `Split ${splitQty}x ${def.name} into a separate stack.`, 'system');
-          p.dirtySync = true;
+          for (const m of result.messages) {
+            sendSystemMessage(p, m, 'system');
+          }
+          if (result.changed) {
+            p.dirtySync = true;
+          }
           break;
         }
 
         case 'move_backpack_slot': {
           const fromUid = typeof msg.fromUid === 'string' ? msg.fromUid : '';
-          const toUid = typeof msg.toUid === 'string' ? msg.toUid : '';
-          const toIndexRaw = msg.toIndex !== undefined ? Math.floor(Number(msg.toIndex)) : -1;
-          if (!fromUid) return;
-          if (isItemTradeLocked(p.id, fromUid) || (toUid && isItemTradeLocked(p.id, toUid))) {
-            sendSystemMessage(p, 'Cannot move items locked in an active trade.', 'system');
-            return;
+          const toUid = typeof msg.toUid === 'string' ? msg.toUid : undefined;
+          const toIndex = msg.toIndex !== undefined ? Number(msg.toIndex) : undefined;
+          const result = moveBackpackSlot(p.char, {
+            fromUid,
+            toUid,
+            toIndex,
+            isTradeLocked: (targetUid) => isItemTradeLocked(p.id, targetUid),
+          });
+          for (const m of result.messages) {
+            sendSystemMessage(p, m, 'system');
           }
-          const fromIdx = p.char.backpack.findIndex((s) => s.uid === fromUid);
-          if (fromIdx === -1) return;
-          const toIdx = toUid
-            ? p.char.backpack.findIndex((s) => s.uid === toUid)
-            : toIndexRaw >= 0 && toIndexRaw < p.char.backpack.length
-            ? toIndexRaw
-            : -1;
-          if (toIdx === -1 || toIdx === fromIdx) return;
-
-          const fromSlot = p.char.backpack[fromIdx];
-          const toSlot = p.char.backpack[toIdx];
-          const def = ITEMS[fromSlot.itemId];
-          // Merge stackables when dragging onto same itemId
-          if (def?.stackable && fromSlot.itemId === toSlot.itemId) {
-            const maxStack = getItemMaxStack(def);
-            const room = maxStack - toSlot.qty;
-            if (room > 0) {
-              const moved = Math.min(room, fromSlot.qty);
-              toSlot.qty += moved;
-              fromSlot.qty -= moved;
-              if (fromSlot.qty <= 0) {
-                p.char.backpack.splice(fromIdx, 1);
-              }
-              p.dirtySync = true;
-              break;
-            }
+          if (result.changed) {
+            p.dirtySync = true;
           }
-          // Swap slots cleanly
-          p.char.backpack[fromIdx] = toSlot;
-          p.char.backpack[toIdx] = fromSlot;
-          p.dirtySync = true;
           break;
         }
 

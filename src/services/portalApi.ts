@@ -220,6 +220,15 @@ export const portalApi = {
       { method: 'POST' }
     ),
 
+  syncCloudCharacters: (cloudCharacters: CharacterData[]) =>
+    apiRequest<{ ok: boolean; characters: AccountCharacterSummary[] }>(
+      '/api/account/characters/sync-cloud',
+      {
+        method: 'POST',
+        body: JSON.stringify({ cloudCharacters }),
+      }
+    ),
+
   listCharacters: (search = '') =>
     apiRequest<{ onlineCount: number; totalCount: number; characters: PublicCharacterProfile[] }>(
       `/api/characters${search ? `?search=${encodeURIComponent(search)}` : ''}`

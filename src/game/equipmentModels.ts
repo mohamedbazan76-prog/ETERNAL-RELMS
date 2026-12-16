@@ -2290,6 +2290,7 @@ export function attachEquipmentHeadgear(
       hatMat
     );
     brim.position.set(0, 0.272, -0.008);
+    brim.castShadow = true;
     const hatSpire = new THREE.Mesh(
       cachedGeo('sorc_spire_v2', () =>
         createTaperedTubeGeo(
@@ -2307,13 +2308,19 @@ export function attachEquipmentHeadgear(
       ),
       hatMat
     );
+    hatSpire.castShadow = true;
     const hatBand = new THREE.Mesh(
       cachedGeo('sorc_band_v2', () => new THREE.TorusGeometry(0.122, 0.016, 7, 16)),
       libs.goldMetal
     );
     hatBand.rotation.x = Math.PI / 2;
     hatBand.position.set(0, 0.296, -0.008);
-    headGroup.add(brim, hatSpire, hatBand);
+    const gem = new THREE.Mesh(
+      cachedGeo('sorc_gem_v2', () => new THREE.OctahedronGeometry(0.028, 0)),
+      acc.infernoGem
+    );
+    gem.position.set(0, 0.3, 0.122);
+    headGroup.add(brim, hatSpire, hatBand, gem);
     return;
   }
 
@@ -2410,62 +2417,9 @@ export function attachEquipmentHeadgear(
     return;
   }
 
-  // No helmet equipped -> distinct realistic dark-fantasy vocation silhouettes
+  // No helmet equipped -> genuinely bare head per vocation (hair/facial hair only; equip helmets/hats to wear headgear)
   if (vocation === 'sorcerer') {
-    addLayeredHairLocks(false);
-    const hatMat = cloakMat;
-    const brim = new THREE.Mesh(
-      cachedGeo('sorc_brim_v2', () =>
-        new THREE.LatheGeometry(
-          [
-            new THREE.Vector2(0.102, 0.012),
-            new THREE.Vector2(0.19, 0.002),
-            new THREE.Vector2(0.285, -0.022),
-            new THREE.Vector2(0.295, -0.008),
-            new THREE.Vector2(0.19, 0.018),
-            new THREE.Vector2(0.102, 0.026),
-          ],
-          20
-        )
-      ),
-      hatMat
-    );
-    brim.position.set(0, 0.272, -0.008);
-    brim.castShadow = true;
-
-    const hatSpire = new THREE.Mesh(
-      cachedGeo('sorc_spire_v2', () =>
-        createTaperedTubeGeo(
-          [
-            [0, 0.275, -0.008],
-            [0, 0.41, -0.032],
-            [0.028, 0.54, -0.095],
-            [0.09, 0.62, -0.195],
-          ],
-          0.125,
-          0.009,
-          14,
-          10
-        )
-      ),
-      hatMat
-    );
-    hatSpire.castShadow = true;
-
-    const hatBand = new THREE.Mesh(
-      cachedGeo('sorc_band_v2', () => new THREE.TorusGeometry(0.122, 0.016, 7, 16)),
-      libs.goldMetal
-    );
-    hatBand.rotation.x = Math.PI / 2;
-    hatBand.position.set(0, 0.296, -0.008);
-
-    const gem = new THREE.Mesh(
-      cachedGeo('sorc_gem_v2', () => new THREE.OctahedronGeometry(0.028, 0)),
-      acc.infernoGem
-    );
-    gem.position.set(0, 0.3, 0.122);
-
-    // Sculpted close-fitted dark-fantasy trimmed beard + mustache along jaw (no gap)
+    addLayeredHairLocks(true);
     const jawBeard = new THREE.Mesh(
       cachedGeo('sorc_beard_v3', () =>
         createOrganicLoftGeo(
@@ -2496,81 +2450,17 @@ export function attachEquipmentHeadgear(
       ),
       hairMat
     );
-    headGroup.add(brim, hatSpire, hatBand, gem, jawBeard, mustache);
-  } else if (vocation === 'druid') {
-    addLayeredHairLocks(false);
-    const hood = new THREE.Mesh(
-      cachedGeo('open_hood_druid_v2', () => createOpenHoodGeo(0.134, 0.245, 0.145)),
-      libs.emeraldScaleMat
-    );
-    hood.position.set(0, 0.064, -0.004);
-    hood.castShadow = true;
-
-    const circlet = new THREE.Mesh(
-      cachedGeo('druid_circlet_v2', () => new THREE.TorusGeometry(0.115, 0.012, 6, 16)),
-      libs.bronzeMetal
-    );
-    circlet.rotation.x = Math.PI / 2;
-    circlet.position.y = 0.258;
-    const emerald = new THREE.Mesh(
-      cachedGeo('druid_emerald_v2', () => new THREE.OctahedronGeometry(0.024, 0)),
-      acc.emeraldGem
-    );
-    emerald.position.set(0, 0.264, 0.123);
-
-    const beamGeo = cachedGeo('druid_antler_beam_v2', () =>
-      createTaperedTubeGeo(
-        [
-          [0.082, 0.285, 0.01],
-          [0.155, 0.39, -0.015],
-          [0.215, 0.52, -0.035],
-          [0.185, 0.62, 0.015],
-        ],
-        0.02,
-        0.005,
-        10,
-        6
-      )
-    );
-    const tineGeo = cachedGeo('druid_antler_tine_v2', () =>
-      createTaperedTubeGeo(
-        [
-          [0.16, 0.42, -0.015],
-          [0.135, 0.51, 0.08],
-        ],
-        0.012,
-        0.004,
-        6,
-        5
-      )
-    );
-    for (const s of [-1, 1]) {
-      const mainBeam = new THREE.Mesh(beamGeo, acc.antler);
-      const tine = new THREE.Mesh(tineGeo, acc.antler);
-      if (s < 0) {
-        mainBeam.scale.x = -1;
-        tine.scale.x = -1;
-      }
-      headGroup.add(mainBeam, tine);
-    }
-    headGroup.add(hood, circlet, emerald);
+    headGroup.add(jawBeard, mustache);
   } else if (vocation === 'paladin') {
-    addLayeredHairLocks(false);
-    const hood = new THREE.Mesh(
-      cachedGeo('open_hood_paladin_v2', () => createOpenHoodGeo(0.138, 0.245, 0.15)),
-      cloakMat
-    );
-    hood.position.set(0, 0.066, -0.004);
-    hood.castShadow = true;
+    addLayeredHairLocks(true);
     const cowlCollar = new THREE.Mesh(
       cachedGeo('paladin_scarf_v3', () => new THREE.TorusGeometry(0.096, 0.018, 7, 14)),
       libs.darkLeatherMat
     );
     cowlCollar.rotation.x = Math.PI / 2 + 0.12;
     cowlCollar.position.set(0, 0.008, 0.004);
-    headGroup.add(hood, cowlCollar);
+    headGroup.add(cowlCollar);
   } else {
-    // Unhelmeted Knight: layered realistic warrior hair crown & swept temple locks
     addLayeredHairLocks(true);
   }
 }

@@ -14,6 +14,10 @@ import {
   type WorldLootBag,
 } from '../shared/gameData.ts';
 import {
+  isCandidateNewerThanLocal,
+  sanitizeEmailDocId,
+} from '../shared/cloudSyncGuard.ts';
+import {
   evaluateAchievements,
   type AccountCharacterSummary,
   type GuildRank,
@@ -496,7 +500,9 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
     try {
       const claims = await verifyFirebaseIdToken(idToken);
-      let acc = findAccountByGoogleUid(claims.uid) || findAccountByEmail(claims.email);
+      let acc =
+        findAccountByGoogleUid(claims.uid) ||
+        (claims.emailVerified === true ? findAccountByEmail(claims.email) : undefined);
       let recoveryCode: string | undefined;
 
       if (!acc) {
@@ -534,41 +540,6 @@ export function createPortalRouter(deps: PortalRouteDeps) {
         return;
       }
 
-      // Reconcile existing cloud Firestore character slots (legacy UID + multi-character ch_* slots)
-      const isCloudMoreProgressed = (cloud: Partial<CharacterData>, local: CharacterData): boolean => {
-        if (
-          !cloud ||
-          typeof cloud.name !== 'string' ||
-          !cloud.skills ||
-          !cloud.equipment ||
-          !Array.isArray(cloud.backpack)
-        ) {
-          return false;
-        }
-        const cloudXp = Number(cloud.xp || 0);
-        const cloudLvl = Number(cloud.level || 1);
-        const cloudSeq = Number(cloud.saveSeq || 0);
-        const localSeq = Number(local.saveSeq || 0);
-        const localHasVault =
-          (local.bankGold || 0) > 0 ||
-          (Array.isArray(local.depot) && local.depot.length > 0) ||
-          (local.blessings || 0) > 0;
-        const cloudHasVault =
-          Number(cloud.bankGold || 0) > 0 ||
-          (Array.isArray(cloud.depot) && cloud.depot.length > 0) ||
-          Number(cloud.blessings || 0) > 0;
-        const cloudHasStarterBp =
-          Array.isArray(cloud.backpack) &&
-          cloud.backpack.some((s) => typeof s?.uid === 'string' && s.uid.startsWith('bp-'));
-        if (localHasVault && !cloudHasVault && (cloudXp <= local.xp || cloudHasStarterBp)) {
-          return false;
-        }
-        if (cloudXp > local.xp) return true;
-        if (cloudXp === local.xp && cloudLvl > local.level) return true;
-        if (cloudXp === local.xp && cloudLvl === local.level && cloudSeq > localSeq) return true;
-        return false;
-      };
-
       const rawCloudList = Array.isArray(req.body?.cloudCharacters)
         ? (req.body.cloudCharacters as Partial<CharacterData>[])
         : [];
@@ -582,30 +553,39 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       }
 
       const legacyId = claims.uid;
+      // Only link email-keyed characters when Firebase reports email_verified === true
+      const emailDocId = claims.emailVerified === true ? sanitizeEmailDocId(claims.email) : '';
       let worldReconciled = false;
       if (deps.savedSessions.has(legacyId) && !acc.characterIds.includes(legacyId)) {
         attachCharacterToAccount(acc.id, legacyId);
+        worldReconciled = true;
+      }
+      if (emailDocId && deps.savedSessions.has(emailDocId) && !acc.characterIds.includes(emailDocId)) {
+        attachCharacterToAccount(acc.id, emailDocId);
         worldReconciled = true;
       }
 
       for (const cloudChar of candidates) {
         if (!cloudChar || typeof cloudChar.name !== 'string') continue;
         const rawCid = typeof cloudChar.id === 'string' && cloudChar.id.trim() ? cloudChar.id.trim() : legacyId;
-        const isAllowedSlot = rawCid === legacyId || /^ch_[a-zA-Z0-9_-]{1,125}$/.test(rawCid);
+        const isAllowedSlot =
+          rawCid === legacyId ||
+          (Boolean(emailDocId) && rawCid === emailDocId) ||
+          /^ch_[a-zA-Z0-9_-]{1,125}$/.test(rawCid);
         if (!isAllowedSlot) continue;
 
         const existingLocal = deps.savedSessions.get(rawCid);
         const existingMeta = getOrInitCharacterMeta(rawCid);
         if (existingMeta.accountId && existingMeta.accountId !== acc.id) continue;
 
-        if (!existingLocal || isCloudMoreProgressed(cloudChar, existingLocal)) {
+        if (isCandidateNewerThanLocal(cloudChar, existingLocal)) {
           const sanitized = deps.sanitizeCharacterInput(rawCid, {
             ...cloudChar,
             ownerUid: acc.id,
           });
           deps.savedSessions.set(rawCid, sanitized);
           const live = deps.players.get(rawCid);
-          if (live && isCloudMoreProgressed(sanitized, live.char)) {
+          if (live && isCandidateNewerThanLocal(sanitized, live.char)) {
             live.char = JSON.parse(JSON.stringify(sanitized)) as CharacterData;
           }
           worldReconciled = true;
@@ -906,6 +886,56 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       ok: true,
       savedAt: Date.now(),
       character: resolveCharacter(charId),
+    });
+  });
+
+  router.post('/account/characters/sync-cloud', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const rawCloudList = Array.isArray(req.body?.cloudCharacters)
+      ? (req.body.cloudCharacters as Partial<CharacterData>[])
+      : [];
+    const emailDocId = acc.emailVerified === true ? sanitizeEmailDocId(acc.email) : '';
+    let changed = false;
+
+    for (const cloudChar of rawCloudList) {
+      if (!cloudChar || typeof cloudChar.name !== 'string') continue;
+      const rawCid = typeof cloudChar.id === 'string' ? cloudChar.id.trim() : '';
+      if (!rawCid) continue;
+      const isAllowed =
+        acc.characterIds.includes(rawCid) ||
+        (Boolean(acc.googleUid) && rawCid === acc.googleUid) ||
+        (Boolean(emailDocId) && rawCid === emailDocId) ||
+        /^ch_[a-zA-Z0-9_-]{1,125}$/.test(rawCid);
+      if (!isAllowed) continue;
+
+      const existingMeta = getOrInitCharacterMeta(rawCid);
+      if (existingMeta.accountId && existingMeta.accountId !== acc.id) continue;
+
+      const existingLocal = deps.savedSessions.get(rawCid);
+      const cloudAhead = isCandidateNewerThanLocal(cloudChar, existingLocal);
+
+      if (cloudAhead && !deps.players.has(rawCid)) {
+        const sanitized = deps.sanitizeCharacterInput(rawCid, {
+          ...cloudChar,
+          ownerUid: acc.id,
+        });
+        deps.savedSessions.set(rawCid, sanitized);
+        changed = true;
+      }
+      if (!acc.characterIds.includes(rawCid)) {
+        attachCharacterToAccount(acc.id, rawCid);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      deps.flushWorldPersist();
+      flushPortalStateSync(true);
+    }
+
+    res.json({
+      ok: true,
+      characters: buildAccountCharacters(acc),
     });
   });
 
