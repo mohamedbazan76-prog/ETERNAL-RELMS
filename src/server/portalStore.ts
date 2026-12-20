@@ -70,7 +70,8 @@ const DEFAULT_WORLD_CONFIG: WorldServerConfig = {
   worldName: 'Eldoria',
   maxCharactersPerAccount: 4,
   xpRate: 1,
-  lootRate: 1,
+  lootRate: 1.5,
+  respawnRate: 1.5,
   pvpMode: 'Open PvP',
   shipTravelFee: 100,
   motd: 'Welcome to Eternal Realms — Eldoria Citadel awaits brave knights, paladins, druids, and sorcerers.',
@@ -384,7 +385,22 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 
 let portalPersistTimer: NodeJS.Timeout | null = null;
 let portalDirty = false;
+let portalAsyncFlushPromise: Promise<void> | null = null;
+let portalAsyncRerun = false;
 const PORTAL_BACKUP_FILE = `${PORTAL_STATE_FILE}.bak`;
+
+function buildPortalSnapshotPayload(): PersistedPortalState {
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    accounts: Object.fromEntries(accounts.entries()),
+    characterMeta: Object.fromEntries(characterMeta.entries()),
+    news: newsList,
+    guilds: Array.from(guilds.values()),
+    tickets: Array.from(tickets.values()),
+    worldConfig,
+  };
+}
 
 export function flushPortalStateSync(force = false) {
   if (!force && !portalDirty && fs.existsSync(PORTAL_STATE_FILE)) return;
@@ -394,18 +410,8 @@ export function flushPortalStateSync(force = false) {
   }
   try {
     fs.mkdirSync(PORTAL_DATA_DIR, { recursive: true });
-    const payload: PersistedPortalState = {
-      version: 1,
-      savedAt: Date.now(),
-      accounts: Object.fromEntries(accounts.entries()),
-      characterMeta: Object.fromEntries(characterMeta.entries()),
-      news: newsList,
-      guilds: Array.from(guilds.values()),
-      tickets: Array.from(tickets.values()),
-      worldConfig,
-    };
-    const serialized = JSON.stringify(payload);
-    const tmp = `${PORTAL_STATE_FILE}.tmp`;
+    const serialized = JSON.stringify(buildPortalSnapshotPayload());
+    const tmp = `${PORTAL_STATE_FILE}.sync.tmp`;
     fs.writeFileSync(tmp, serialized, 'utf8');
     if (fs.existsSync(PORTAL_STATE_FILE)) {
       try {
@@ -421,13 +427,49 @@ export function flushPortalStateSync(force = false) {
   }
 }
 
+export async function flushPortalStateAsync(force = false): Promise<void> {
+  if (!force && !portalDirty && fs.existsSync(PORTAL_STATE_FILE)) return;
+  if (portalPersistTimer) {
+    clearTimeout(portalPersistTimer);
+    portalPersistTimer = null;
+  }
+  if (portalAsyncFlushPromise) {
+    portalAsyncRerun = true;
+    return portalAsyncFlushPromise;
+  }
+  portalAsyncFlushPromise = (async () => {
+    try {
+      do {
+        portalAsyncRerun = false;
+        const serialized = JSON.stringify(buildPortalSnapshotPayload());
+        portalDirty = false;
+        await fs.promises.mkdir(PORTAL_DATA_DIR, { recursive: true });
+        const tmp = `${PORTAL_STATE_FILE}.async.tmp`;
+        await fs.promises.writeFile(tmp, serialized, 'utf8');
+        try {
+          await fs.promises.copyFile(PORTAL_STATE_FILE, PORTAL_BACKUP_FILE);
+        } catch {
+          // ignore if main file doesn't exist yet
+        }
+        await fs.promises.rename(tmp, PORTAL_STATE_FILE);
+      } while (portalAsyncRerun || portalDirty);
+    } catch (err) {
+      portalDirty = true;
+      console.error('Failed to persist portal state (async):', err);
+    } finally {
+      portalAsyncFlushPromise = null;
+    }
+  })();
+  return portalAsyncFlushPromise;
+}
+
 export function schedulePortalPersist() {
   portalDirty = true;
   if (portalPersistTimer) return;
   portalPersistTimer = setTimeout(() => {
     portalPersistTimer = null;
-    flushPortalStateSync();
-  }, 300);
+    void flushPortalStateAsync();
+  }, 350);
 }
 
 export function loadPortalStateSync() {
@@ -518,6 +560,12 @@ export function loadPortalStateSync() {
     }
     if (parsed.worldConfig && typeof parsed.worldConfig === 'object') {
       worldConfig = { ...DEFAULT_WORLD_CONFIG, ...parsed.worldConfig };
+      if (typeof worldConfig.respawnRate !== 'number' || !Number.isFinite(worldConfig.respawnRate)) {
+        worldConfig.respawnRate = DEFAULT_WORLD_CONFIG.respawnRate;
+      }
+      if (!('respawnRate' in parsed.worldConfig) && (worldConfig.lootRate === 1 || worldConfig.lootRate === 2)) {
+        worldConfig.lootRate = DEFAULT_WORLD_CONFIG.lootRate;
+      }
       if (worldConfig.pvpMode === 'Optional PvP') {
         worldConfig.pvpMode = 'Open PvP';
       }
@@ -555,6 +603,9 @@ export function updateWorldConfig(patch: Partial<WorldServerConfig>): WorldServe
   }
   if (typeof patch.lootRate === 'number' && Number.isFinite(patch.lootRate)) {
     worldConfig.lootRate = Math.max(0.5, Math.min(5, Number(patch.lootRate.toFixed(2))));
+  }
+  if (typeof patch.respawnRate === 'number' && Number.isFinite(patch.respawnRate)) {
+    worldConfig.respawnRate = Math.max(0.5, Math.min(5, Number(patch.respawnRate.toFixed(2))));
   }
   if (
     patch.pvpMode === 'Optional PvP' ||

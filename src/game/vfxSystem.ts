@@ -668,7 +668,7 @@ interface LightSlot {
 const MAX_PARTICLES_PER_BUCKET_HIGH = 64;
 const MAX_PARTICLES_TOTAL_HIGH = 128;
 const MAX_PARTICLES_TOTAL_LOW = 36;
-const MAX_LIGHTS_HIGH = 4;
+const MAX_LIGHTS_HIGH = 2;
 const MAX_LIGHTS_LOW = 1;
 const MAX_PROJECTILES_HIGH = 24;
 const MAX_PROJECTILES_LOW = 10;
@@ -1079,6 +1079,21 @@ export class CombatVfxSystem {
     this.prewarmed = true;
   }
 
+  private lightsDisabled = false;
+
+  public disableLights() {
+    if (this.lightsDisabled) return;
+    this.lightsDisabled = true;
+    for (let i = 0; i < this.lightSlots.length; i++) {
+      const ls = this.lightSlots[i];
+      ls.active = false;
+      ls.followProjIdx = -1;
+      ls.light.intensity = 0;
+      ls.light.visible = false;
+      this.scene.remove(ls.light);
+    }
+  }
+
   public setQuality(q: EffectsQuality) {
     this.quality = q;
     if (q === 'low') {
@@ -1173,6 +1188,7 @@ export class CombatVfxSystem {
   }
 
   private getMaxLights(): number {
+    if (this.lightsDisabled) return 0;
     return this.quality === 'low' ? MAX_LIGHTS_LOW : MAX_LIGHTS_HIGH;
   }
 

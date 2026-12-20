@@ -1268,6 +1268,25 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <line x1="7" y1="33" x2="13" y2="27" stroke="#1e293b" strokeWidth="2.9" strokeLinecap="round" />
           </g>
         );
+      case 'aethersteel_greataxe':
+        return (
+          <g>
+            <path d="M12 5 L20 8 L33 21 L31 25 L21 21 L18 29 L14 27 L17 19 L10 13 Z" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1" />
+            <path d="M25 6 Q33 14 25 22 Z" fill="#0284c7" opacity="0.8" />
+            <path d="M7 36 Q13 30 20 23" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="3" strokeLinecap="round" />
+            <line x1="5" y1="38" x2="11" y2="32" stroke="#1e293b" strokeWidth="3" strokeLinecap="round" />
+          </g>
+        );
+      case 'aethersteel_warmaul':
+        return (
+          <g>
+            <rect x="23" y="6" width="11" height="15" rx="3" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1.1" />
+            <rect x="25" y="8" width="7" height="11" rx="1.5" fill="#0284c7" />
+            <path d="M9 35 Q15 29 23 21" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="28.5" cy="13.5" r="2" fill="#fef08a" />
+            <line x1="6" y1="38" x2="12" y2="32" stroke="#1e293b" strokeWidth="3.2" strokeLinecap="round" />
+          </g>
+        );
       case 'shadowfang_bow':
         return (
           <g>
@@ -1428,24 +1447,31 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
     >
       <defs>
         <linearGradient id={`steel_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#e2e8f0" />
-          <stop offset="55%" stopColor="#94a3b8" />
-          <stop offset="100%" stopColor="#475569" />
+          <stop offset="0%" stopColor="#f1f5f9" />
+          <stop offset="28%" stopColor="#94a3b8" />
+          <stop offset="52%" stopColor="#e2e8f0" />
+          <stop offset="78%" stopColor="#475569" />
+          <stop offset="100%" stopColor="#1e293b" />
         </linearGradient>
         <linearGradient id={`silver_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="50%" stopColor="#cbd5e1" />
-          <stop offset="100%" stopColor="#64748b" />
+          <stop offset="26%" stopColor="#cbd5e1" />
+          <stop offset="48%" stopColor="#f8fafc" />
+          <stop offset="76%" stopColor="#64748b" />
+          <stop offset="100%" stopColor="#334155" />
         </linearGradient>
         <linearGradient id={`gold_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#fef9c3" />
-          <stop offset="50%" stopColor="#facc15" />
-          <stop offset="100%" stopColor="#b45309" />
+          <stop offset="0%" stopColor="#fefce8" />
+          <stop offset="28%" stopColor="#fde047" />
+          <stop offset="52%" stopColor="#d97706" />
+          <stop offset="74%" stopColor="#facc15" />
+          <stop offset="100%" stopColor="#78350f" />
         </linearGradient>
         <linearGradient id={`fire_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#fef08a" />
-          <stop offset="50%" stopColor="#f97316" />
-          <stop offset="100%" stopColor="#b91c1c" />
+          <stop offset="0%" stopColor="#fef9c3" />
+          <stop offset="32%" stopColor="#fb923c" />
+          <stop offset="68%" stopColor="#dc2626" />
+          <stop offset="100%" stopColor="#7f1d1d" />
         </linearGradient>
       </defs>
       <circle cx="20" cy="20" r="15" fill={glow} />

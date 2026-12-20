@@ -4,6 +4,7 @@ import {
   Menu,
   ShieldAlert,
   User as UserIcon,
+  Wifi,
   X,
 } from 'lucide-react';
 import type { PublicAccount } from '../shared/portalTypes';
@@ -15,6 +16,7 @@ export interface PortalNavProps {
   worldName: string;
   onNavigate: (path: string) => void;
   onPlayNow: () => void;
+  onOpenConnectionTest?: () => void;
   children: React.ReactNode;
 }
 
@@ -39,6 +41,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   worldName,
   onNavigate,
   onPlayNow,
+  onOpenConnectionTest,
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -234,6 +237,19 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                   Create Account
                 </button>
               </div>
+            )}
+
+            {onOpenConnectionTest && (
+              <button
+                type="button"
+                data-testid="nav-conn-test-btn"
+                onClick={onOpenConnectionTest}
+                title="Test Server Ping & Wi-Fi Connection"
+                className="hidden sm:flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-[#0e1522] px-2.5 py-2 text-xs font-medium text-sky-200 hover:border-[#c5a059] hover:text-[#f6d365] whitespace-nowrap shrink-0"
+              >
+                <Wifi className="h-3.5 w-3.5 text-sky-300" />
+                <span className="hidden md:inline">Conn Test</span>
+              </button>
             )}
 
             <button

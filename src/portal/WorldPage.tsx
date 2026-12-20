@@ -1,5 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Compass, Layers, MapPin, Shield, Skull } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Compass,
+  Globe,
+  Layers,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Move,
+  Plus,
+  Shield,
+  Skull,
+} from 'lucide-react';
 import { MONSTER_TEMPLATES, ZONES } from '../shared/gameData';
 import {
   FLOOR_IDS,
@@ -12,10 +24,18 @@ import {
   WORLD_MIN_X,
   WORLD_MIN_Z,
   WORLD_NPCS,
-  getGridCells,
   type FloorId,
-  type TileKind,
 } from '../shared/worldGrid';
+import {
+  ATLAS_REGION_LABELS,
+  clusterScreenPoints,
+  drawCompassRose,
+  drawLabelsWithCollision,
+  drawParchmentBorder,
+  getAtlasBackdropColor,
+  getAtlasTerrainCanvas,
+  type LabelPlacementItem,
+} from '../game/atlasRenderer';
 import { portalApi } from '../services/portalApi';
 import type { RealmSummary } from '../shared/portalTypes';
 import { PageBannerHeader } from './portalHelpers';
@@ -26,19 +46,6 @@ interface WorldPageProps {
   onPlayNow: () => void;
 }
 
-const TILE_COLORS: Record<TileKind, string> = {
-  cobble: '#848078',
-  floor_wood: '#755336',
-  grass: '#2d5736',
-  dirt: '#6d5137',
-  sandstone: '#918569',
-  basalt: '#3c3844',
-  stairs: '#f59e0b',
-  wall: '#181c24',
-  water: '#1d4f8a',
-  tree: '#163820',
-};
-
 const FLOOR_LABELS: Record<FloorId, string> = {
   0: 'Surface (0)',
   [-1]: 'Depth -1',
@@ -48,13 +55,36 @@ const FLOOR_LABELS: Record<FloorId, string> = {
 
 const WORLD_WIDTH_M = WORLD_MAX_X - WORLD_MIN_X;
 const WORLD_HEIGHT_M = WORLD_MAX_Z - WORLD_MIN_Z;
+const WORLD_CENTER_X = (WORLD_MIN_X + WORLD_MAX_X) * 0.5;
+const WORLD_CENTER_Z = (WORLD_MIN_Z + WORLD_MAX_Z) * 0.5;
 
 export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPlayNow }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startCx: number;
+    startCz: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+
   const [selectedFloor, setSelectedFloor] = useState<FloorId>(0);
-  const [selectedLandmarkId, setSelectedLandmarkId] = useState<string>('aetherport_plaza');
+  const [selectedLandmarkId, setSelectedLandmarkId] = useState<string>('egypt_city');
   const [showSpawns, setShowSpawns] = useState(true);
   const [showNpcs, setShowNpcs] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [resizeTick, setResizeTick] = useState(0);
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [panCenter, setPanCenter] = useState<{ cx: number; cz: number }>({
+    cx: WORLD_CENTER_X,
+    cz: WORLD_CENTER_Z,
+  });
+  const [isDragging, setIsDragging] = useState(false);
   const [spawns, setSpawns] = useState<
     Record<string, { spawnCount: number; coordinates: { x: number; z: number }[] }>
   >({});
@@ -67,105 +97,303 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
   }, []);
 
   useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      canvasSizeRef.current = { w: el.clientWidth, h: el.clientHeight };
+      setResizeTick((t) => t + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isFullscreen]);
+
+  // Fit entire world cleanly with 1:1 proportions regardless of viewport aspect ratio
+  const computeViewWindow = useCallback(
+    (zLevel: number, center: { cx: number; cz: number }, canvasW: number, canvasH: number) => {
+      const safeW = Math.max(1, canvasW);
+      const safeH = Math.max(1, canvasH);
+      const aspectHOverW = Math.max(0.32, safeH / safeW);
+      const zClamped = Math.max(1.0, Math.min(5.0, zLevel));
+      const fitWidth = Math.max(WORLD_WIDTH_M * 1.03, (WORLD_HEIGHT_M * 1.03) / aspectHOverW);
+      const halfSpanX = (fitWidth * 0.5) / zClamped;
+      const halfSpanZ = halfSpanX * aspectHOverW;
+
+      const cx =
+        halfSpanX * 2 >= WORLD_WIDTH_M
+          ? WORLD_CENTER_X
+          : Math.max(WORLD_MIN_X + halfSpanX, Math.min(WORLD_MAX_X - halfSpanX, center.cx));
+      const cz =
+        halfSpanZ * 2 >= WORLD_HEIGHT_M
+          ? WORLD_CENTER_Z
+          : Math.max(WORLD_MIN_Z + halfSpanZ, Math.min(WORLD_MAX_Z - halfSpanZ, center.cz));
+      return { cx, cz, halfSpanX, halfSpanZ, zClamped };
+    },
+    []
+  );
+
+  const handleResetFullWorld = useCallback(() => {
+    setZoom(1.0);
+    setPanCenter({ cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z });
+  }, []);
+
+  const adjustZoom = useCallback(
+    (delta: number) => {
+      setZoom((prev) => {
+        const next = Math.max(1.0, Math.min(5.0, Number((prev + delta).toFixed(2))));
+        if (next <= 1.01) {
+          setPanCenter({ cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z });
+        } else {
+          const { w, h } = canvasSizeRef.current;
+          setPanCenter((cur) => {
+            const win = computeViewWindow(next, cur, w || 900, h || 650);
+            return { cx: win.cx, cz: win.cz };
+          });
+        }
+        return next;
+      });
+    },
+    [computeViewWindow]
+  );
+
+  useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const cellPx = 3;
-    const wPx = GRID_WIDTH * cellPx;
-    const hPx = GRID_HEIGHT * cellPx;
-    canvas.width = wPx;
-    canvas.height = hPx;
+    const wrap = canvasWrapRef.current;
+    if (!canvas || !wrap) return;
+    const cssW = Math.max(280, wrap.clientWidth || 900);
+    const cssH = Math.max(260, wrap.clientHeight || 620);
+    canvasSizeRef.current = { w: cssW, h: cssH };
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const cells = getGridCells(selectedFloor);
+    ctx.save();
+    ctx.scale(dpr, dpr);
 
-    for (let gz = 0; gz < GRID_HEIGHT; gz++) {
-      for (let gx = 0; gx < GRID_WIDTH; gx++) {
-        const cell = cells[gz * GRID_WIDTH + gx];
-        if (!cell) continue;
-        ctx.fillStyle = TILE_COLORS[cell.kind] || '#2d5736';
-        ctx.fillRect(gx * cellPx, gz * cellPx, cellPx, cellPx);
-        if (cell.walkable && cell.level === 1 && cell.kind !== 'stairs') {
-          ctx.fillStyle = 'rgba(255,240,195,0.16)';
-          ctx.fillRect(gx * cellPx, gz * cellPx, cellPx, cellPx);
-        } else if (cell.walkable && cell.level === -1 && cell.kind !== 'stairs') {
-          ctx.fillStyle = 'rgba(0,0,0,0.24)';
-          ctx.fillRect(gx * cellPx, gz * cellPx, cellPx, cellPx);
-        }
+    const { cx, cz, halfSpanX, halfSpanZ, zClamped } = computeViewWindow(zoom, panCenter, cssW, cssH);
+    const minX = cx - halfSpanX;
+    const minZ = cz - halfSpanZ;
+    const spanX = halfSpanX * 2;
+    const spanZ = halfSpanZ * 2;
+
+    // 1. Living ocean / cavern stone backdrop filling edge-to-edge (no black void)
+    ctx.fillStyle = getAtlasBackdropColor(selectedFloor);
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Subtle ocean latitude/longitude ripple lines across extended sea backdrop
+    if (selectedFloor === 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(130, 185, 224, 0.08)';
+      ctx.lineWidth = 1;
+      for (let gx = 40; gx < cssW; gx += 64) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, cssH);
+        ctx.stroke();
       }
+      for (let gy = 40; gy < cssH; gy += 64) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(cssW, gy);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
+
+    // 2. Blit cached rich painted continent bitmap (blended biomes, relief, Nile, pyramids, dotted Road to Egypt)
+    const bitmap = getAtlasTerrainCanvas(selectedFloor);
+    const sx = ((minX - WORLD_MIN_X) / WORLD_WIDTH_M) * bitmap.width;
+    const sy = ((minZ - WORLD_MIN_Z) / WORLD_HEIGHT_M) * bitmap.height;
+    const sw = (spanX / WORLD_WIDTH_M) * bitmap.width;
+    const sh = (spanZ / WORLD_HEIGHT_M) * bitmap.height;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, cssW, cssH);
 
     const toPx = (wx: number, wz: number) => ({
-      px: ((wx - WORLD_MIN_X) / WORLD_WIDTH_M) * wPx,
-      py: ((wz - WORLD_MIN_Z) / WORLD_HEIGHT_M) * hPx,
+      px: ((wx - minX) / spanX) * cssW,
+      py: ((wz - minZ) / spanZ) * cssH,
     });
 
-    // Safe Protection Zone Borders on Surface
-    if (selectedFloor === 0) {
-      const safeZones: [number, number, number, number][] = [
-        [-26, -26, 26, 26], // Eldoria Citadel
-        [-134, -56, -94, -28], // Eldoria West Harbor
-        [134, -36, 205, 36], // Port Solis
-        [322, -52, 436, 52], // Aetherport Showcase City
-      ];
-      ctx.strokeStyle = 'rgba(246, 211, 101, 0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 4]);
-      for (const [x1, z1, x2, z2] of safeZones) {
-        const min = toPx(x1, z1);
-        const max = toPx(x2, z2);
-        ctx.strokeRect(min.px, min.py, max.px - min.px, max.py - min.py);
-      }
-      ctx.setLineDash([]);
-    }
+    const iconAvoidBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
 
-    // Creature Spawns
+    // 3. Clustered Creature Spawns (clean & readable at every zoom)
     if (showSpawns && selectedFloor === 0) {
+      const spawnPoints: { data: { isBoss: boolean }; px: number; py: number }[] = [];
       for (const [tid, info] of Object.entries(spawns)) {
         const tpl = MONSTER_TEMPLATES[tid];
         if (!tpl) continue;
         for (const c of info.coordinates) {
           const { px, py } = toPx(c.x, c.z);
+          if (px < -16 || px > cssW + 16 || py < -16 || py > cssH + 16) continue;
+          spawnPoints.push({ data: { isBoss: Boolean(tpl.isBoss) }, px, py });
+        }
+      }
+      const clusterCell = zClamped >= 2.2 ? 0 : zClamped >= 1.5 ? 16 : 24;
+      const clusters = clusterScreenPoints(spawnPoints, clusterCell);
+      for (const cl of clusters) {
+        const hasBoss = cl.items.some((i) => i.isBoss);
+        const count = cl.items.length;
+        if (count > 1 && clusterCell > 0) {
+          const r = Math.min(9, 5.2 + Math.log2(count) * 1.4);
           ctx.beginPath();
-          ctx.arc(px, py, tpl.isBoss ? 4.2 : 2.6, 0, Math.PI * 2);
-          ctx.fillStyle = tpl.isBoss ? '#f43f5e' : '#f97316';
+          ctx.arc(cl.px, cl.py, r, 0, Math.PI * 2);
+          ctx.fillStyle = hasBoss ? 'rgba(225, 29, 72, 0.88)' : 'rgba(234, 88, 12, 0.84)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(10, 12, 18, 0.92)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.font = '700 8.5px ui-sans-serif, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#fff7ed';
+          ctx.fillText(String(count), cl.px, cl.py + 0.5);
+        } else {
+          ctx.beginPath();
+          ctx.arc(cl.px, cl.py, hasBoss ? 4.8 : 2.9, 0, Math.PI * 2);
+          ctx.fillStyle = hasBoss ? '#f43f5e' : '#f97316';
           ctx.fill();
           ctx.strokeStyle = '#090c12';
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.0;
           ctx.stroke();
         }
       }
     }
 
-    // NPC Markers on Active Floor
+    // 4. Clustered NPC Markers (keeps city labels unobstructed when zoomed out)
     if (showNpcs) {
+      const npcPts: { data: string; px: number; py: number }[] = [];
       for (const npc of WORLD_NPCS) {
         if (npc.floor !== selectedFloor) continue;
         const { px, py } = toPx(npc.x, npc.z);
-        ctx.beginPath();
-        ctx.arc(px, py, 3.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#38bdf8';
-        ctx.fill();
-        ctx.strokeStyle = '#090c12';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+        if (px < -16 || px > cssW + 16 || py < -16 || py > cssH + 16) continue;
+        npcPts.push({ data: npc.name, px, py });
+      }
+      const npcCell = zClamped >= 2.1 ? 0 : zClamped >= 1.45 ? 14 : 22;
+      const npcClusters = clusterScreenPoints(npcPts, npcCell);
+      for (const cl of npcClusters) {
+        const count = cl.items.length;
+        if (count > 1 && npcCell > 0) {
+          const r = Math.min(8.5, 4.8 + Math.log2(count) * 1.3);
+          ctx.beginPath();
+          ctx.arc(cl.px, cl.py, r, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(14, 165, 233, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = '#090c12';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.font = '700 8px ui-sans-serif, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#f0f9ff';
+          ctx.fillText(String(count), cl.px, cl.py + 0.5);
+        } else {
+          ctx.beginPath();
+          ctx.arc(cl.px, cl.py, 3.4, 0, Math.PI * 2);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.strokeStyle = '#090c12';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
       }
     }
 
-    // Landmarks on Active Floor
+    // 5. Landmarks (diamond cartographic markers + selected highlight)
+    const labelItems: LabelPlacementItem[] = [];
     for (const lm of WORLD_LANDMARKS) {
       if (lm.floor !== selectedFloor) continue;
       const { px, py } = toPx(lm.x, lm.z);
+      if (px < -20 || px > cssW + 20 || py < -20 || py > cssH + 20) continue;
       const isSelected = lm.id === selectedLandmarkId;
+      const r = isSelected ? 7 : 4.2;
+
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(px, py, isSelected ? 6.5 : 4.2, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? '#f6d365' : '#e2e8f0';
+      ctx.moveTo(px, py - r);
+      ctx.lineTo(px + r, py);
+      ctx.lineTo(px, py + r);
+      ctx.lineTo(px - r, py);
+      ctx.closePath();
+      ctx.fillStyle = isSelected ? '#fde047' : '#f1f5f9';
       ctx.fill();
-      ctx.strokeStyle = '#090c12';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = isSelected ? '#78350f' : '#090c12';
+      ctx.lineWidth = isSelected ? 2 : 1.3;
       ctx.stroke();
+      ctx.restore();
+
+      if (isSelected) {
+        iconAvoidBoxes.push({ x1: px - 9, y1: py - 9, x2: px + 9, y2: py + 9 });
+      }
+
+      if (isSelected || zClamped >= 1.55 || selectedFloor < 0) {
+        labelItems.push({
+          text: zClamped >= 2.1 || isSelected ? lm.name : lm.shortLabel,
+          px,
+          py: py - (isSelected ? 12 : 9),
+          kind: 'landmark',
+          priority: isSelected ? 90 : selectedFloor < 0 ? 55 : 40,
+          color: isSelected ? '#fef08a' : '#f1f5f9',
+          fontSize: isSelected ? 11.5 : 9.5,
+        });
+      }
     }
-  }, [spawns, showSpawns, showNpcs, selectedLandmarkId, selectedFloor]);
+
+    // 6. Importance-Tiered Region & City Labels with Collision Avoidance
+    if (selectedFloor === 0) {
+      const mobileScale = cssW < 520 ? 0.86 : 1.0;
+      for (const lbl of ATLAS_REGION_LABELS) {
+        if (lbl.minZoom && zClamped < lbl.minZoom) continue;
+        const { px, py } = toPx(lbl.x, lbl.z);
+        labelItems.push({
+          text: lbl.name,
+          sub: zClamped >= 1.0 || lbl.kind === 'city' ? lbl.sub : undefined,
+          px,
+          py,
+          kind: lbl.kind,
+          priority: lbl.priority,
+          color: lbl.accent || (lbl.kind === 'city' ? '#fde68a' : '#e2e8f0'),
+          subColor: lbl.sub?.includes('Safe') ? '#6ee7b7' : '#fcd34d',
+          fontSize: Math.round(
+            (lbl.kind === 'city' ? 15.5 : lbl.kind === 'region' ? 11.5 : 9.8) * mobileScale
+          ),
+        });
+      }
+    }
+
+    // Reserve compass rose corner from label collision
+    const compassR = Math.max(20, Math.min(30, cssW * 0.036));
+    const compassX = cssW - compassR - 22;
+    const compassY = cssH - compassR - 22;
+    iconAvoidBoxes.push({
+      x1: compassX - compassR - 12,
+      y1: compassY - compassR - 22,
+      x2: compassX + compassR + 12,
+      y2: compassY + compassR + 12,
+    });
+
+    drawLabelsWithCollision(ctx, labelItems, iconAvoidBoxes, cssW, cssH);
+
+    // 7. Parchment-style double border & ornate compass rose
+    drawParchmentBorder(ctx, cssW, cssH, true);
+    drawCompassRose(ctx, compassX, compassY, compassR);
+
+    ctx.restore();
+  }, [
+    spawns,
+    showSpawns,
+    showNpcs,
+    selectedLandmarkId,
+    selectedFloor,
+    zoom,
+    panCenter,
+    resizeTick,
+    computeViewWindow,
+  ]);
 
   const activeLandmark =
     WORLD_LANDMARKS.find((l) => l.id === selectedLandmarkId) || WORLD_LANDMARKS[0];
@@ -173,17 +401,140 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
   const handleSelectLandmark = (lmId: string) => {
     setSelectedLandmarkId(lmId);
     const lm = WORLD_LANDMARKS.find((item) => item.id === lmId);
-    if (lm && lm.floor !== selectedFloor) {
-      setSelectedFloor(lm.floor);
+    if (lm) {
+      if (lm.floor !== selectedFloor) {
+        setSelectedFloor(lm.floor);
+      }
+      if (zoom > 1.05) {
+        setPanCenter({ cx: lm.x, cz: lm.z });
+      }
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+    const { w, h } = canvasSizeRef.current;
+    const win = computeViewWindow(zoom, panCenter, w || 900, h || 650);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startCx: win.cx,
+      startCz: win.cz,
+      moved: false,
+    };
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dxPx = e.clientX - drag.startClientX;
+    const dyPx = e.clientY - drag.startClientY;
+    if (Math.hypot(dxPx, dyPx) > 5) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const win = computeViewWindow(zoom, { cx: drag.startCx, cz: drag.startCz }, rect.width, rect.height);
+    const worldPerPxX = (win.halfSpanX * 2) / rect.width;
+    const worldPerPxZ = (win.halfSpanZ * 2) / rect.height;
+    const next = computeViewWindow(
+      zoom,
+      {
+        cx: drag.startCx - dxPx * worldPerPxX,
+        cz: drag.startCz - dyPx * worldPerPxZ,
+      },
+      rect.width,
+      rect.height
+    );
+    setPanCenter({ cx: next.cx, cz: next.cz });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (drag.moved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
+    }
+    dragStateRef.current = null;
+    setIsDragging(false);
+  };
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.35 : -0.35;
+    adjustZoom(delta);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length === 2) {
+      const a = e.touches[0];
+      const b = e.touches[1];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      if (dist > 8) {
+        pinchRef.current = { startDist: dist, startZoom: zoom };
+        dragStateRef.current = null;
+        setIsDragging(false);
+        suppressClickRef.current = true;
+      }
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length === 2 && pinchRef.current) {
+      e.preventDefault();
+      const a = e.touches[0];
+      const b = e.touches[1];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      if (dist <= 8) return;
+      const ratio = dist / pinchRef.current.startDist;
+      const next = Math.max(1.0, Math.min(5.0, Number((pinchRef.current.startZoom * ratio).toFixed(2))));
+      setZoom(next);
+      if (next <= 1.01) {
+        setPanCenter({ cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z });
+      } else {
+        const { w, h } = canvasSizeRef.current;
+        setPanCenter((cur) => {
+          const win = computeViewWindow(next, cur, w || 900, h || 650);
+          return { cx: win.cx, cz: win.cz };
+        });
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length < 2 && pinchRef.current) {
+      pinchRef.current = null;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 140);
     }
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (suppressClickRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
-    const wx = WORLD_MIN_X + nx * WORLD_WIDTH_M;
-    const wz = WORLD_MIN_Z + ny * WORLD_HEIGHT_M;
+    const { cx, cz, halfSpanX, halfSpanZ } = computeViewWindow(zoom, panCenter, rect.width, rect.height);
+    const wx = cx - halfSpanX + nx * (halfSpanX * 2);
+    const wz = cz - halfSpanZ + ny * (halfSpanZ * 2);
 
     const pool = WORLD_LANDMARKS.filter((lm) => lm.floor === selectedFloor);
     const searchList = pool.length > 0 ? pool : WORLD_LANDMARKS;
@@ -202,6 +553,10 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
   const totalMetersW = GRID_WIDTH * TILE_SIZE;
   const totalMetersH = GRID_HEIGHT * TILE_SIZE;
 
+  const atlasFrameClass = isFullscreen
+    ? 'fixed inset-0 z-[95] flex flex-col bg-[#080d14] p-2 sm:p-3 gap-2'
+    : 'rounded-xl border border-[#c5a059]/40 bg-[#0e131d] p-2.5 sm:p-3.5 space-y-2.5';
+
   return (
     <div>
       <PageBannerHeader
@@ -219,53 +574,58 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
         }
       />
 
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-10">
+      <div className="mx-auto max-w-[1600px] px-2.5 py-5 sm:px-5 lg:px-6 space-y-8">
         {/* Realm Mechanics Strip */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4">
+        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
             <div className="text-xs text-slate-400">Active Server</div>
-            <div className="mt-1 font-display text-lg font-bold text-[#f6d365]">
+            <div className="mt-0.5 font-display text-lg font-bold text-[#f6d365]">
               {summary?.worldName || 'Eldoria'}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4">
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
             <div className="text-xs text-slate-400">PvP Ruleset</div>
-            <div className="mt-1 font-display text-lg font-bold text-[#fff7e6]">
+            <div className="mt-0.5 font-display text-lg font-bold text-[#fff7e6]">
               {summary?.pvpMode || 'Open PvP'}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4">
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
             <div className="text-xs text-slate-400">Experience / Loot</div>
-            <div className="mt-1 font-mono-num text-lg font-bold text-emerald-300">
+            <div className="mt-0.5 font-mono-num text-lg font-bold text-emerald-300">
               {summary?.xpRate ?? 1}x / {summary?.lootRate ?? 1}x
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4">
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
             <div className="text-xs text-slate-400">World Scale</div>
-            <div className="mt-1 font-mono-num text-lg font-bold text-[#f0ece2]">
+            <div className="mt-0.5 font-mono-num text-lg font-bold text-[#f0ece2]">
               {GRID_WIDTH} × {GRID_HEIGHT} ({FLOOR_IDS.length} Floors)
             </div>
           </div>
         </section>
 
-        {/* Interactive World Map */}
+        {/* Interactive World Map (Edge-to-Edge Atlas) */}
         <section className="space-y-6">
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={atlasFrameClass}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-display font-bold text-[#fff7e6]">
                 <Compass className="h-4 w-4 text-[#f6d365]" />
                 <span>Interactive Continent Atlas</span>
+                {zoom > 1.01 && (
+                  <span className="ml-1 inline-flex items-center gap-1 text-[11px] font-normal text-slate-400">
+                    <Move className="h-3 w-3" /> Drag to pan
+                  </span>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
-                  <Layers className="h-3.5 w-3.5 text-[#c5a059] ml-1.5 mr-0.5" />
+                  <Layers className="h-3.5 w-3.5 text-[#c5a059] ml-1 mr-0.5" />
                   {FLOOR_IDS.map((fid) => (
                     <button
                       key={fid}
                       type="button"
                       onClick={() => setSelectedFloor(fid)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         selectedFloor === fid
                           ? 'bg-[#c5a059] text-[#090c12]'
                           : 'text-slate-300 hover:text-white'
@@ -274,6 +634,42 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                       {FLOOR_LABELS[fid]}
                     </button>
                   ))}
+                </div>
+
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
+                  <button
+                    type="button"
+                    onClick={handleResetFullWorld}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      zoom <= 1.01
+                        ? 'bg-[#f6d365] text-[#090c12]'
+                        : 'text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Globe className="h-3 w-3" />
+                    <span>Full World</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(-0.45)}
+                    disabled={zoom <= 1.0}
+                    aria-label="Zoom out atlas"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-10 text-center font-mono-num text-[11px] text-[#f6d365]">
+                    {zoom.toFixed(1)}x
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustZoom(0.45)}
+                    disabled={zoom >= 5.0}
+                    aria-label="Zoom in atlas"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
                 </div>
 
                 <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
@@ -294,24 +690,51 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                   />
                   <span>Spawns</span>
                 </label>
+
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreen((v) => !v)}
+                  aria-label={isFullscreen ? 'Exit fullscreen atlas' : 'Expand atlas fullscreen'}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#c5a059]/45 bg-[#121926] px-2 text-[11px] font-semibold text-[#f6d365] hover:bg-[#1c2638]"
+                >
+                  {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+                </button>
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-lg border border-slate-800 bg-[#070a10]">
+            <div
+              ref={canvasWrapRef}
+              className={`relative w-full overflow-hidden rounded-lg border border-[#c5a059]/45 shadow-inner ${
+                isFullscreen ? 'flex-1 min-h-0' : 'h-[62vh] sm:h-[74vh] lg:h-[min(82vh,880px)]'
+              }`}
+              style={{ backgroundColor: getAtlasBackdropColor(selectedFloor) }}
+            >
               <canvas
                 ref={canvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                onTouchCancel={handleTouchEnd}
+                onWheel={handleCanvasWheel}
                 onClick={handleCanvasClick}
-                className="w-full aspect-[337/112] block cursor-crosshair"
+                className={`block h-full w-full touch-none select-none ${
+                  isDragging ? 'cursor-grabbing' : zoom > 1.01 ? 'cursor-grab' : 'cursor-crosshair'
+                }`}
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-400">
-              <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#f6d365]" /> Selected Landmark
+                  <span className="h-2.5 w-2.5 rotate-45 bg-[#fde047] border border-amber-800" /> Landmark
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#38bdf8]" /> Citizen NPC
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#38bdf8]" /> NPC / Cluster
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#f97316]" /> Hunting Spawn
@@ -319,15 +742,18 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#f43f5e]" /> World Boss
                 </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#f8d78b]" /> Road to Egypt
+                </span>
               </div>
-              <span className="font-mono-num text-slate-400">
-                West Harbor (-136m) → Eldoria (0m) → Port Solis (+170m) → Aetherport (+400m) → Darkwood (+538m)
+              <span className="font-mono-num text-[10.5px] text-slate-400">
+                Pinch / scroll to zoom · drag to pan · zoom in for small labels &amp; individual pins
               </span>
             </div>
           </div>
 
           {/* Selected Landmark & Directory */}
-          <div className="grid gap-6 lg:grid-cols-12 items-start">
+          <div className="grid gap-5 lg:grid-cols-12 items-start">
             <div className="lg:col-span-4 rounded-xl border border-[#c5a059]/35 bg-[#0e131d] p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs uppercase tracking-wider text-[#c5a059]">

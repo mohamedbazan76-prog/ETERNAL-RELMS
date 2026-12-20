@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Compass,
   Flag,
+  Globe,
   GripVertical,
   Map as MapIcon,
   Maximize2,
@@ -43,8 +44,17 @@ import {
   normalizeFloor,
   worldToGrid,
   type LandmarkCategory,
-  type TileKind,
 } from '../shared/worldGrid';
+import {
+  ATLAS_REGION_LABELS,
+  clusterScreenPoints,
+  drawCompassRose,
+  drawLabelsWithCollision,
+  drawParchmentBorder,
+  getAtlasBackdropColor,
+  getAtlasTerrainCanvas,
+  type LabelPlacementItem,
+} from '../game/atlasRenderer';
 
 export interface CustomMapFlag {
   id: string;
@@ -81,9 +91,10 @@ interface MinimapOverlayProps {
 }
 
 const WORLD_WIDTH_METERS = GRID_WIDTH * TILE_SIZE; // 674m (-136..538)
-const WORLD_HEIGHT_METERS = GRID_HEIGHT * TILE_SIZE; // 224m (-112..112)
+const WORLD_HEIGHT_METERS = GRID_HEIGHT * TILE_SIZE; // 672m (-560..112)
 const WORLD_CENTER_X = (WORLD_MIN_X + WORLD_MAX_X) / 2; // 201
-const WORLD_CENTER_Z = (WORLD_MIN_Z + WORLD_MAX_Z) / 2; // 0
+const WORLD_CENTER_Z = (WORLD_MIN_Z + WORLD_MAX_Z) / 2; // -224
+const TACTICAL_MINI_SPAN = 224;
 const ZOOM_LEVELS = [1.0, 1.55, 2.2, 3.0];
 
 const FLOOR_TABS: { floor: FloorId; label: string; short: string }[] = [
@@ -92,19 +103,6 @@ const FLOOR_TABS: { floor: FloorId; label: string; short: string }[] = [
   { floor: -2, label: 'Deep (-2)', short: '-2' },
   { floor: -3, label: 'Abyss (-3)', short: '-3' },
 ];
-
-const TILE_COLORS: Record<TileKind, string> = {
-  cobble: '#848078',
-  floor_wood: '#755336',
-  grass: '#2d5736',
-  dirt: '#6d5137',
-  sandstone: '#918569',
-  basalt: '#3c3844',
-  stairs: '#f59e0b',
-  wall: '#141820',
-  water: '#1d4f8a',
-  tree: '#163820',
-};
 
 const LANDMARK_COLOR: Record<LandmarkCategory, string> = {
   temple: '#facc15',
@@ -121,45 +119,8 @@ const LANDMARK_COLOR: Record<LandmarkCategory, string> = {
   harbor: '#38bdf8',
 };
 
-const terrainCanvasCache = new Map<FloorId, HTMLCanvasElement>();
-
 function getTerrainCanvas(floor: FloorId): HTMLCanvasElement {
-  const f = normalizeFloor(floor);
-  const cached = terrainCanvasCache.get(f);
-  if (cached) return cached;
-
-  const scale = 2; // 440x224 crisp tile-grid texture
-  const canvas = document.createElement('canvas');
-  canvas.width = GRID_WIDTH * scale;
-  canvas.height = GRID_HEIGHT * scale;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  const cells = getGridCells(f);
-  for (let gz = 0; gz < GRID_HEIGHT; gz++) {
-    for (let gx = 0; gx < GRID_WIDTH; gx++) {
-      const cell = cells[gz * GRID_WIDTH + gx];
-      if (!cell) continue;
-      ctx.fillStyle = TILE_COLORS[cell.kind] || '#2d5736';
-      ctx.fillRect(gx * scale, gz * scale, scale, scale);
-
-      if (cell.walkable && cell.level === 1 && cell.kind !== 'stairs') {
-        ctx.fillStyle = 'rgba(255, 240, 195, 0.14)';
-        ctx.fillRect(gx * scale, gz * scale, scale, scale);
-      } else if (cell.walkable && cell.level === -1 && cell.kind !== 'stairs') {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-        ctx.fillRect(gx * scale, gz * scale, scale, scale);
-      }
-
-      if (cell.kind === 'wall') {
-        ctx.fillStyle = f < 0 ? 'rgba(100, 116, 139, 0.14)' : 'rgba(148, 163, 184, 0.18)';
-        ctx.fillRect(gx * scale, gz * scale, scale, 1);
-      }
-    }
-  }
-
-  terrainCanvasCache.set(f, canvas);
-  return canvas;
+  return getAtlasTerrainCanvas(floor);
 }
 
 function revealTileRect(mask: Uint8Array, tx1: number, tz1: number, tx2: number, tz2: number) {
@@ -308,13 +269,25 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
   };
   const [zoomIdx, setZoomIdx] = useState(2); // 2.2x default tactical zone view
   const [fullZoom, setFullZoom] = useState(1.0);
+  const [fullPan, setFullPan] = useState<{ cx: number; cz: number } | null>(null);
+  const [fullDragging, setFullDragging] = useState(false);
   const [inspectFloor, setInspectFloor] = useState<FloorId>(activePlayerFloor);
   const [flagMode, setFlagMode] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [flags, setFlags] = useState<CustomMapFlag[]>(() => loadFlags(characterId));
   const [hoverInfo, setHoverInfo] = useState<{ x: number; z: number; label: string } | null>(null);
   const [fullHoverInfo, setFullHoverInfo] = useState<{ x: number; z: number; label: string } | null>(null);
   const touchTapRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
+  const fullPinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const fullDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startCx: number;
+    startCz: number;
+    moved: boolean;
+  } | null>(null);
 
   // Sync explored masks & flags when switching character/account
   useEffect(() => {
@@ -329,9 +302,13 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
     lastRevealTileRef.current = '';
   }, [characterId]);
 
-  // Keep modal inspection floor synced when entering a new floor or opening world map
+  // Keep modal inspection floor synced and start on Full World fit-to-screen when opened
   useEffect(() => {
     setInspectFloor(activePlayerFloor);
+    if (worldMapOpen) {
+      setFullZoom(1.0);
+      setFullPan(null);
+    }
   }, [activePlayerFloor, worldMapOpen]);
 
   const getFloorMask = useCallback(
@@ -446,35 +423,43 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
 
   const computeViewport = useCallback(
     (zoom: number, centerOnPlayer: boolean, isFullMap: boolean, canvasW: number, canvasH: number) => {
-      const aspect = Math.max(0.4, canvasH / Math.max(1, canvasW));
+      const safeW = Math.max(1, canvasW);
+      const safeH = Math.max(1, canvasH);
+      const aspectHOverW = Math.max(0.35, safeH / safeW);
+      const zVal = Math.max(1.0, zoom);
       let halfSpanX: number;
       let halfSpanZ: number;
 
       if (isFullMap) {
-        halfSpanX = (WORLD_WIDTH_METERS * 0.5) / Math.max(1, zoom);
-        halfSpanZ = halfSpanX * aspect;
+        // Fit the entire continent width AND height inside the canvas at zoom = 1.0
+        const fitWidth = Math.max(WORLD_WIDTH_METERS, WORLD_HEIGHT_METERS / aspectHOverW);
+        halfSpanX = (fitWidth * 0.5) / zVal;
+        halfSpanZ = halfSpanX * aspectHOverW;
       } else {
-        halfSpanX = (WORLD_HEIGHT_METERS * 0.5) / Math.max(1, zoom);
-        halfSpanZ = halfSpanX * aspect;
+        halfSpanX = (TACTICAL_MINI_SPAN * 0.5) / zVal;
+        halfSpanZ = halfSpanX * aspectHOverW;
       }
 
+      const desiredX = isFullMap && fullPan ? fullPan.cx : centerOnPlayer ? playerX : WORLD_CENTER_X;
+      const desiredZ = isFullMap && fullPan ? fullPan.cz : centerOnPlayer ? playerZ : WORLD_CENTER_Z;
+
       let cx: number;
-      if (halfSpanX * 2 >= WORLD_WIDTH_METERS || !centerOnPlayer) {
+      if (halfSpanX * 2 >= WORLD_WIDTH_METERS || (isFullMap && !fullPan && !centerOnPlayer)) {
         cx = WORLD_CENTER_X;
       } else {
-        cx = Math.max(WORLD_MIN_X + halfSpanX, Math.min(WORLD_MAX_X - halfSpanX, playerX));
+        cx = Math.max(WORLD_MIN_X + halfSpanX, Math.min(WORLD_MAX_X - halfSpanX, desiredX));
       }
 
       let cz: number;
-      if (halfSpanZ * 2 >= WORLD_HEIGHT_METERS || !centerOnPlayer) {
+      if (halfSpanZ * 2 >= WORLD_HEIGHT_METERS || (isFullMap && !fullPan && !centerOnPlayer)) {
         cz = WORLD_CENTER_Z;
       } else {
-        cz = Math.max(WORLD_MIN_Z + halfSpanZ, Math.min(WORLD_MAX_Z - halfSpanZ, playerZ));
+        cz = Math.max(WORLD_MIN_Z + halfSpanZ, Math.min(WORLD_MAX_Z - halfSpanZ, desiredZ));
       }
 
       return { cx, cz, halfSpanX, halfSpanZ };
     },
-    [playerX, playerZ]
+    [playerX, playerZ, fullPan]
   );
 
   // Track minimap/worldmap canvas CSS sizes without forcing per-tick layout reflows
@@ -559,17 +544,17 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
         py: ((wz - minZ) / spanZ) * h,
       });
 
-      // 1. Background fill
-      ctx.fillStyle = '#0a0e14';
+      // 1. Living ocean / cavern backdrop fill (no dead black margins)
+      ctx.fillStyle = getAtlasBackdropColor(activeFloor);
       ctx.fillRect(0, 0, w, h);
 
-      // 2. Blit cached terrain bitmap cropped to active viewport (1:1 aspect ratio)
+      // 2. Blit cached rich cartographic terrain bitmap cropped to active viewport (1:1 aspect ratio)
       const terrain = getTerrainCanvas(activeFloor);
       const sx = ((minX - WORLD_MIN_X) / WORLD_WIDTH_METERS) * terrain.width;
       const sy = ((minZ - WORLD_MIN_Z) / WORLD_HEIGHT_METERS) * terrain.height;
       const sw = (spanX / WORLD_WIDTH_METERS) * terrain.width;
       const sh = (spanZ / WORLD_HEIGHT_METERS) * terrain.height;
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = true;
       ctx.drawImage(terrain, sx, sy, sw, sh, 0, 0, w, h);
 
       // 3. Blit Fog-of-War layer for active floor
@@ -579,7 +564,6 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
       const fw = (spanX / WORLD_WIDTH_METERS) * fogCanvas.width;
       const fh = (spanZ / WORLD_HEIGHT_METERS) * fogCanvas.height;
       ctx.drawImage(fogCanvas, fx, fy, fw, fh, 0, 0, w, h);
-      ctx.imageSmoothingEnabled = true;
 
       // 4. Active A* Auto-Walk Path & Destination Waypoint (when viewing player's floor)
       if (activeFloor === activePlayerFloor && activeWalkPath.length > 0) {
@@ -612,31 +596,34 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
       }
 
       // 4b. Stair Portals on active floor (amber ▲ up / ▼ down triangles)
-      for (const stair of getWorldStairs(activeFloor)) {
-        const pt = worldToPx(stair.fromX, stair.fromZ);
-        if (pt.px < -12 || pt.px > w + 12 || pt.py < -12 || pt.py > h + 12) continue;
-        ctx.save();
+      {
         const r = isFullMap ? 4.8 : 3.6;
         ctx.fillStyle = '#f59e0b';
         ctx.strokeStyle = '#090d14';
         ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        if (stair.direction === 'down') {
-          ctx.moveTo(pt.px - r, pt.py - r * 0.7);
-          ctx.lineTo(pt.px + r, pt.py - r * 0.7);
-          ctx.lineTo(pt.px, pt.py + r);
-        } else {
-          ctx.moveTo(pt.px, pt.py - r);
-          ctx.lineTo(pt.px + r, pt.py + r * 0.7);
-          ctx.lineTo(pt.px - r, pt.py + r * 0.7);
+        for (const stair of getWorldStairs(activeFloor)) {
+          const pt = worldToPx(stair.fromX, stair.fromZ);
+          if (pt.px < -12 || pt.px > w + 12 || pt.py < -12 || pt.py > h + 12) continue;
+          ctx.beginPath();
+          if (stair.direction === 'down') {
+            ctx.moveTo(pt.px - r, pt.py - r * 0.7);
+            ctx.lineTo(pt.px + r, pt.py - r * 0.7);
+            ctx.lineTo(pt.px, pt.py + r);
+          } else {
+            ctx.moveTo(pt.px, pt.py - r);
+            ctx.lineTo(pt.px + r, pt.py + r * 0.7);
+            ctx.lineTo(pt.px - r, pt.py + r * 0.7);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
         }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
       }
 
-      // 5. Key Landmarks on active floor
+      // 5. Key Landmarks & importance-tiered collision-free labels on active floor
+      const mapLabelItems: LabelPlacementItem[] = [];
+      const avoidLabelBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
+
       for (const lm of WORLD_LANDMARKS) {
         if (lm.floor !== activeFloor) continue;
         const pt = worldToPx(lm.x, lm.z);
@@ -657,93 +644,169 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
-
-        const label = isFullMap && zoom >= 1.45 ? lm.name : lm.shortLabel;
-        ctx.font = isFullMap ? '600 9.5px sans-serif' : '600 8.5px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = 'rgba(7, 10, 16, 0.92)';
-        ctx.strokeText(label, pt.px, pt.py - r - 2);
-        ctx.fillStyle = inCurrentZone || isFullMap ? '#f8fafc' : '#cbd5e1';
-        ctx.fillText(label, pt.px, pt.py - r - 2);
         ctx.restore();
+
+        if (!isFullMap || zoom >= 1.5 || activeFloor < 0) {
+          mapLabelItems.push({
+            text: isFullMap && zoom >= 2.0 ? lm.name : lm.shortLabel,
+            px: pt.px,
+            py: pt.py - r - 7,
+            kind: 'landmark',
+            priority: inCurrentZone ? 58 : 42,
+            color: inCurrentZone || isFullMap ? '#f8fafc' : '#cbd5e1',
+            fontSize: isFullMap ? 9.5 : 8.5,
+          });
+        }
       }
 
-      // 6. NPCs on active floor (Blue markers)
-      for (const npc of WORLD_NPCS) {
-        if (npc.floor !== activeFloor) continue;
-        const pt = worldToPx(npc.x, npc.z);
-        if (pt.px < -8 || pt.px > w + 8 || pt.py < -8 || pt.py > h + 8) continue;
-        ctx.save();
-        ctx.fillStyle = '#3b82f6';
-        ctx.strokeStyle = '#dbeafe';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(pt.px, pt.py, isFullMap ? 3.8 : 3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
+      // 5b. Tiered City & Region Labels on Full World Map (Surface Floor 0)
+      if (isFullMap && activeFloor === 0) {
+        const mobileScale = w < 500 ? 0.85 : 1.0;
+        for (const lbl of ATLAS_REGION_LABELS) {
+          if (lbl.minZoom && zoom < lbl.minZoom) continue;
+          const pt = worldToPx(lbl.x, lbl.z);
+          mapLabelItems.push({
+            text: lbl.name,
+            sub: lbl.kind === 'city' ? lbl.sub : undefined,
+            px: pt.px,
+            py: pt.py,
+            kind: lbl.kind,
+            priority: lbl.priority,
+            color: lbl.accent || (lbl.kind === 'city' ? '#fde68a' : '#e2e8f0'),
+            subColor: lbl.sub?.includes('Safe') ? '#6ee7b7' : '#fcd34d',
+            fontSize: Math.round(
+              (lbl.kind === 'city' ? 14 : lbl.kind === 'region' ? 10.5 : 9.2) * mobileScale
+            ),
+          });
+        }
+      }
+
+      // 6. NPCs on active floor (clustered on Full World view when zoomed out so labels stay crisp)
+      {
+        const npcPts: { data: string; px: number; py: number }[] = [];
+        for (const npc of WORLD_NPCS) {
+          if (npc.floor !== activeFloor) continue;
+          const pt = worldToPx(npc.x, npc.z);
+          if (pt.px < -10 || pt.px > w + 10 || pt.py < -10 || pt.py > h + 10) continue;
+          npcPts.push({ data: npc.name, px: pt.px, py: pt.py });
+        }
+        const npcCell = isFullMap && zoom < 1.9 ? (zoom < 1.4 ? 22 : 14) : 0;
+        const clusters = clusterScreenPoints(npcPts, npcCell);
+        for (const cl of clusters) {
+          if (cl.items.length > 1 && npcCell > 0) {
+            const r = Math.min(8, 4.6 + Math.log2(cl.items.length) * 1.2);
+            ctx.beginPath();
+            ctx.arc(cl.px, cl.py, r, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(14, 165, 233, 0.9)';
+            ctx.fill();
+            ctx.strokeStyle = '#090d14';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            ctx.font = '700 8px ui-sans-serif, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#f0f9ff';
+            ctx.fillText(String(cl.items.length), cl.px, cl.py + 0.5);
+          } else {
+            const npcR = isFullMap ? 3.5 : 2.8;
+            ctx.beginPath();
+            ctx.arc(cl.px, cl.py, npcR, 0, Math.PI * 2);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fill();
+            ctx.strokeStyle = '#090d14';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Draw collision-free outlined labels after icons (reserve compass corner on full map)
+      if (isFullMap) {
+        const cr = Math.max(18, Math.min(28, w * 0.036));
+        const cxR = w - cr - 18;
+        const cyR = h - cr - 18;
+        avoidLabelBoxes.push({
+          x1: cxR - cr - 12,
+          y1: cyR - cr - 22,
+          x2: cxR + cr + 12,
+          y2: cyR + cr + 12,
+        });
+      }
+      if (mapLabelItems.length > 0) {
+        drawLabelsWithCollision(ctx, mapLabelItems, avoidLabelBoxes, w, h);
       }
 
       // 7. World Loot Bags on active floor
+      ctx.fillStyle = '#f59e0b';
       for (const bag of lootBags) {
         if (normalizeFloor(bag.floor) !== activeFloor) continue;
         const pt = worldToPx(bag.x, bag.z);
         if (pt.px < -6 || pt.px > w + 6 || pt.py < -6 || pt.py > h + 6) continue;
-        ctx.fillStyle = '#f59e0b';
         ctx.fillRect(pt.px - 2, pt.py - 2, 4, 4);
       }
 
       // 8. Nearby Alive Monsters on active floor
-      for (const m of monsters) {
-        if (m.state === 'dead' || normalizeFloor(m.floor) !== activeFloor) continue;
-        const pt = worldToPx(m.x, m.z);
-        if (pt.px < -6 || pt.px > w + 6 || pt.py < -6 || pt.py > h + 6) continue;
-        const isTarget = m.id === targetId;
-
-        ctx.save();
-        if (isTarget) {
-          ctx.beginPath();
-          ctx.arc(pt.px, pt.py, isFullMap ? 7 : 5.5, 0, Math.PI * 2);
-          ctx.strokeStyle = '#fca5a5';
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-        }
-        ctx.beginPath();
-        ctx.arc(pt.px, pt.py, isTarget ? (isFullMap ? 4 : 3.2) : isFullMap ? 3 : 2.3, 0, Math.PI * 2);
-        ctx.fillStyle = isTarget ? '#ff2d2d' : '#ef4444';
-        ctx.fill();
+      {
+        const baseR = isFullMap ? 3 : 2.3;
+        const targetR = isFullMap ? 4 : 3.2;
+        const ringR = isFullMap ? 7 : 5.5;
+        ctx.fillStyle = '#ef4444';
         ctx.strokeStyle = '#14070a';
         ctx.lineWidth = 0.9;
-        ctx.stroke();
-        ctx.restore();
+        for (const m of monsters) {
+          if (m.state === 'dead' || normalizeFloor(m.floor) !== activeFloor) continue;
+          const pt = worldToPx(m.x, m.z);
+          if (pt.px < -6 || pt.px > w + 6 || pt.py < -6 || pt.py > h + 6) continue;
+          if (m.id === targetId) {
+            ctx.beginPath();
+            ctx.arc(pt.px, pt.py, ringR, 0, Math.PI * 2);
+            ctx.strokeStyle = '#fca5a5';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(pt.px, pt.py, targetR, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff2d2d';
+            ctx.fill();
+            ctx.strokeStyle = '#14070a';
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+            ctx.fillStyle = '#ef4444';
+          } else {
+            ctx.beginPath();
+            ctx.arc(pt.px, pt.py, baseR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
       }
 
       // 9. Other Online Players on active floor
-      for (const pl of players) {
-        if (pl.id === characterId || normalizeFloor(pl.floor) !== activeFloor) continue;
-        const pt = worldToPx(pl.x, pl.z);
-        if (pt.px < -6 || pt.px > w + 6 || pt.py < -6 || pt.py > h + 6) continue;
-        const isParty = partyIds.has(pl.id);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(pt.px, pt.py, isFullMap ? 4.2 : 3.1, 0, Math.PI * 2);
-        ctx.fillStyle = isParty ? '#ffffff' : '#38bdf8';
-        ctx.fill();
+      {
+        const plR = isFullMap ? 4.2 : 3.1;
         ctx.strokeStyle = '#0a0f18';
         ctx.lineWidth = 1.2;
-        ctx.stroke();
-        if (isFullMap && isParty) {
-          ctx.font = '600 9.5px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.strokeStyle = 'rgba(7,10,16,0.9)';
-          ctx.lineWidth = 2.4;
-          ctx.strokeText(pl.name, pt.px, pt.py - 6);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillText(pl.name, pt.px, pt.py - 6);
+        for (const pl of players) {
+          if (pl.id === characterId || normalizeFloor(pl.floor) !== activeFloor) continue;
+          const pt = worldToPx(pl.x, pl.z);
+          if (pt.px < -6 || pt.px > w + 6 || pt.py < -6 || pt.py > h + 6) continue;
+          const isParty = partyIds.has(pl.id);
+          ctx.beginPath();
+          ctx.arc(pt.px, pt.py, plR, 0, Math.PI * 2);
+          ctx.fillStyle = isParty ? '#ffffff' : '#38bdf8';
+          ctx.fill();
+          ctx.stroke();
+          if (isFullMap && isParty) {
+            ctx.font = '600 9.5px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.strokeStyle = 'rgba(7,10,16,0.9)';
+            ctx.lineWidth = 2.4;
+            ctx.strokeText(pl.name, pt.px, pt.py - 6);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(pl.name, pt.px, pt.py - 6);
+            ctx.strokeStyle = '#0a0f18';
+            ctx.lineWidth = 1.2;
+          }
         }
-        ctx.restore();
       }
 
       // 10. Custom Player-Placed Map Flags on active floor
@@ -869,17 +932,23 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
         ctx.restore();
       }
 
-      // 12. Subtle North compass tick at top-center
-      ctx.save();
-      ctx.font = '700 9px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.strokeStyle = 'rgba(7,10,16,0.9)';
-      ctx.lineWidth = 2.5;
-      ctx.strokeText('N', w / 2, 3);
-      ctx.fillStyle = '#f6d365';
-      ctx.fillText('N', w / 2, 3);
-      ctx.restore();
+      // 12. Parchment-style cartographic border & compass rose
+      drawParchmentBorder(ctx, w, h, isFullMap);
+      if (isFullMap) {
+        const cr = Math.max(18, Math.min(28, w * 0.036));
+        drawCompassRose(ctx, w - cr - 18, h - cr - 18, cr);
+      } else {
+        ctx.save();
+        ctx.font = '700 9px Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.strokeStyle = 'rgba(7,10,16,0.92)';
+        ctx.lineWidth = 2.6;
+        ctx.strokeText('N', w / 2, 5);
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText('N', w / 2, 5);
+        ctx.restore();
+      }
 
       ctx.restore();
     },
@@ -944,12 +1013,12 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
     };
   }, [collapsed, worldMapOpen, zoomIdx, fullZoom, inspectFloor, renderMapCanvas]);
 
-  // Immediate crisp redraw when opening full map, toggling floor tabs, or changing zoom
+  // Immediate crisp redraw when opening full map, toggling floor tabs, panning, or changing zoom
   useEffect(() => {
     if (!worldMapOpen) return;
     lastDrawAtRef.current = performance.now();
     pulseRenderRef.current();
-  }, [worldMapOpen, inspectFloor, fullZoom]);
+  }, [worldMapOpen, inspectFloor, fullZoom, fullPan]);
 
   // Lightweight pulsing ring redraw on canvas while a quest target is tracked
   useEffect(() => {
@@ -1108,6 +1177,93 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
     });
   };
 
+  const handleFullPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.stopPropagation();
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const { cx, cz } = computeViewport(
+      fullZoom,
+      fullZoom > 1.05 && inspectFloor === activePlayerFloor,
+      true,
+      el.clientWidth || 500,
+      el.clientHeight || 500
+    );
+    fullDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startCx: cx,
+      startCz: cz,
+      moved: false,
+    };
+    setFullDragging(true);
+  };
+
+  const handleFullPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = fullDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      const dxPx = e.clientX - drag.startClientX;
+      const dyPx = e.clientY - drag.startClientY;
+      if (Math.hypot(dxPx, dyPx) > 6) {
+        drag.moved = true;
+      }
+      if (drag.moved && fullZoom > 1.01) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const { halfSpanX, halfSpanZ } = computeViewport(fullZoom, false, true, rect.width, rect.height);
+          const worldPerPxX = (halfSpanX * 2) / rect.width;
+          const worldPerPxZ = (halfSpanZ * 2) / rect.height;
+          const nextCx = Math.max(
+            WORLD_MIN_X + halfSpanX,
+            Math.min(WORLD_MAX_X - halfSpanX, drag.startCx - dxPx * worldPerPxX)
+          );
+          const nextCz = Math.max(
+            WORLD_MIN_Z + halfSpanZ,
+            Math.min(WORLD_MAX_Z - halfSpanZ, drag.startCz - dyPx * worldPerPxZ)
+          );
+          setFullPan({ cx: nextCx, cz: nextCz });
+        }
+      }
+    }
+    const coords = clientToWorld(e.currentTarget, e.clientX, e.clientY, fullZoom, fullZoom > 1.05, true, inspectFloor);
+    if (!coords) {
+      setFullHoverInfo(null);
+      return;
+    }
+    setFullHoverInfo({
+      x: Math.round(coords.x),
+      z: Math.round(coords.z),
+      label: getLandmarkAt(coords.x, coords.z, inspectFloor),
+    });
+  };
+
+  const handleFullPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = fullDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (drag.moved) {
+      suppressClickUntilRef.current = performance.now() + 260;
+    }
+    fullDragRef.current = null;
+    setFullDragging(false);
+  };
+
+  const handleFullWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const delta = e.deltaY < 0 ? 0.45 : -0.45;
+    setFullZoom((prev) => {
+      const next = Math.max(1.0, Math.min(5.0, Number((prev + delta).toFixed(2))));
+      if (next <= 1.01) setFullPan(null);
+      return next;
+    });
+  };
+
   const handleFullClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
     if (performance.now() < suppressClickUntilRef.current) return;
@@ -1125,18 +1281,51 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
 
   const handleFullTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
-    if (e.touches.length === 1) {
+    if (e.touches.length === 2) {
+      const a = e.touches[0];
+      const b = e.touches[1];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      if (dist > 8) {
+        fullPinchRef.current = { startDist: dist, startZoom: fullZoom };
+        fullDragRef.current = null;
+        touchTapRef.current = null;
+        setFullDragging(false);
+        suppressClickUntilRef.current = performance.now() + 500;
+      }
+    } else if (e.touches.length === 1) {
       touchTapRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+  };
+
+  const handleFullTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    e.stopPropagation();
+    if (e.touches.length === 2 && fullPinchRef.current) {
+      const a = e.touches[0];
+      const b = e.touches[1];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      if (dist <= 8) return;
+      const ratio = dist / fullPinchRef.current.startDist;
+      const next = Math.max(1.0, Math.min(5.0, Number((fullPinchRef.current.startZoom * ratio).toFixed(2))));
+      setFullZoom(next);
+      if (next <= 1.01) setFullPan(null);
+      suppressClickUntilRef.current = performance.now() + 450;
     }
   };
 
   const handleFullTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
+    if (fullPinchRef.current) {
+      if (e.touches.length < 2) {
+        fullPinchRef.current = null;
+        suppressClickUntilRef.current = performance.now() + 300;
+      }
+      return;
+    }
     const start = touchTapRef.current;
     touchTapRef.current = null;
     if (!start || e.changedTouches.length === 0) return;
     const t = e.changedTouches[0];
-    if (Math.hypot(t.clientX - start.x, t.clientY - start.y) <= 12) {
+    if (Math.hypot(t.clientX - start.x, t.clientY - start.y) <= 10 && performance.now() >= suppressClickUntilRef.current) {
       suppressClickUntilRef.current = performance.now() + 450;
       triggerMapPoint(e.currentTarget, t.clientX, t.clientY, fullZoom, fullZoom > 1.05, true, inspectFloor, false);
     }
@@ -1147,19 +1336,6 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
     e.stopPropagation();
     const coords = clientToWorld(e.currentTarget, e.clientX, e.clientY, fullZoom, fullZoom > 1.05, true, inspectFloor);
     if (coords) toggleFlagAt(coords.x, coords.z, inspectFloor);
-  };
-
-  const handleFullMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const coords = clientToWorld(e.currentTarget, e.clientX, e.clientY, fullZoom, fullZoom > 1.05, true, inspectFloor);
-    if (!coords) {
-      setFullHoverInfo(null);
-      return;
-    }
-    setFullHoverInfo({
-      x: Math.round(coords.x),
-      z: Math.round(coords.z),
-      label: getLandmarkAt(coords.x, coords.z, inspectFloor),
-    });
   };
 
   const nearbyMonsterCount = useMemo(
@@ -1388,10 +1564,10 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
           miniCard
         ))}
 
-      {/* FULL ZOOMABLE WORLD MAP MODAL (Ctrl+M / M / Expand) */}
+      {/* FULL-SCREEN ZOOMABLE WORLD MAP MODAL (Ctrl+M / M / Expand) */}
       {worldMapOpen && (
         <div
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/82 p-3 sm:p-5 touch-none"
+          className="fixed inset-0 z-[90] flex flex-col bg-[#070d16] touch-none"
           onClick={() => onSetWorldMapOpen(false)}
           onTouchStart={(e) => e.stopPropagation()}
           onTouchMove={(e) => e.stopPropagation()}
@@ -1400,19 +1576,19 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
           onWheel={(e) => e.stopPropagation()}
         >
           <div
-            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#b8914c]/55 bg-[#0d121a] shadow-2xl"
+            className="flex h-full w-full flex-col overflow-hidden bg-[#0b121c]"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Modal Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#b8914c]/30 px-4 py-2.5">
-              <div className="flex items-center gap-2.5">
-                <MapIcon className="h-5 w-5 text-[#f6d365]" />
-                <div>
-                  <h2 className="font-display text-base font-bold text-[#f6d365]">
-                    Eternal Realms Multi-Floor Automap
+            {/* Compact Full-Screen Modal Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#b8914c]/35 bg-[#0d121a] px-3 py-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <MapIcon className="h-4.5 w-4.5 shrink-0 text-[#f6d365]" />
+                <div className="min-w-0">
+                  <h2 className="truncate font-display text-sm sm:text-base font-bold text-[#f6d365] leading-tight">
+                    Eternal Realms Atlas
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    Surface (Eldoria, Port Solis, Aetherport &amp; Darkwood) and Subterranean Floors -1 to -3
+                  <p className="hidden sm:block truncate text-[10.5px] text-slate-400">
+                    Eldoria, Port Solis, Aetherport, Darkwood, North Desert &amp; Egypt · Floors 0 to -3
                   </p>
                 </div>
               </div>
@@ -1439,7 +1615,29 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setFullZoom((z) => Math.max(1.0, Number((z - 0.45).toFixed(2))))}
+                  onClick={() => {
+                    setFullZoom(1.0);
+                    setFullPan(null);
+                  }}
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-semibold whitespace-nowrap ${
+                    fullZoom <= 1.01
+                      ? 'border-[#f6d365] bg-[#f6d365] text-[#0d1117]'
+                      : 'border-slate-700 bg-[#151e2c] text-slate-200 hover:bg-[#1e2a3d]'
+                  }`}
+                  title="Fit entire world on screen"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Full World</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFullZoom((z) => {
+                      const next = Math.max(1.0, Number((z - 0.45).toFixed(2)));
+                      if (next <= 1.01) setFullPan(null);
+                      return next;
+                    })
+                  }
                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#151e2c] text-slate-200 hover:bg-[#1e2a3d]"
                   aria-label="Zoom out world map"
                 >
@@ -1450,7 +1648,7 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setFullZoom((z) => Math.min(2.8, Number((z + 0.45).toFixed(2))))}
+                  onClick={() => setFullZoom((z) => Math.min(5.0, Number((z + 0.45).toFixed(2))))}
                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#151e2c] text-slate-200 hover:bg-[#1e2a3d]"
                   aria-label="Zoom in world map"
                 >
@@ -1479,54 +1677,79 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
               </div>
             </div>
 
-            {/* Modal Body: Rectangular Map Canvas + Quick-Walk Landmarks Sidebar */}
-            <div className="flex flex-1 flex-col md:flex-row overflow-hidden">
-              <div className="relative flex flex-1 items-center justify-center bg-[#070a10] p-3">
-                <div className="relative aspect-[220/112] w-full max-w-[660px] overflow-hidden rounded-xl border border-[#b8914c]/40">
-                  <canvas
-                    ref={fullCanvasRef}
-                    onClick={handleFullClick}
-                    onTouchStart={handleFullTouchStart}
-                    onTouchMove={(e) => e.stopPropagation()}
-                    onTouchEnd={handleFullTouchEnd}
-                    onContextMenu={handleFullContextMenu}
-                    onMouseMove={handleFullMove}
-                    onMouseLeave={() => setFullHoverInfo(null)}
-                    className={`h-full w-full block touch-none ${flagMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
-                  />
-                  {fullHoverInfo && (
-                    <div className="pointer-events-none absolute top-2 left-2 rounded-md border border-[#b8914c]/40 bg-[#0b1019]/92 px-2.5 py-1 text-xs text-slate-100">
-                      <span className="font-semibold text-[#f6d365]">{fullHoverInfo.label}</span>
-                      <span className="ml-2 font-mono-num text-slate-400">
-                        ({fullHoverInfo.x}, {fullHoverInfo.z}) · Floor {inspectFloor}
-                      </span>
-                    </div>
-                  )}
-                  {inspectFloor !== activePlayerFloor && (
-                    <div className="pointer-events-none absolute top-2 right-2 rounded-md border border-amber-400/50 bg-[#1c160b]/92 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
-                      Inspecting Floor {inspectFloor} (You are on Floor {activePlayerFloor})
-                    </div>
-                  )}
-                  {isAutoWalking && inspectFloor === activePlayerFloor && (
-                    <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between rounded-lg border border-emerald-500/50 bg-emerald-950/90 px-3 py-1.5 text-xs text-emerald-100">
-                      <span className="flex items-center gap-1.5 font-semibold">
-                        <Navigation className="h-3.5 w-3.5 text-emerald-400" />
-                        Auto-walking to marked destination ({activeWalkPath.length} tiles remaining)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onCancelWalk}
-                        className="rounded bg-emerald-800/80 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-emerald-700"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
-                </div>
+            {/* Modal Body: Edge-to-Edge Full-Screen Map Canvas + Collapsible Mobile Directory */}
+            <div className="relative flex flex-1 min-h-0 flex-col md:flex-row overflow-hidden">
+              <div
+                className="relative flex-1 min-h-0 overflow-hidden"
+                style={{ backgroundColor: getAtlasBackdropColor(inspectFloor) }}
+              >
+                <canvas
+                  ref={fullCanvasRef}
+                  onPointerDown={handleFullPointerDown}
+                  onPointerMove={handleFullPointerMove}
+                  onPointerUp={handleFullPointerUp}
+                  onPointerCancel={handleFullPointerUp}
+                  onWheel={handleFullWheel}
+                  onClick={handleFullClick}
+                  onTouchStart={handleFullTouchStart}
+                  onTouchMove={handleFullTouchMove}
+                  onTouchEnd={handleFullTouchEnd}
+                  onTouchCancel={handleFullTouchEnd}
+                  onContextMenu={handleFullContextMenu}
+                  onMouseLeave={() => setFullHoverInfo(null)}
+                  className={`h-full w-full block touch-none select-none ${
+                    flagMode ? 'cursor-crosshair' : fullDragging ? 'cursor-grabbing' : fullZoom > 1.01 ? 'cursor-grab' : 'cursor-pointer'
+                  }`}
+                />
+                {fullHoverInfo && (
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 rounded-md border border-[#b8914c]/45 bg-[#0b1019]/92 px-2.5 py-1 text-xs text-slate-100 shadow-lg">
+                    <span className="font-semibold text-[#f6d365]">{fullHoverInfo.label}</span>
+                    <span className="ml-2 font-mono-num text-slate-400">
+                      ({fullHoverInfo.x}, {fullHoverInfo.z}) · F{inspectFloor}
+                    </span>
+                  </div>
+                )}
+                {inspectFloor !== activePlayerFloor && (
+                  <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-md border border-amber-400/50 bg-[#1c160b]/92 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+                    Inspecting Floor {inspectFloor} (You: F{activePlayerFloor})
+                  </div>
+                )}
+
+                {/* Mobile floating toggle for collapsible Fast Navigation & Legend */}
+                <button
+                  type="button"
+                  data-testid="worldmap-mobile-nav-toggle"
+                  onClick={() => setMobileNavOpen((v) => !v)}
+                  className="md:hidden absolute bottom-3 left-3 z-20 flex items-center gap-1.5 rounded-lg border border-[#c5a059]/65 bg-[#0d121a]/92 px-3 py-2 text-xs font-bold text-[#f6d365] shadow-xl"
+                >
+                  <MapIcon className="h-3.5 w-3.5" />
+                  <span>{mobileNavOpen ? 'Hide Places' : 'Places & Legend'}</span>
+                  {mobileNavOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                </button>
+
+                {isAutoWalking && inspectFloor === activePlayerFloor && (
+                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-950/92 px-3 py-1.5 text-xs text-emerald-100 shadow-xl whitespace-nowrap">
+                    <span className="flex items-center gap-1.5 font-semibold">
+                      <Navigation className="h-3.5 w-3.5 text-emerald-400" />
+                      Walking ({activeWalkPath.length} tiles)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onCancelWalk}
+                      className="rounded bg-emerald-800/80 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-emerald-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {/* Landmark Quick-Walk Directory & Legend */}
-              <div className="flex w-full md:w-64 flex-col justify-between border-t md:border-t-0 md:border-l border-slate-800 bg-[#0b1018] p-3 overflow-y-auto">
+              {/* Landmark Quick-Walk Directory & Legend (collapsible bottom drawer on mobile, slim sidebar on desktop) */}
+              <div
+                className={`${
+                  mobileNavOpen ? 'flex max-h-[54vh]' : 'hidden'
+                } md:flex md:max-h-none md:w-64 w-full flex-col justify-between border-t md:border-t-0 md:border-l border-slate-800 bg-[#0b1018] p-3 overflow-y-auto shrink-0`}
+              >
                 <div>
                   {questTarget && (
                     <button

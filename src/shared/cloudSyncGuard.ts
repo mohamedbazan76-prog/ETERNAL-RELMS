@@ -190,3 +190,88 @@ export function evaluateCloudOverwriteGuard(params: {
 
   return { allowed: true };
 }
+
+/**
+ * Prevents server `self_sync` / `save_ack` echoes from lowering a character's saveSeq
+ * below the sequence already confirmed by Firestore in this active play session.
+ */
+export function mergeSessionSaveSeq<T extends Pick<CharacterData, 'id' | 'saveSeq'>>(
+  incoming: T,
+  sessionConfirmedSeq: number
+): T {
+  const incomingSeq = toFiniteSeq(incoming.saveSeq);
+  const confirmedFloor = toFiniteSeq(sessionConfirmedSeq);
+  if (confirmedFloor > incomingSeq) {
+    return { ...incoming, saveSeq: confirmedFloor };
+  }
+  return incoming;
+}
+
+/**
+ * Compact deterministic fingerprint of persisted character state (excluding saveSeq/timestamps)
+ * so periodic background auto-saves skip redundant Firestore reads & writes when nothing changed.
+ */
+export function buildCloudSaveFingerprint(char: Partial<CharacterData> | null | undefined): string {
+  if (!char || typeof char !== 'object') return '';
+  const slotsKey = (list: unknown) =>
+    Array.isArray(list)
+      ? list
+          .map((s) => {
+            if (!s || typeof s !== 'object') return '';
+            const rec = s as { uid?: unknown; itemId?: unknown; qty?: unknown };
+            return `${String(rec.uid || '')}:${String(rec.itemId || '')}:${Number(rec.qty || 1)}`;
+          })
+          .join(',')
+      : '';
+  const eq = char.equipment && typeof char.equipment === 'object' ? char.equipment : {};
+  const eqKey = Object.keys(eq)
+    .sort()
+    .map((k) => `${k}=${String((eq as Record<string, unknown>)[k] || '')}`)
+    .join(',');
+  const skills = char.skills && typeof char.skills === 'object' ? char.skills : {};
+  const skillsKey = Object.keys(skills)
+    .sort()
+    .map((k) => {
+      const sk = (skills as Record<string, { level?: number; progress?: number } | undefined>)[k];
+      return `${k}:${Math.floor(Number(sk?.level || 0))}:${Math.round(Number(sk?.progress || 0) * 100)}`;
+    })
+    .join(',');
+  const quests = char.quests && typeof char.quests === 'object' ? char.quests : {};
+  const questsKey = Object.keys(quests)
+    .sort()
+    .map((k) => {
+      const q = (quests as Record<string, { status?: string; stepIndex?: number; stepProgress?: number } | undefined>)[k];
+      return `${k}:${String(q?.status || '')}:${Number(q?.stepIndex || 0)}:${Number(q?.stepProgress || 0)}`;
+    })
+    .join(',');
+
+  return [
+    String(char.id || ''),
+    String(char.name || ''),
+    String(char.vocation || ''),
+    Math.floor(Number(char.level || 1)),
+    Math.floor(Number(char.xp || 0)),
+    Math.floor(Number(char.hp || 0)),
+    Math.floor(Number(char.maxHp || 0)),
+    Math.floor(Number(char.mp || 0)),
+    Math.floor(Number(char.maxMp || 0)),
+    Math.floor(Number(char.gold || 0)),
+    Math.floor(Number(char.bankGold || 0)),
+    Math.floor(Number(char.blessings || 0)),
+    Math.floor(Number(char.soul || 0)),
+    Math.floor(Number(char.ammoCount || 0)),
+    Math.round(Number(char.posX || 0) * 10),
+    Math.round(Number(char.posZ || 0) * 10),
+    Math.round(Number(char.floor || 0)),
+    String(char.zone || ''),
+    String(char.guildId || ''),
+    Math.floor(Number(char.dailyStreak || 0)),
+    String(char.lastDailyClaimDate || ''),
+    eqKey,
+    skillsKey,
+    slotsKey(char.backpack),
+    slotsKey(char.depot),
+    questsKey,
+  ].join('|');
+}
+

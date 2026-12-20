@@ -1,9 +1,12 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
+import { computeMonsterRespawnDelayMs } from './src/shared/respawnTuning.ts';
 import {
   type ActiveCondition,
   type BackpackSlot,
@@ -86,16 +89,26 @@ import {
   WORLD_MIN_X,
   WORLD_MIN_Z,
   WORLD_NPCS,
+  findDigSpotNear,
   findPathWorld,
+  findRopeSpotNear,
+  findSecretPassageNear,
+  findSignpostNear,
   findStairPortalNear,
+  findTrapAt,
+  findTreasureChestNear,
+  getOpenSecretPassageIds,
   getTileAtWorld,
   hasLineOfSight,
+  isSecretPassageOpen,
   isWalkableWorld,
   normalizeFloor,
+  setSecretPassageState,
 } from './src/shared/worldGrid.ts';
 import {
   appendAuditLog,
   findGuildForCharacter,
+  flushPortalStateAsync,
   flushPortalStateSync,
   getOrInitCharacterMeta,
   getWorldConfig,
@@ -119,15 +132,45 @@ import {
   pickQuickEatSlot,
   tickFeedAndRegen,
 } from './src/shared/foodOps.ts';
+import {
+  type AoiConnectionTracker,
+  type MonsterDeltaPatch,
+  type PlayerDeltaPatch,
+  type WorldDeltaPacket,
+  computeWorldDeltaPacket,
+  createAoiTracker,
+  filterLootBagsInAoi,
+  filterMonstersInAoi,
+  filterPlayersInAoi,
+  seedAoiTracker,
+} from './src/shared/aoiSync.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+let serverTickAvgMs = 0;
+let serverTickMaxMs = 0;
+
+export interface VirtualHttpSocket {
+  readyState: number;
+  isVirtualHttp: true;
+  token: string;
+  sendObj: (payload: Record<string, unknown>) => void;
+  send: (raw: string) => void;
+  close: () => void;
+}
+
+export type RealtimeSocket = WebSocket | VirtualHttpSocket;
 
 interface ServerPlayer {
   id: string;
-  ws: WebSocket;
+  ws: RealtimeSocket;
+  transportMode: 'ws' | 'http';
+  httpToken: string | null;
+  httpOutbox: Record<string, unknown>[];
+  lastHttpPollAt: number;
+  aoiTracker: AoiConnectionTracker;
   char: CharacterData;
   x: number;
   z: number;
@@ -222,9 +265,11 @@ interface ServerParty {
 }
 
 const players = new Map<string, ServerPlayer>();
+const playerTrapCooldowns = new Map<string, number>();
 const savedSessions = new Map<string, CharacterData>();
 const savedEquipUids = new Map<string, Partial<Record<EquipSlot, string>>>();
 const monsters = new Map<string, ServerMonster>();
+const monstersByFloor = new Map<FloorId, ServerMonster[]>();
 const lootBags = new Map<string, WorldLootBag>();
 const parties = new Map<string, ServerParty>();
 const trades = new Map<string, TradeSession>();
@@ -257,6 +302,8 @@ const WORLD_STATE_FILE = path.join(WORLD_DATA_DIR, 'world-state.json');
 const WORLD_BACKUP_FILE = `${WORLD_STATE_FILE}.bak`;
 let persistTimer: NodeJS.Timeout | null = null;
 let worldStateDirty = false;
+let worldAsyncFlushPromise: Promise<void> | null = null;
+let worldAsyncRerun = false;
 
 interface PersistedWorldSnapshot {
   version: 1;
@@ -267,6 +314,25 @@ interface PersistedWorldSnapshot {
   tradeHistory: TradeHistoryEntry[];
 }
 
+function buildWorldSnapshotSerialized(): string {
+  for (const pl of players.values()) {
+    pl.char.posX = Number(pl.x.toFixed(2));
+    pl.char.posZ = Number(pl.z.toFixed(2));
+    pl.char.floor = pl.floor;
+    pl.char.zone = getZoneAt(pl.x, pl.z, pl.floor);
+    savedSessions.set(pl.id, cloneCharacterData(pl.char));
+  }
+  const payload: PersistedWorldSnapshot = {
+    version: 1,
+    savedAt: Date.now(),
+    sessions: Object.fromEntries(savedSessions.entries()),
+    equipUids: Object.fromEntries(savedEquipUids.entries()),
+    lootBags: Array.from(lootBags.values()),
+    tradeHistory: tradeHistory.slice(-200),
+  };
+  return JSON.stringify(payload);
+}
+
 function flushWorldStateSync(force = false) {
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -275,23 +341,9 @@ function flushWorldStateSync(force = false) {
   if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
   try {
     fs.mkdirSync(WORLD_DATA_DIR, { recursive: true });
-    for (const pl of players.values()) {
-      pl.char.posX = Number(pl.x.toFixed(2));
-      pl.char.posZ = Number(pl.z.toFixed(2));
-      pl.char.floor = pl.floor;
-      pl.char.zone = getZoneAt(pl.x, pl.z, pl.floor);
-      savedSessions.set(pl.id, cloneCharacterData(pl.char));
-    }
-    const payload: PersistedWorldSnapshot = {
-      version: 1,
-      savedAt: Date.now(),
-      sessions: Object.fromEntries(savedSessions.entries()),
-      equipUids: Object.fromEntries(savedEquipUids.entries()),
-      lootBags: Array.from(lootBags.values()),
-      tradeHistory: tradeHistory.slice(-200),
-    };
-    const tmpFile = `${WORLD_STATE_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
+    const serialized = buildWorldSnapshotSerialized();
+    const tmpFile = `${WORLD_STATE_FILE}.sync.tmp`;
+    fs.writeFileSync(tmpFile, serialized, 'utf8');
     if (fs.existsSync(WORLD_STATE_FILE)) {
       try {
         fs.copyFileSync(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
@@ -306,13 +358,49 @@ function flushWorldStateSync(force = false) {
   }
 }
 
+async function flushWorldStateAsync(force = false): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
+  if (worldAsyncFlushPromise) {
+    worldAsyncRerun = true;
+    return worldAsyncFlushPromise;
+  }
+  worldAsyncFlushPromise = (async () => {
+    try {
+      do {
+        worldAsyncRerun = false;
+        const serialized = buildWorldSnapshotSerialized();
+        worldStateDirty = false;
+        await fs.promises.mkdir(WORLD_DATA_DIR, { recursive: true });
+        const tmpFile = `${WORLD_STATE_FILE}.async.tmp`;
+        await fs.promises.writeFile(tmpFile, serialized, 'utf8');
+        try {
+          await fs.promises.copyFile(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
+        } catch {
+          // non-fatal backup copy failure
+        }
+        await fs.promises.rename(tmpFile, WORLD_STATE_FILE);
+      } while (worldAsyncRerun || worldStateDirty);
+    } catch (err) {
+      worldStateDirty = true;
+      console.error('Failed to persist world state (async):', err);
+    } finally {
+      worldAsyncFlushPromise = null;
+    }
+  })();
+  return worldAsyncFlushPromise;
+}
+
 function scheduleWorldPersist() {
   worldStateDirty = true;
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    flushWorldStateSync();
-  }, 350);
+    void flushWorldStateAsync();
+  }, 400);
 }
 
 function loadWorldStateSync() {
@@ -324,19 +412,10 @@ function loadWorldStateSync() {
       if (!raw) continue;
       const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
       const now = Date.now();
-      let migratedAnyOnBoot = false;
       if (parsed.sessions && typeof parsed.sessions === 'object') {
         for (const [id, char] of Object.entries(parsed.sessions)) {
           if (!char || typeof char !== 'object') continue;
-          const prevVer =
-            typeof char.runeMigrationVersion === 'number' && Number.isFinite(char.runeMigrationVersion)
-              ? Math.floor(char.runeMigrationVersion)
-              : 0;
-          const sanitized = sanitizeCharacterInput(id, char);
-          if (prevVer < CURRENT_RUNE_MIGRATION_VERSION) {
-            migratedAnyOnBoot = true;
-          }
-          savedSessions.set(id, sanitized);
+          savedSessions.set(id, sanitizeCharacterInput(id, char));
         }
       }
       if (parsed.equipUids && typeof parsed.equipUids === 'object') {
@@ -351,17 +430,10 @@ function loadWorldStateSync() {
           if (!bag || typeof bag.id !== 'string' || !Array.isArray(bag.items)) continue;
           if (typeof bag.expiresAt === 'number' && bag.expiresAt <= now) continue;
           const validItems: WorldLootItem[] = [];
-          let convertedGold = 0;
           for (const it of bag.items) {
-            if (!it) continue;
-            if (it.itemId === 'sd_rune' || it.itemId === 'gfb_rune') {
-              const qty = Math.max(1, Math.min(100, Math.floor(Number(it.qty) || 1)));
-              convertedGold += qty * LEGACY_RUNE_COMPENSATION_PRICES[it.itemId].price;
-              migratedAnyOnBoot = true;
-              continue;
-            }
-            if (!ITEMS[it.itemId]) continue;
-            const maxStack = getItemMaxStack(ITEMS[it.itemId]);
+            if (!it || typeof it.itemId !== 'string' || !it.itemId) continue;
+            const def = ITEMS[it.itemId];
+            const maxStack = def ? getItemMaxStack(def) : 100;
             const qty = Math.max(1, Math.min(maxStack, Math.floor(Number(it.qty) || 1)));
             validItems.push({
               uid: typeof it.uid === 'string' && it.uid ? it.uid : nextId('inst'),
@@ -369,7 +441,7 @@ function loadWorldStateSync() {
               qty,
             });
           }
-          const totalBagGold = Math.max(0, Math.floor(Number(bag.gold) || 0)) + convertedGold;
+          const totalBagGold = Math.max(0, Math.floor(Number(bag.gold) || 0));
           if (totalBagGold <= 0 && validItems.length === 0) continue;
           lootBags.set(bag.id, {
             ...bag,
@@ -386,12 +458,8 @@ function loadWorldStateSync() {
       console.log(
         `Loaded persisted world state from ${path.basename(filePath)}: ${savedSessions.size} characters, ${lootBags.size} world items, ${tradeHistory.length} trades.`
       );
-      if (filePath === WORLD_BACKUP_FILE || migratedAnyOnBoot) {
-        if (filePath === WORLD_BACKUP_FILE) {
-          console.warn('Recovered world state from backup snapshot.');
-        } else {
-          console.log('Persisted migrated world state after legacy sigil retirement.');
-        }
+      if (filePath === WORLD_BACKUP_FILE) {
+        console.warn('Recovered world state from backup snapshot.');
         flushWorldStateSync(true);
       }
       return;
@@ -686,6 +754,372 @@ const SPAWN_DEFINITIONS: { templateId: string; x: number; z: number; floor?: Flo
   { templateId: 'siren_tidecaller', x: 228, z: -8, floor: -2 },
   { templateId: 'abyssal_mermidon', x: 260, z: -8, floor: -2 },
   { templateId: 'reef_hydra', x: 238, z: 24, floor: -2 },
+
+  // Stage 1: Great North Desert Pack Spawns (grouped in packs of 2-3 along caravan trail)
+  // Terrace 1 — Southern Dune Trail (Sunlit Scarab packs)
+  { templateId: 'desert_scarab', x: 165, z: -162, floor: 0 },
+  { templateId: 'desert_scarab', x: 171, z: -164, floor: 0 },
+  { templateId: 'desert_scarab', x: 168, z: -156, floor: 0 },
+  { templateId: 'desert_scarab', x: 345, z: -162, floor: 0 },
+  { templateId: 'desert_scarab', x: 351, z: -166, floor: 0 },
+  // Terrace 2 — Scorched Wadi Trail (Dune Scorpion & Scarab packs)
+  { templateId: 'sand_scorpion', x: 320, z: -256, floor: 0 },
+  { templateId: 'sand_scorpion', x: 326, z: -260, floor: 0 },
+  { templateId: 'desert_scarab', x: 140, z: -256, floor: 0 },
+  { templateId: 'desert_scarab', x: 146, z: -262, floor: 0 },
+  { templateId: 'sand_scorpion', x: 40, z: -256, floor: 0 },
+  { templateId: 'sand_scorpion', x: 46, z: -260, floor: 0 },
+  // Terrace 3 — High Plateau Trail (Desert Raider packs)
+  { templateId: 'dune_nomad', x: 120, z: -340, floor: 0 },
+  { templateId: 'dune_nomad', x: 126, z: -344, floor: 0 },
+  { templateId: 'dune_nomad', x: 265, z: -340, floor: 0 },
+  { templateId: 'sand_scorpion', x: 271, z: -346, floor: 0 },
+  // Terrace 4 — Nile Approach Road
+  { templateId: 'dune_nomad', x: 295, z: -396, floor: 0 },
+  { templateId: 'desert_scarab', x: 301, z: -394, floor: 0 },
+  // Floor -1 Wadi Oasis Tomb guardians
+  { templateId: 'desert_scarab', x: 193, z: -269, floor: -1 },
+  { templateId: 'sand_scorpion', x: 187, z: -267, floor: -1 },
+
+  // Stage 4: 8 Surface Desert Hunting Ground Packs (Lv.50–92)
+  // 1. Scarab Badlands
+  { templateId: 'desert_scarab', x: 140, z: -186, floor: 0 },
+  { templateId: 'desert_scarab', x: 148, z: -190, floor: 0 },
+  { templateId: 'sand_scorpion', x: 162, z: -192, floor: 0 },
+  // 2. Scorpion Gulch
+  { templateId: 'sand_scorpion', x: 320, z: -188, floor: 0 },
+  { templateId: 'sand_scorpion', x: 328, z: -192, floor: 0 },
+  { templateId: 'desert_jackal', x: 376, z: -190, floor: 0 },
+  // 3. Sun-Bleached Ruins
+  { templateId: 'dune_nomad', x: 332, z: -272, floor: 0 },
+  { templateId: 'mummy_stalker', x: 342, z: -274, floor: 0 },
+  { templateId: 'anubis_guard', x: 386, z: -270, floor: 0 },
+  // 4. Nomad Oasis Camp
+  { templateId: 'dune_nomad', x: 16, z: -276, floor: 0 },
+  { templateId: 'desert_jackal', x: 28, z: -280, floor: 0 },
+  { templateId: 'desert_jackal', x: 36, z: -276, floor: 0 },
+  // 5. Jackal Ridge
+  { templateId: 'desert_jackal', x: 312, z: -348, floor: 0 },
+  { templateId: 'desert_jackal', x: 320, z: -352, floor: 0 },
+  { templateId: 'dune_nomad', x: 332, z: -348, floor: 0 },
+  // 6. Obelisk Terrace
+  { templateId: 'mummy_stalker', x: 132, z: -348, floor: 0 },
+  { templateId: 'anubis_guard', x: 144, z: -352, floor: 0 },
+  { templateId: 'sand_wraith', x: 152, z: -346, floor: 0 },
+  // 7. Sphinx Necropolis
+  { templateId: 'anubis_guard', x: 286, z: -446, floor: 0 },
+  { templateId: 'sun_priestess', x: 300, z: -454, floor: 0 },
+  { templateId: 'sphinx_guardian_elite', x: 294, z: -468, floor: 0 },
+  // 8. Royal Nile Marsh
+  { templateId: 'mummy_stalker', x: -10, z: -492, floor: 0 },
+  { templateId: 'sand_wraith', x: -20, z: -486, floor: 0 },
+  { templateId: 'sun_priestess', x: -14, z: -504, floor: 0 },
+
+  // Stage 4: 8 Multi-Floor Desert Cave Networks (Floors -1 to -3)
+  // Sunken Scarab Warren (F-1..F-2)
+  { templateId: 'desert_scarab', x: 146, z: -178, floor: -1 },
+  { templateId: 'desert_scarab', x: 156, z: -176, floor: -1 },
+  { templateId: 'sand_scorpion', x: 168, z: -182, floor: -1 },
+  { templateId: 'obsidian_scarab_elite', x: 152, z: -188, floor: -2 },
+  { templateId: 'desert_scarab', x: 162, z: -188, floor: -2 },
+  // Scorpion Chasm (F-1..F-2)
+  { templateId: 'sand_scorpion', x: 336, z: -182, floor: -1 },
+  { templateId: 'sand_scorpion', x: 358, z: -182, floor: -1 },
+  { templateId: 'sand_wraith', x: 344, z: -190, floor: -2 },
+  { templateId: 'sand_scorpion', x: 368, z: -186, floor: -2 },
+  // Sunless Aquifer (F-1..F-2)
+  { templateId: 'desert_jackal', x: -10, z: -274, floor: -1 },
+  { templateId: 'mummy_stalker', x: 18, z: -276, floor: -1 },
+  { templateId: 'sun_priestess', x: 4, z: -284, floor: -2 },
+  { templateId: 'anubis_guard', x: -14, z: -268, floor: -2 },
+  // Buried Treasury Labyrinth (F-1..F-3)
+  { templateId: 'mummy_stalker', x: 344, z: -268, floor: -1 },
+  { templateId: 'anubis_guard', x: 374, z: -266, floor: -1 },
+  { templateId: 'sand_wraith', x: 352, z: -274, floor: -2 },
+  { templateId: 'sun_priestess', x: 382, z: -270, floor: -2 },
+  { templateId: 'royal_mummy_elite', x: 362, z: -268, floor: -3 },
+  { templateId: 'anubis_guard', x: 370, z: -262, floor: -3 },
+  // Obelisk Catacombs (F-1..F-3)
+  { templateId: 'mummy_stalker', x: 132, z: -332, floor: -1 },
+  { templateId: 'sand_wraith', x: 152, z: -336, floor: -1 },
+  { templateId: 'anubis_guard', x: 144, z: -348, floor: -2 },
+  { templateId: 'sun_priestess', x: 130, z: -340, floor: -2 },
+  { templateId: 'royal_mummy_elite', x: 144, z: -338, floor: -3 },
+  { templateId: 'obsidian_scarab_elite', x: 154, z: -342, floor: -3 },
+  // Sphinx Undervault (F-1..F-2)
+  { templateId: 'anubis_guard', x: 264, z: -414, floor: -1 },
+  { templateId: 'sand_wraith', x: 280, z: -416, floor: -1 },
+  { templateId: 'sphinx_guardian_elite', x: 270, z: -424, floor: -2 },
+  { templateId: 'sun_priestess', x: 282, z: -428, floor: -2 },
+  // Great Pyramid Crypts (F-1..F-3) — PHARAOH BOSS SANCTUM on F-3!
+  { templateId: 'mummy_stalker', x: 324, z: -456, floor: -1 },
+  { templateId: 'anubis_guard', x: 344, z: -468, floor: -1 },
+  { templateId: 'royal_mummy_elite', x: 328, z: -474, floor: -2 },
+  { templateId: 'sun_priestess', x: 348, z: -468, floor: -2 },
+  { templateId: 'sphinx_guardian_elite', x: 336, z: -478, floor: -3 },
+  { templateId: 'pharaoh_akhenor', x: 336, z: -464, floor: -3 },
+  // Forgotten Tomb of Osiris (F-1..F-3)
+  { templateId: 'mummy_stalker', x: -24, z: -454, floor: -1 },
+  { templateId: 'anubis_guard', x: -4, z: -466, floor: -1 },
+  { templateId: 'sand_wraith', x: -20, z: -472, floor: -2 },
+  { templateId: 'sun_priestess', x: -4, z: -474, floor: -2 },
+  { templateId: 'royal_mummy_elite', x: -16, z: -464, floor: -3 },
+  { templateId: 'sphinx_guardian_elite', x: -6, z: -464, floor: -3 },
+
+  // Part 3: Road to Egypt Roaming Groups (Lv.45–60, rising gradually toward Egypt Gate + Halfway Mini-Boss)
+  // Southern Canyon Pass (Sunback Hyena pack, Lv.45)
+  { templateId: 'sunback_hyena', x: 56, z: -159, floor: 0 },
+  { templateId: 'sunback_hyena', x: 66, z: -161, floor: 0 },
+  { templateId: 'sunback_hyena', x: 76, z: -159, floor: 0 },
+  { templateId: 'sunback_hyena', x: 84, z: -162, floor: 0 },
+  // Southern Pass & Wrecked Caravan (Dustshell Scarab pack, Lv.47)
+  { templateId: 'dustshell_scarab', x: 118, z: -160, floor: 0 },
+  { templateId: 'dustshell_scarab', x: 128, z: -162, floor: 0 },
+  { templateId: 'dustshell_scarab', x: 298, z: -151, floor: 0 },
+  { templateId: 'dustshell_scarab', x: 310, z: -150, floor: 0 },
+  // Rocky Scrub & South Pass (Sandviper Stalker pack, Lv.49)
+  { templateId: 'sandviper_stalker', x: 204, z: -160, floor: 0 },
+  { templateId: 'sandviper_stalker', x: 214, z: -162, floor: 0 },
+  { templateId: 'sandviper_stalker', x: 256, z: -160, floor: 0 },
+  // Campfire Camp 1 & South Watchtower (Canyon Brigand pack, Lv.52)
+  { templateId: 'canyon_brigand', x: 165, z: -149, floor: 0 },
+  { templateId: 'canyon_brigand', x: 173, z: -149, floor: 0 },
+  { templateId: 'canyon_brigand', x: 170, z: -143, floor: 0 },
+  { templateId: 'canyon_brigand', x: 384, z: -153, floor: 0 },
+  { templateId: 'dustshell_scarab', x: 390, z: -151, floor: 0 },
+  // East Canyon Pass -> Terrace 2 Bone Gorge (Sunfire Vulture pack, Lv.54)
+  { templateId: 'sunfire_vulture', x: 480, z: -196, floor: 0 },
+  { templateId: 'sunfire_vulture', x: 480, z: -222, floor: 0 },
+  { templateId: 'sunfire_vulture', x: 416, z: -256, floor: 0 },
+  // Halfway Ambush Pass (west of Safe Rest Oasis — Khepri-Tar Mini-Boss Lv.58 + 2 Brigands!)
+  { templateId: 'khepri_tar_crusher', x: 82, z: -256, floor: 0 },
+  { templateId: 'canyon_brigand', x: 76, z: -258, floor: 0 },
+  { templateId: 'canyon_brigand', x: 88, z: -254, floor: 0 },
+  // Scorched Ridge Camp & West Canyon Pass (Canyon Brigands & Mirage Nomad Marauders, Lv.52–57)
+  { templateId: 'canyon_brigand', x: 29, z: -243, floor: 0 },
+  { templateId: 'mirage_nomad_marauder', x: 37, z: -243, floor: 0 },
+  { templateId: 'mirage_nomad_marauder', x: 33, z: -237, floor: 0 },
+  { templateId: 'sunfire_vulture', x: -84, z: -286, floor: 0 },
+  { templateId: 'sunfire_vulture', x: -84, z: -312, floor: 0 },
+  // North Gorge Watchtower & Terrace 3 (Mirage Nomad Marauder pack, Lv.57)
+  { templateId: 'mirage_nomad_marauder', x: 54, z: -328, floor: 0 },
+  { templateId: 'mirage_nomad_marauder', x: 60, z: -328, floor: 0 },
+  { templateId: 'mirage_nomad_marauder', x: 314, z: -346, floor: 0 },
+  { templateId: 'sunfire_vulture', x: 320, z: -350, floor: 0 },
+  // Final Dune Approach before Egypt South Gate (Scorpion Carapace Ravagers, Lv.60)
+  { templateId: 'scorpion_carapace_ravager', x: 380, z: -366, floor: 0 },
+  { templateId: 'scorpion_carapace_ravager', x: 236, z: -396, floor: 0 },
+  { templateId: 'scorpion_carapace_ravager', x: 178, z: -396, floor: 0 },
+  // Side Cave 1 — Viper's Crevice (Floor -1)
+  { templateId: 'sandviper_stalker', x: 100, z: -146, floor: -1 },
+  { templateId: 'sandviper_stalker', x: 108, z: -140, floor: -1 },
+  { templateId: 'dustshell_scarab', x: 96, z: -140, floor: -1 },
+  // Side Cave 2 — Nomad's Smuggler Den (Floor -1)
+  { templateId: 'mirage_nomad_marauder', x: -64, z: -320, floor: -1 },
+  { templateId: 'mirage_nomad_marauder', x: -72, z: -326, floor: -1 },
+  { templateId: 'canyon_brigand', x: -62, z: -328, floor: -1 },
+
+  // Extra Route 1: Nile Reed & Wetland Bank Trail (Floor 0, Lv.40–68)
+  { templateId: 'nile_reed_stalker', x: 514, z: -176, floor: 0 },
+  { templateId: 'nile_reed_stalker', x: 514, z: -192, floor: 0 },
+  { templateId: 'nile_reed_stalker', x: 514, z: -210, floor: 0 },
+  { templateId: 'delta_croc_snapper', x: 514, z: -228, floor: 0 },
+  { templateId: 'delta_croc_snapper', x: 514, z: -242, floor: 0 },
+  { templateId: 'wetland_lotus_mage', x: 446, z: -352, floor: 0 },
+  { templateId: 'wetland_lotus_mage', x: 446, z: -372, floor: 0 },
+  { templateId: 'sobek_warden_boss', x: 446, z: -388, floor: 0 },
+
+  // Extra Route 2: Red Sandstone Canyon Pass (Floor 0, Lv.44–62)
+  { templateId: 'canyon_sling_raider', x: -46, z: -172, floor: 0 },
+  { templateId: 'canyon_sling_raider', x: -46, z: -188, floor: 0 },
+  { templateId: 'canyon_sling_raider', x: -16, z: -196, floor: 0 },
+  { templateId: 'canyon_dune_ambusher', x: 12, z: -196, floor: 0 },
+  { templateId: 'canyon_dune_ambusher', x: 34, z: -180, floor: 0 },
+  { templateId: 'redrock_golem', x: -120, z: -276, floor: 0 },
+  { templateId: 'redrock_golem', x: -120, z: -304, floor: 0 },
+  { templateId: 'redrock_golem', x: -120, z: -326, floor: 0 },
+  { templateId: 'canyon_dune_ambusher', x: -100, z: -340, floor: 0 },
+
+  // Extra Route 3: Under-Dune Crystal Tunnel (Floor -1, Lv.48–65)
+  { templateId: 'crystal_tunnel_beetle', x: 84, z: -190, floor: -1 },
+  { templateId: 'crystal_tunnel_beetle', x: 82, z: -226, floor: -1 },
+  { templateId: 'crystal_tunnel_beetle', x: 84, z: -264, floor: -1 },
+  { templateId: 'subterranean_mirage_djinn', x: 82, z: -302, floor: -1 },
+  { templateId: 'crystal_tunnel_beetle', x: 82, z: -334, floor: -1 },
+  { templateId: 'crystal_tunnel_beetle', x: 110, z: -394, floor: -1 },
+  { templateId: 'redrock_golem', x: 134, z: -394, floor: -1 },
+
+  // Underground Cave Expansion Spawns (Part c — Approved, All 18 Cave Networks, F-1..-3)
+  // 1. Goblin & Troll Tunnels
+  { templateId: 'goblin_raider', x: 73, z: -19, floor: -1 },
+  { templateId: 'goblin_shaman', x: 89, z: -13, floor: -1 },
+  { templateId: 'soot_pick_goblin_sapper', x: 73, z: -29, floor: -1 },
+  { templateId: 'goblin_raider', x: 47, z: -43, floor: -1 },
+  { templateId: 'soot_pick_goblin_sapper', x: 63, z: -41, floor: -1 },
+  { templateId: 'cave_troll', x: 11, z: -15, floor: -2 },
+  { templateId: 'troll_chieftain', x: 25, z: -25, floor: -2 },
+  { templateId: 'soot_pick_goblin_sapper', x: 9, z: -25, floor: -2 },
+  { templateId: 'cave_troll', x: 73, z: -25, floor: -2 },
+  { templateId: 'cave_troll', x: 91, z: -29, floor: -2 },
+
+  // 2. Orc Underground Fortress
+  { templateId: 'orc_warrior', x: -39, z: -63, floor: -1 },
+  { templateId: 'orc_siege_arbalest', x: -41, z: -77, floor: -1 },
+  { templateId: 'orc_warrior', x: 39, z: -63, floor: -1 },
+  { templateId: 'orc_siege_arbalest', x: 41, z: -77, floor: -1 },
+  { templateId: 'orc_shaman', x: -15, z: -97, floor: -1 },
+  { templateId: 'orc_warrior', x: 15, z: -97, floor: -1 },
+  { templateId: 'ironforge_orc_cleaver', x: -23, z: -99, floor: -2 },
+  { templateId: 'orc_siege_arbalest', x: 23, z: -99, floor: -2 },
+  { templateId: 'orc_shaman', x: 1, z: -105, floor: -2 },
+  { templateId: 'ironforge_orc_cleaver', x: -19, z: -99, floor: -3 },
+  { templateId: 'orc_shaman', x: 19, z: -99, floor: -3 },
+  { templateId: 'orc_warlord', x: 1, z: -99, floor: -3 },
+
+  // 3. Venomfang Spider Caves
+  { templateId: 'giant_spider', x: 93, z: -67, floor: -1 },
+  { templateId: 'silk_spitter_recluse', x: 115, z: -63, floor: -1 },
+  { templateId: 'giant_spider', x: 115, z: -77, floor: -1 },
+  { templateId: 'silk_spitter_recluse', x: 95, z: -79, floor: -2 },
+  { templateId: 'chitin_broodguard', x: 117, z: -67, floor: -2 },
+  { templateId: 'giant_spider', x: 115, z: -57, floor: -2 },
+  { templateId: 'chitin_broodguard', x: 93, z: -67, floor: -3 },
+  { templateId: 'chitin_broodguard', x: 117, z: -75, floor: -3 },
+  { templateId: 'broodmother_vileweb', x: 115, z: -59, floor: -3 },
+
+  // 4. Minotaur Labyrinth
+  { templateId: 'minotaur_guard', x: 89, z: 13, floor: -1 },
+  { templateId: 'minotaur_archer', x: 111, z: 13, floor: -1 },
+  { templateId: 'minotaur_mage', x: 105, z: 35, floor: -1 },
+  { templateId: 'labyrinth_horn_lancer', x: 91, z: 11, floor: -2 },
+  { templateId: 'minotaur_archer', x: 115, z: 23, floor: -2 },
+  { templateId: 'minotaur_mage', x: 105, z: 37, floor: -2 },
+  { templateId: 'labyrinth_horn_lancer', x: 93, z: 25, floor: -3 },
+  { templateId: 'minotaur_mage', x: 111, z: 25, floor: -3 },
+  { templateId: 'minotaur_overlord', x: 103, z: 11, floor: -3 },
+
+  // 5. Undead Crypts & Vampire Tombs
+  { templateId: 'skeleton_warrior', x: -117, z: -15, floor: -1 },
+  { templateId: 'crypt_ghoul', x: -95, z: 3, floor: -1 },
+  { templateId: 'ossuary_acolyte', x: -117, z: 15, floor: -1 },
+  { templateId: 'ossuary_acolyte', x: -117, z: -11, floor: -2 },
+  { templateId: 'vampire_spawn', x: -95, z: 27, floor: -2 },
+  { templateId: 'crypt_ghoul', x: -117, z: 57, floor: -2 },
+  { templateId: 'vampire_spawn', x: -117, z: 53, floor: -3 },
+  { templateId: 'vampire_spawn', x: -95, z: 63, floor: -3 },
+  { templateId: 'vampire_countess', x: -105, z: 65, floor: -3 },
+
+  // 6. Dragon Lairs
+  { templateId: 'fire_imp', x: -27, z: 95, floor: -1 },
+  { templateId: 'magma_golem', x: 27, z: 95, floor: -1 },
+  { templateId: 'dragon_hatchling', x: 1, z: 105, floor: -1 },
+  { templateId: 'magma_golem', x: -29, z: 97, floor: -2 },
+  { templateId: 'dragon_hatchling', x: 29, z: 97, floor: -2 },
+  { templateId: 'cinder_scale_drake', x: 1, z: 105, floor: -2 },
+  { templateId: 'dragon_hatchling', x: -29, z: 97, floor: -3 },
+  { templateId: 'magma_golem', x: 29, z: 97, floor: -3 },
+  { templateId: 'elder_wyrm', x: 1, z: 99, floor: -3 },
+
+  // 7. Ancient Magical Ruins
+  { templateId: 'rune_etched_gargoyle', x: -117, z: -69, floor: -1 },
+  { templateId: 'arcane_sentinel', x: -95, z: -69, floor: -1 },
+  { templateId: 'rune_etched_gargoyle', x: -107, z: -81, floor: -1 },
+  { templateId: 'arcane_sentinel', x: -75, z: -101, floor: -1 },
+  { templateId: 'rune_etched_gargoyle', x: -59, z: -101, floor: -1 },
+  { templateId: 'mirror_pool_arcanist', x: -117, z: -67, floor: -2 },
+  { templateId: 'arcane_sentinel', x: -95, z: -77, floor: -2 },
+  { templateId: 'spellweaver_lich', x: -105, z: -69, floor: -2 },
+
+  // 8. Deep Demon Caves
+  { templateId: 'shadow_demon', x: 97, z: 55, floor: -1 },
+  { templateId: 'brimstone_pyromancer', x: 123, z: 69, floor: -1 },
+  { templateId: 'shadow_demon', x: 121, z: 81, floor: -1 },
+  { templateId: 'brimstone_pyromancer', x: 97, z: 67, floor: -2 },
+  { templateId: 'abyssal_fiend', x: 123, z: 69, floor: -2 },
+  { templateId: 'shadow_demon', x: 111, z: 85, floor: -2 },
+  { templateId: 'abyssal_fiend', x: 97, z: 67, floor: -3 },
+  { templateId: 'brimstone_pyromancer', x: 123, z: 69, floor: -3 },
+  { templateId: 'obsidian_dread_knight', x: 109, z: 69, floor: -3 },
+
+  // 9. Coastal Sea Caves
+  { templateId: 'reef_stalker', x: 259, z: -49, floor: -1 },
+  { templateId: 'siren_tidecaller', x: 297, z: -49, floor: -1 },
+  { templateId: 'brine_golem', x: 279, z: -59, floor: -1 },
+  { templateId: 'reef_stalker', x: 265, z: 19, floor: -1 },
+  { templateId: 'siren_tidecaller', x: 295, z: 19, floor: -1 },
+  { templateId: 'abyssal_mermidon', x: 279, z: -17, floor: -2 },
+  { templateId: 'brine_golem', x: 313, z: 5, floor: -2 },
+  { templateId: 'reef_hydra', x: 295, z: 29, floor: -2 },
+
+  // 10. Egypt Side Tombs
+  { templateId: 'desert_scarab', x: 213, z: -265, floor: -1 },
+  { templateId: 'mirage_tomb_looter', x: 223, z: -269, floor: -1 },
+  { templateId: 'mirage_tomb_looter', x: 41, z: -329, floor: -1 },
+  { templateId: 'sand_scorpion', x: 123, z: -143, floor: -1 },
+  { templateId: 'mirage_tomb_looter', x: -91, z: -323, floor: -1 },
+
+  // 11. Sunken Scarab Warren
+  { templateId: 'desert_scarab', x: 191, z: -183, floor: -1 },
+  { templateId: 'gilded_scarab_hatcher', x: 221, z: -183, floor: -1 },
+  { templateId: 'gilded_scarab_hatcher', x: 195, z: -183, floor: -2 },
+  { templateId: 'desert_scarab', x: 227, z: -183, floor: -2 },
+  { templateId: 'obsidian_scarab_elite', x: 209, z: -185, floor: -2 },
+
+  // 12. Scorpion Chasm
+  { templateId: 'sand_scorpion', x: 397, z: -183, floor: -1 },
+  { templateId: 'chasm_stalker_scorpion', x: 431, z: -183, floor: -1 },
+  { templateId: 'chasm_stalker_scorpion', x: 399, z: -183, floor: -2 },
+  { templateId: 'sand_scorpion', x: 435, z: -183, floor: -2 },
+  { templateId: 'sand_wraith', x: 417, z: -183, floor: -2 },
+
+  // 13. Sunless Aquifer
+  { templateId: 'sunken_cistern_lurker', x: -69, z: -269, floor: -1 },
+  { templateId: 'mummy_stalker', x: -43, z: -269, floor: -1 },
+  { templateId: 'sunken_cistern_lurker', x: -73, z: -269, floor: -2 },
+  { templateId: 'mummy_stalker', x: -41, z: -269, floor: -2 },
+  { templateId: 'sun_priestess', x: -55, z: -269, floor: -2 },
+
+  // 14. Buried Treasury Labyrinth
+  { templateId: 'anubis_guard', x: 417, z: -263, floor: -1 },
+  { templateId: 'vault_crossbow_construct', x: 457, z: -263, floor: -1 },
+  { templateId: 'vault_crossbow_construct', x: 417, z: -265, floor: -2 },
+  { templateId: 'anubis_guard', x: 459, z: -265, floor: -2 },
+  { templateId: 'vault_crossbow_construct', x: 415, z: -263, floor: -3 },
+  { templateId: 'anubis_guard', x: 455, z: -263, floor: -3 },
+  { templateId: 'royal_mummy_elite', x: 435, z: -263, floor: -3 },
+
+  // 15. Obelisk Catacombs
+  { templateId: 'sand_wraith', x: 179, z: -339, floor: -1 },
+  { templateId: 'hieroglyph_spellguard', x: 215, z: -339, floor: -1 },
+  { templateId: 'hieroglyph_spellguard', x: 179, z: -339, floor: -2 },
+  { templateId: 'sand_wraith', x: 221, z: -339, floor: -2 },
+  { templateId: 'hieroglyph_spellguard', x: 177, z: -339, floor: -3 },
+  { templateId: 'royal_mummy_elite', x: 215, z: -339, floor: -3 },
+
+  // 16. Sphinx Undervault
+  { templateId: 'anubis_guard', x: 259, z: -373, floor: -1 },
+  { templateId: 'sun_priestess', x: 287, z: -373, floor: -1 },
+  { templateId: 'anubis_guard', x: 259, z: -373, floor: -2 },
+  { templateId: 'sun_priestess', x: 287, z: -373, floor: -2 },
+  { templateId: 'sphinx_guardian_elite', x: 273, z: -361, floor: -2 },
+
+  // 17. Great Pyramid Crypts
+  { templateId: 'anubis_guard', x: 381, z: -467, floor: -1 },
+  { templateId: 'sun_priestess', x: 427, z: -467, floor: -1 },
+  { templateId: 'obsidian_scarab_elite', x: 381, z: -461, floor: -2 },
+  { templateId: 'sun_priestess', x: 431, z: -461, floor: -2 },
+  { templateId: 'anubis_guard', x: 381, z: -467, floor: -3 },
+  { templateId: 'obsidian_scarab_elite', x: 431, z: -467, floor: -3 },
+  { templateId: 'sun_king_honor_guard', x: 407, z: -467, floor: -3 },
+
+  // 18. Forgotten Tomb of Osiris
+  { templateId: 'sand_wraith', x: -97, z: -463, floor: -1 },
+  { templateId: 'royal_mummy_elite', x: -61, z: -463, floor: -1 },
+  { templateId: 'royal_mummy_elite', x: -101, z: -463, floor: -2 },
+  { templateId: 'sand_wraith', x: -61, z: -463, floor: -2 },
+  { templateId: 'royal_mummy_elite', x: -97, z: -463, floor: -3 },
+  { templateId: 'sand_wraith', x: -55, z: -463, floor: -3 },
+  { templateId: 'scales_bearer_judge', x: -77, z: -463, floor: -3 },
 ];
 
 function snapToWalkable(x: number, z: number, floor: FloorId = 0): { x: number; z: number } {
@@ -721,13 +1155,14 @@ function canStepTransition(
 }
 
 function initMonsters() {
+  monstersByFloor.clear();
   SPAWN_DEFINITIONS.forEach((sp, idx) => {
     const tpl = MONSTER_TEMPLATES[sp.templateId];
     if (!tpl) return;
     const floor = normalizeFloor(sp.floor ?? 0);
     const safePos = snapToWalkable(sp.x, sp.z, floor);
     const id = `mob-${idx + 1}`;
-    monsters.set(id, {
+    const mob: ServerMonster = {
       id,
       templateId: sp.templateId,
       floor,
@@ -747,22 +1182,124 @@ function initMonsters() {
       nextWanderAt: Date.now() + randInt(1500, 5000),
       chasePath: [],
       lastRepathAt: 0,
-    });
+    };
+    monsters.set(id, mob);
+    let floorList = monstersByFloor.get(floor);
+    if (!floorList) {
+      floorList = [];
+      monstersByFloor.set(floor, floorList);
+    }
+    floorList.push(mob);
   });
 }
 
-function sendJson(ws: WebSocket, payload: unknown) {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+function isVirtualHttpSocket(ws: RealtimeSocket): ws is VirtualHttpSocket {
+  return Boolean((ws as VirtualHttpSocket).isVirtualHttp);
+}
+
+function enqueueHttpOutbox(outbox: Record<string, unknown>[], payload: Record<string, unknown>) {
+  if (payload.type === 'world_delta') {
+    const incoming = payload as unknown as WorldDeltaPacket;
+    const prevIdx = outbox.findIndex((item) => item.type === 'world_delta');
+    if (prevIdx !== -1) {
+      const prev = outbox[prevIdx] as unknown as WorldDeltaPacket;
+      const playerById = new Map<string, NetworkPlayer>();
+      prev.p?.forEach((pl) => playerById.set(pl.id, pl));
+      incoming.p?.forEach((pl) => playerById.set(pl.id, pl));
+      const ppById = new Map<string, PlayerDeltaPatch>();
+      prev.pp?.forEach((pt) => {
+        if (!playerById.has(pt[0])) ppById.set(pt[0], pt);
+      });
+      incoming.pp?.forEach((pt) => {
+        if (!playerById.has(pt[0])) ppById.set(pt[0], pt);
+      });
+      const prSet = new Set<string>([...(prev.pr ?? []), ...(incoming.pr ?? [])]);
+      for (const pid of playerById.keys()) prSet.delete(pid);
+      for (const pid of prSet) ppById.delete(pid);
+
+      const monsterById = new Map<string, NetworkMonster>();
+      prev.m?.forEach((mo) => monsterById.set(mo.id, mo));
+      incoming.m?.forEach((mo) => monsterById.set(mo.id, mo));
+      const mpById = new Map<string, MonsterDeltaPatch>();
+      prev.mp?.forEach((pt) => {
+        if (!monsterById.has(pt[0])) mpById.set(pt[0], pt);
+      });
+      incoming.mp?.forEach((pt) => {
+        if (!monsterById.has(pt[0])) mpById.set(pt[0], pt);
+      });
+      const mrSet = new Set<string>([...(prev.mr ?? []), ...(incoming.mr ?? [])]);
+      for (const mid of monsterById.keys()) mrSet.delete(mid);
+      for (const mid of mrSet) mpById.delete(mid);
+
+      const mergedEffects = [...(prev.e ?? []), ...(incoming.e ?? [])].slice(-40);
+      const merged: WorldDeltaPacket = {
+        type: 'world_delta',
+        t: incoming.t,
+      };
+      if (playerById.size > 0) merged.p = Array.from(playerById.values());
+      if (ppById.size > 0) merged.pp = Array.from(ppById.values());
+      if (prSet.size > 0) merged.pr = Array.from(prSet);
+      if (monsterById.size > 0) merged.m = Array.from(monsterById.values());
+      if (mpById.size > 0) merged.mp = Array.from(mpById.values());
+      if (mrSet.size > 0) merged.mr = Array.from(mrSet);
+      if (mergedEffects.length > 0) merged.e = mergedEffects;
+      if (incoming.lb !== undefined) merged.lb = incoming.lb;
+      else if (prev.lb !== undefined) merged.lb = prev.lb;
+
+      outbox[prevIdx] = merged as unknown as Record<string, unknown>;
+      return;
+    }
+  }
+  outbox.push(payload);
+  if (outbox.length > 140) {
+    outbox.splice(0, outbox.length - 140);
   }
 }
 
+function createHttpVirtualSocket(token: string, outbox: Record<string, unknown>[]): VirtualHttpSocket {
+  const sock: VirtualHttpSocket = {
+    readyState: WebSocket.OPEN,
+    isVirtualHttp: true,
+    token,
+    sendObj: (payload) => {
+      if (sock.readyState !== WebSocket.OPEN) return;
+      enqueueHttpOutbox(outbox, payload);
+    },
+    send: (raw) => {
+      if (sock.readyState !== WebSocket.OPEN) return;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        enqueueHttpOutbox(outbox, parsed);
+      } catch {
+        // ignore invalid raw json
+      }
+    },
+    close: () => {
+      sock.readyState = WebSocket.CLOSED;
+    },
+  };
+  return sock;
+}
+
+function sendJson(ws: RealtimeSocket, payload: unknown) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (isVirtualHttpSocket(ws)) {
+    ws.sendObj((payload && typeof payload === 'object' ? payload : { value: payload }) as Record<string, unknown>);
+    return;
+  }
+  ws.send(JSON.stringify(payload));
+}
+
 function broadcast(payload: unknown, excludeId?: string) {
-  const data = JSON.stringify(payload);
+  let serialized: string | null = null;
   for (const [id, p] of players) {
     if (excludeId && id === excludeId) continue;
-    if (p.ws.readyState === WebSocket.OPEN) {
-      p.ws.send(data);
+    if (p.ws.readyState !== WebSocket.OPEN) continue;
+    if (isVirtualHttpSocket(p.ws)) {
+      p.ws.sendObj((payload && typeof payload === 'object' ? payload : { value: payload }) as Record<string, unknown>);
+    } else {
+      if (serialized === null) serialized = JSON.stringify(payload);
+      p.ws.send(serialized);
     }
   }
 }
@@ -1200,7 +1737,7 @@ function grantXp(p: ServerPlayer, amount: number) {
     p.char.floor = p.floor;
     p.char.zone = getZoneAt(p.x, p.z, p.floor);
     savedSessions.set(p.id, cloneCharacterData(p.char));
-    flushWorldStateSync(true);
+    scheduleWorldPersist();
   }
   p.dirtySync = true;
 }
@@ -1335,7 +1872,7 @@ function completeQuestAtomically(p: ServerPlayer, qDef: QuestDef): boolean {
   p.dirtySync = true;
   p.char.saveSeq = (p.char.saveSeq || 0) + 1;
   savedSessions.set(p.id, cloneCharacterData(p.char));
-  flushWorldStateSync(true);
+  scheduleWorldPersist();
   return true;
 }
 
@@ -1455,13 +1992,15 @@ function handleNpcInteract(p: ServerPlayer, rawNpcId: string): boolean {
 
 function tryTriggerStairs(p: ServerPlayer, now = Date.now()): boolean {
   if (now - p.lastStairAt < 900) return false;
-  const portal = findStairPortalNear(p.x, p.z, p.floor, 1.45);
+  const portal = findStairPortalNear(p.x, p.z, p.floor, 1.9);
   if (!portal) return false;
   p.lastStairAt = now;
   p.floor = portal.toFloor;
-  const landing = isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor)
-    ? { x: portal.exitX, z: portal.exitZ }
-    : { x: portal.toX, z: portal.toZ };
+  const landing = snapToWalkable(
+    isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor) ? portal.exitX : portal.toX,
+    isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor) ? portal.exitZ : portal.toZ,
+    portal.toFloor
+  );
   p.x = landing.x;
   p.z = landing.z;
   p.moving = false;
@@ -1569,35 +2108,43 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   m.state = 'dead';
   m.hp = 0;
   m.targetPlayerId = null;
-  m.respawnAt = Date.now() + tpl.respawnMs;
+  const cfgRate = getWorldConfig();
+  const respawnRate = Math.max(0.5, Math.min(5, cfgRate.respawnRate ?? 1.5));
+  m.respawnAt = Date.now() + computeMonsterRespawnDelayMs(tpl, respawnRate);
   recordCharacterMonsterKill(killer.id);
 
   // Generate authoritative Loot Bag in 3D world with real instance UIDs
-  const cfgRate = getWorldConfig();
   const gold = Math.max(1, Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate));
   const droppedItems: WorldLootItem[] = [];
-  for (const entry of tpl.lootTable) {
+  const eligibleLoot = tpl.lootTable.filter((entry) => {
     const def = ITEMS[entry.itemId];
-    if (!def) continue;
-    if (isNonCombatExcludedItem(def)) continue;
+    if (!def) return false;
+    if (isNonCombatExcludedItem(def)) return false;
     // Level-appropriate monster loot scaling:
     // Low-level monsters only drop low-level combat equipment; high-tier gear is reserved for high-level monsters/bosses
-    if (!isLevelAppropriateLoot(tpl, def)) continue;
+    return isLevelAppropriateLoot(tpl, def);
+  });
+  for (const entry of eligibleLoot) {
     if (Math.random() <= Math.min(0.98, entry.chance * cfgRate.lootRate)) {
       droppedItems.push({ uid: nextId('inst'), itemId: entry.itemId, qty: 1 });
+    }
+  }
+  // Balanced extra loot roll: bosses always get 1 extra roll, regular monsters have a small 15% chance, elites get none
+  if (eligibleLoot.length > 0) {
+    const isElite = m.templateId.includes('_elite');
+    const shouldRollExtra = tpl.isBoss || (!isElite && Math.random() < 0.15);
+    if (shouldRollExtra) {
+      const nonLegPool = eligibleLoot.filter((e) => ITEMS[e.itemId]?.rarity !== 'legendary');
+      const bonusPool = nonLegPool.length > 0 ? nonLegPool : eligibleLoot;
+      const pick = bonusPool[randInt(0, bonusPool.length - 1)];
+      droppedItems.push({ uid: nextId('inst'), itemId: pick.itemId, qty: 1 });
     }
   }
   // Boss monsters guarantee at least one rare/epic/legendary item drop
   if (tpl.isBoss) {
     const hasHigh = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
     if (!hasHigh) {
-      const rarePool = tpl.lootTable.filter((e) => {
-        const def = ITEMS[e.itemId];
-        if (!def) return false;
-        if (isNonCombatExcludedItem(def)) return false;
-        if (!isLevelAppropriateLoot(tpl, def)) return false;
-        return isHighRarity(def.rarity);
-      });
+      const rarePool = eligibleLoot.filter((e) => isHighRarity(ITEMS[e.itemId]?.rarity));
       if (rarePool.length > 0) {
         const pick = rarePool[randInt(0, rarePool.length - 1)];
         droppedItems.push({ uid: nextId('inst'), itemId: pick.itemId, qty: 1 });
@@ -1924,28 +2471,38 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
     victim.char.blessings = 0;
   }
 
-  // Respawn inside Cathedral of Aether (Aetherport/Darkwood), Port Solis Sanctuary, or Eldoria Temple
+  // Respawn inside Temple of the Sun (Egypt/North Desert), Cathedral of Aether, Port Solis Sanctuary, or Eldoria Temple
+  const respawnAtEgypt =
+    deathZ <= -114 ||
+    victim.char.zone === 'egypt' ||
+    victim.char.zone === 'north_desert';
   const respawnAtAetherport =
-    deathX >= 320 ||
-    victim.char.zone === 'aetherport' ||
-    victim.char.zone === 'darkwood_forest';
+    !respawnAtEgypt &&
+    (deathX >= 320 ||
+      victim.char.zone === 'aetherport' ||
+      victim.char.zone === 'darkwood_forest');
   const respawnAtSolis =
+    !respawnAtEgypt &&
     !respawnAtAetherport &&
     (deathX >= 134 ||
       victim.char.zone === 'port_solis' ||
       victim.char.zone === 'solis_shores' ||
       victim.char.zone === 'solis_cove' ||
       victim.char.zone === 'solis_abyss');
-  const spawnAnchor = respawnAtAetherport
-    ? { x: 383, z: -31 }
-    : respawnAtSolis
-      ? { x: 163, z: -21 }
-      : { x: -15, z: -13 };
-  const templeName = respawnAtAetherport
-    ? 'Cathedral of Aether'
-    : respawnAtSolis
-      ? 'Port Solis Sanctuary'
-      : 'Eldoria Temple';
+  const spawnAnchor = respawnAtEgypt
+    ? { x: 81, z: -481 }
+    : respawnAtAetherport
+      ? { x: 383, z: -31 }
+      : respawnAtSolis
+        ? { x: 163, z: -21 }
+        : { x: -15, z: -13 };
+  const templeName = respawnAtEgypt
+    ? 'Temple of the Sun'
+    : respawnAtAetherport
+      ? 'Cathedral of Aether'
+      : respawnAtSolis
+        ? 'Port Solis Sanctuary'
+        : 'Eldoria Temple';
   const spawn = snapToWalkable(spawnAnchor.x, spawnAnchor.z, 0);
   victim.floor = 0;
   victim.char.floor = 0;
@@ -2014,8 +2571,8 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
   victim.char.zone = getZoneAt(victim.x, victim.z, 0);
   victim.char.saveSeq = (victim.char.saveSeq || 0) + 1;
   savedSessions.set(victim.id, cloneCharacterData(victim.char));
-  flushWorldStateSync(true);
-  flushPortalStateSync(true);
+  scheduleWorldPersist();
+  schedulePortalPersist();
   victim.dirtySync = true;
 }
 
@@ -3017,6 +3574,12 @@ function serverTick() {
       p.dirtySync = true;
     }
 
+    // Expire silent HTTP fallback sessions if no poll arrives for 18s
+    if (p.transportMode === 'http' && p.disconnectedUntil === null && now - p.lastHttpPollAt >= 18_000) {
+      handlePlayerDisconnect(p, p.ws);
+      continue;
+    }
+
     // Expire disconnected player bodies after 30s (or once combat-lock ends)
     if (p.disconnectedUntil !== null) {
       const expireAt = Math.max(p.disconnectedUntil, p.combatLockUntil);
@@ -3046,8 +3609,8 @@ function serverTick() {
             timestamp: now,
           },
         });
-        flushWorldStateSync(true);
-        flushPortalStateSync(true);
+        scheduleWorldPersist();
+        schedulePortalPersist();
         continue;
       }
     }
@@ -3218,9 +3781,8 @@ function serverTick() {
         const sacredMult = p.sacredWardUntil > now ? 1.25 : 1.0;
         const turnMs = Math.max(600, Math.round(voc.attackIntervalMs / (p.attackSpeedMult * sacredMult)));
 
-        // 2-second Auto-Attack Loop (paused for 0.5s after manual movement)
+        // Auto-Attack Loop (continues smoothly while moving, chasing, or kiting whenever in range & LOS)
         if (
-          now >= p.manualMovePauseUntil &&
           now - p.lastAttackAt >= turnMs &&
           postDist <= wStats.range + 0.35 &&
           postLos
@@ -3352,16 +3914,62 @@ function serverTick() {
     // C) Server-Authoritative Passive Quest Steps (go_to_location, enter_zone, collect_item)
     checkPassiveQuestSteps(p);
 
+    // D) Stage 4 Authoritative Underground Floor Traps (Spike Plates & Poison Dart Vents)
+    if (p.floor < 0 && p.char.hp > 0) {
+      const trap = findTrapAt(p.x, p.z, p.floor, 1.25);
+      if (trap && now - (playerTrapCooldowns.get(p.id) ?? 0) >= 2500) {
+        playerTrapCooldowns.set(p.id, now);
+        const dmg = randInt(trap.damageMin, trap.damageMax);
+        applyDamageToPlayer(
+          p,
+          dmg,
+          trap.name,
+          trap.kind === 'poison_dart' ? 'earth' : 'physical',
+          trap.x,
+          trap.z,
+          { bypassArmor: true }
+        );
+        sendSystemMessage(p, `${trap.name} springs beneath your feet for ${dmg} damage!`, 'combat');
+      }
+    }
+
     if (p.dirtySync) {
       syncSelfCharacter(p);
     }
   }
 
-  // 2. Monster AI & Respawn Loop (wall-aware A* navigation)
+  // 2. Monster AI & Respawn Loop (indexed by active player floors to skip empty subterranean/idle scans)
+  const simPlayersByFloor = new Map<FloorId, ServerPlayer[]>();
+  for (const pl of players.values()) {
+    let list = simPlayersByFloor.get(pl.floor);
+    if (!list) {
+      list = [];
+      simPlayersByFloor.set(pl.floor, list);
+    }
+    list.push(pl);
+  }
+  const emptySimPlayers: ServerPlayer[] = [];
+
   for (const m of monsters.values()) {
     const tpl = MONSTER_TEMPLATES[m.templateId];
+    const floorPlayers = simPlayersByFloor.get(m.floor) ?? emptySimPlayers;
     if (m.state === 'dead') {
       if (now >= m.respawnAt) {
+        // Stage 4 Tibia-style respawn: desert/cave monsters wait if a player stands right on the spawn point
+        if (tpl && (tpl.zone === 'north_desert' || tpl.zone === 'egypt') && floorPlayers.length > 0) {
+          let blockedByPlayer = false;
+          for (let pi = 0; pi < floorPlayers.length; pi++) {
+            const pl = floorPlayers[pi];
+            if (pl.char.hp > 0 && Math.hypot(pl.x - m.spawnX, pl.z - m.spawnZ) < 5.5) {
+              blockedByPlayer = true;
+              break;
+            }
+          }
+          if (blockedByPlayer) {
+            m.respawnAt = now + 2000;
+            continue;
+          }
+        }
         m.hp = m.maxHp;
         m.x = m.spawnX;
         m.z = m.spawnZ;
@@ -3377,7 +3985,8 @@ function serverTick() {
     }
 
     // Apply monster Burn / Poison DoT every 1000ms
-    if ((m.burnUntil && now < m.burnUntil) || (m.poisonUntil && now < m.poisonUntil)) {
+    const hasActiveDot = (m.burnUntil && now < m.burnUntil) || (m.poisonUntil && now < m.poisonUntil);
+    if (hasActiveDot) {
       if (!m.lastDotTickAt || now - m.lastDotTickAt >= 1000) {
         m.lastDotTickAt = now;
         if (m.burnUntil && now < m.burnUntil && m.burnDmg) {
@@ -3419,11 +4028,21 @@ function serverTick() {
       }
     }
 
+    // Fast-path: skip idle wander / pathfinding on empty floors when monster is already near spawn
+    if (!target && floorPlayers.length === 0) {
+      const dxSpawn = m.x - m.spawnX;
+      const dzSpawn = m.z - m.spawnZ;
+      if (dxSpawn * dxSpawn + dzSpawn * dzSpawn <= 36) {
+        continue;
+      }
+    }
+
     // Acquire nearby aggro target on same floor (outside Safe Zone, without spawn protection, & with LOS)
-    if (!target) {
+    if (!target && floorPlayers.length > 0) {
       let bestDist = tpl.aggroRadius;
-      for (const pl of players.values()) {
-        if (pl.floor !== m.floor || isInSafeZone(pl.x, pl.z, pl.floor) || pl.respawnProtectedUntil > now) continue;
+      for (let pi = 0; pi < floorPlayers.length; pi++) {
+        const pl = floorPlayers[pi];
+        if (isInSafeZone(pl.x, pl.z, pl.floor) || pl.respawnProtectedUntil > now) continue;
         const d = Math.hypot(pl.x - m.x, pl.z - m.z);
         if (d < bestDist && hasLineOfSight(m.x, m.z, pl.x, pl.z, m.floor)) {
           bestDist = d;
@@ -3433,6 +4052,21 @@ function serverTick() {
       if (target) {
         m.targetPlayerId = target.id;
         m.state = 'chase';
+        // Tibia Spirit pack-chasing: alert nearby idle packmates on the same floor
+        if (tpl.packAggroRadius && tpl.packAggroRadius > 0) {
+          const sameFloorMobs = monstersByFloor.get(m.floor);
+          if (sameFloorMobs) {
+            for (let mi = 0; mi < sameFloorMobs.length; mi++) {
+              const mate = sameFloorMobs[mi];
+              if (mate.id === m.id || mate.state === 'dead' || mate.targetPlayerId) continue;
+              const md = Math.hypot(mate.x - m.x, mate.z - m.z);
+              if (md <= tpl.packAggroRadius && hasLineOfSight(mate.x, mate.z, target.x, target.z, m.floor)) {
+                mate.targetPlayerId = target.id;
+                mate.state = 'chase';
+              }
+            }
+          }
+        }
       }
     }
 
@@ -3586,16 +4220,87 @@ function serverTick() {
   }
   if (expiredAnyBag) scheduleWorldPersist();
 
-  // 4. Broadcast authoritative world state snapshot to all connected clients
+  // 4. Send per-player Area-of-Interest (AOI) delta snapshots indexed by active floor (0 work on empty floors & idle ticks)
   if (players.size > 0) {
     const effects = pendingEffects.splice(0, pendingEffects.length);
-    broadcast({
-      type: 'world_tick',
-      players: Array.from(players.values()).map(toNetworkPlayer),
-      monsters: Array.from(monsters.values()).map(toNetworkMonster),
-      effects,
-      serverTime: now,
-    });
+    const activeFloors = new Set<FloorId>();
+    const playersByFloor = new Map<FloorId, NetworkPlayer[]>();
+    const allNetPlayers: NetworkPlayer[] = [];
+    for (const pl of players.values()) {
+      const np = toNetworkPlayer(pl);
+      allNetPlayers.push(np);
+      activeFloors.add(pl.floor);
+      let list = playersByFloor.get(pl.floor);
+      if (!list) {
+        list = [];
+        playersByFloor.set(pl.floor, list);
+      }
+      list.push(np);
+    }
+
+    const monstersByFloor = new Map<FloorId, NetworkMonster[]>();
+    for (const m of monsters.values()) {
+      if (!activeFloors.has(m.floor)) continue;
+      let list = monstersByFloor.get(m.floor);
+      if (!list) {
+        list = [];
+        monstersByFloor.set(m.floor, list);
+      }
+      list.push(toNetworkMonster(m));
+    }
+
+    const bagsByFloor = new Map<FloorId, WorldLootBag[]>();
+    if (lootBags.size > 0) {
+      for (const b of lootBags.values()) {
+        const bf = (b.floor ?? 0) as FloorId;
+        if (!activeFloors.has(bf)) continue;
+        let list = bagsByFloor.get(bf);
+        if (!list) {
+          list = [];
+          bagsByFloor.set(bf, list);
+        }
+        list.push(b);
+      }
+    }
+
+    const emptyPlayers: NetworkPlayer[] = [];
+    const emptyMonsters: NetworkMonster[] = [];
+    const emptyBags: WorldLootBag[] = [];
+
+    for (const pl of players.values()) {
+      if (pl.ws.readyState !== WebSocket.OPEN) continue;
+      let alwaysIds: Set<string> | null = null;
+      if (pl.targetId || pl.partyId) {
+        alwaysIds = new Set<string>();
+        if (pl.targetId) alwaysIds.add(pl.targetId);
+        if (pl.partyId) {
+          const pty = parties.get(pl.partyId);
+          if (pty) {
+            for (const mid of pty.memberIds) alwaysIds.add(mid);
+          }
+        }
+      }
+      // Include cross-floor party members only if player has a party; otherwise scan only same floor
+      const playerCandidates = pl.partyId ? allNetPlayers : (playersByFloor.get(pl.floor) ?? emptyPlayers);
+      const monsterCandidates = monstersByFloor.get(pl.floor) ?? emptyMonsters;
+      const bagCandidates = bagsByFloor.get(pl.floor) ?? emptyBags;
+      const delta = computeWorldDeltaPacket({
+        tracker: pl.aoiTracker,
+        selfId: pl.id,
+        selfX: pl.x,
+        selfZ: pl.z,
+        selfFloor: pl.floor,
+        allPlayers: playerCandidates,
+        allMonsters: monsterCandidates,
+        effects,
+        lootBags: bagCandidates,
+        serverTime: now,
+        alwaysIncludeIds: alwaysIds,
+      });
+      if (delta) {
+        sendJson(pl.ws, delta);
+      }
+    }
   } else {
     pendingEffects.length = 0;
   }
@@ -3610,9 +4315,10 @@ function sanitizeSlotsStrict(raw: unknown, maxSlots: number): BackpackSlot[] {
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     const itemId = String(item.itemId || '').trim();
+    if (!itemId) continue;
     const def = ITEMS[itemId];
-    if (!def) continue;
-    const maxStack = getItemMaxStack(def);
+    if (!def && itemId !== 'sd_rune' && itemId !== 'gfb_rune') continue;
+    const maxStack = def ? getItemMaxStack(def) : 100;
     const qtyNum = Number(item.qty);
     const qty = Number.isFinite(qtyNum) ? Math.max(1, Math.min(maxStack, Math.floor(qtyNum))) : 1;
     const rawUid = String(item.uid || '').trim().slice(0, 64);
@@ -3682,21 +4388,8 @@ function sanitizeCharacterInput(requestedId: string, incomingChar: Partial<Chara
     typeof incomingChar.gold === 'number' && Number.isFinite(incomingChar.gold)
       ? Math.max(0, Math.min(999999999, Math.floor(incomingChar.gold)))
       : starter.gold;
-  const hasIncomingInventory =
-    Array.isArray(incomingChar.backpack) || Array.isArray(incomingChar.depot);
-  const migState = {
-    gold: incomingGold,
-    backpack: Array.isArray(incomingChar.backpack) ? [...incomingChar.backpack] : [],
-    depot: Array.isArray(incomingChar.depot) ? [...incomingChar.depot] : [],
-    runeMigrationVersion: incomingChar.runeMigrationVersion,
-    runeCompensationNotice: incomingChar.runeCompensationNotice,
-  };
-  if (hasIncomingInventory) {
-    migrateLegacyRunes(migState);
-  } else {
-    migState.runeMigrationVersion = CURRENT_RUNE_MIGRATION_VERSION;
-    migState.runeCompensationNotice = null;
-  }
+  const rawBackpack = Array.isArray(incomingChar.backpack) ? [...incomingChar.backpack] : [];
+  const rawDepot = Array.isArray(incomingChar.depot) ? [...incomingChar.depot] : [];
 
   return {
     ...starter,
@@ -3719,7 +4412,7 @@ function sanitizeCharacterInput(requestedId: string, incomingChar: Partial<Chara
         : expectedMaxMp,
     soul,
     maxSoul,
-    gold: migState.gold,
+    gold: incomingGold,
     bankGold:
       typeof incomingChar.bankGold === 'number' && Number.isFinite(incomingChar.bankGold)
         ? Math.max(0, Math.min(999999999, Math.floor(incomingChar.bankGold)))
@@ -3746,9 +4439,9 @@ function sanitizeCharacterInput(requestedId: string, incomingChar: Partial<Chara
     equipment: sanitizedEquipment,
     ammoCount,
     backpack: Array.isArray(incomingChar.backpack)
-      ? sanitizeSlotsStrict(migState.backpack, Math.max(maxSlots, 24))
+      ? sanitizeSlotsStrict(rawBackpack, Math.max(maxSlots, 24))
       : sanitizeSlotsStrict(starter.backpack, maxSlots),
-    depot: Array.isArray(incomingChar.depot) ? sanitizeSlotsStrict(migState.depot, 40) : [],
+    depot: Array.isArray(incomingChar.depot) ? sanitizeSlotsStrict(rawDepot, 40) : [],
     quests: { ...starter.quests, ...(incomingChar.quests || {}) },
     floor: normalizeFloor(incomingChar.floor),
     appearance: sanitizeAppearance(incomingChar.appearance, voc),
@@ -3771,11 +4464,61 @@ function sanitizeCharacterInput(requestedId: string, incomingChar: Partial<Chara
         ? Math.max(0, Math.floor(incomingChar.skullUntil))
         : 0,
     runeMigrationVersion:
-      typeof migState.runeMigrationVersion === 'number'
-        ? migState.runeMigrationVersion
-        : CURRENT_RUNE_MIGRATION_VERSION,
-    runeCompensationNotice: sanitizeRuneCompensationNotice(migState.runeCompensationNotice),
+      typeof incomingChar.runeMigrationVersion === 'number'
+        ? incomingChar.runeMigrationVersion
+        : undefined,
+    runeCompensationNotice: sanitizeRuneCompensationNotice(incomingChar.runeCompensationNotice),
   };
+}
+
+function handlePlayerDisconnect(leaving: ServerPlayer, expectedWs?: RealtimeSocket) {
+  if (expectedWs && leaving.ws !== expectedWs) return;
+  const playerId = leaving.id;
+  const nowClose = Date.now();
+  cancelTradesForPlayer(playerId, 'Trade cancelled: trading partner disconnected.');
+  leaving.char.posX = Number(leaving.x.toFixed(2));
+  leaving.char.posZ = Number(leaving.z.toFixed(2));
+  leaving.char.floor = leaving.floor;
+  leaving.char.zone = getZoneAt(leaving.x, leaving.z, leaving.floor);
+  leaving.char.saveSeq = (leaving.char.saveSeq || 0) + 1;
+  savedSessions.set(playerId, cloneCharacterData(leaving.char));
+
+  const inCombat = leaving.combatLockUntil > nowClose;
+  if (leaving.logoutRequested && !inCombat) {
+    players.delete(playerId);
+    scheduleWorldPersist();
+    schedulePortalPersist();
+    if (leaving.partyId) {
+      const party = parties.get(leaving.partyId);
+      if (party) {
+        party.memberIds.delete(playerId);
+        if (party.memberIds.size === 0) parties.delete(leaving.partyId);
+        else broadcastPartyState(leaving.partyId);
+      }
+    }
+    broadcast({
+      type: 'chat',
+      message: {
+        id: nextId('msg'),
+        channel: 'system',
+        sender: 'Realm',
+        text: `${leaving.char.name} left the realm.`,
+        timestamp: nowClose,
+      },
+    });
+  } else {
+    leaving.disconnectedAt = nowClose;
+    leaving.disconnectedUntil = Math.max(
+      nowClose + PVP_CONFIG.disconnectStayInWorldMs,
+      leaving.combatLockUntil
+    );
+    leaving.moving = false;
+    leaving.clickPath = [];
+    leaving.chasePath = [];
+    leaving.autoAttack = false;
+    scheduleWorldPersist();
+    schedulePortalPersist();
+  }
 }
 
 async function startServer() {
@@ -3785,6 +4528,88 @@ async function startServer() {
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  // Lightweight HTTP gzip compression middleware for JSON, JS, CSS, HTML & SVG assets (reduces mobile data by 65-80%)
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!acceptEnc.includes('gzip') || req.method === 'HEAD' || req.path.startsWith('/ws')) {
+      next();
+      return;
+    }
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const chunks: Buffer[] = [];
+    let decided = false;
+    let compressing = false;
+
+    const shouldCompress = () => {
+      const ct = String(res.getHeader('Content-Type') || '');
+      if (res.getHeader('Content-Encoding')) return false;
+      return /(json|javascript|ecmascript|text\/|svg\+xml)/i.test(ct);
+    };
+
+    res.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+      if (!decided) {
+        if (!shouldCompress()) {
+          decided = true;
+          compressing = false;
+          return origWrite(chunk as never, encoding as never, cb as never);
+        }
+        compressing = true;
+      }
+      if (compressing && chunk) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+        chunks.push(buf);
+        if (typeof encoding === 'function') (encoding as () => void)();
+        else if (typeof cb === 'function') (cb as () => void)();
+        return true;
+      }
+      return origWrite(chunk as never, encoding as never, cb as never);
+    }) as typeof res.write;
+
+    res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+      if (typeof chunk === 'function') {
+        cb = chunk;
+        chunk = undefined;
+      }
+      if (!decided) {
+        if (!shouldCompress()) {
+          decided = true;
+          compressing = false;
+          return origEnd(chunk as never, encoding as never, cb as never);
+        }
+        compressing = true;
+      }
+      if (!compressing) {
+        return origEnd(chunk as never, encoding as never, cb as never);
+      }
+      if (chunk) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+        chunks.push(buf);
+      }
+      const body = Buffer.concat(chunks);
+      if (body.length < 1024) {
+        return origEnd(body, cb as never);
+      }
+      zlib.gzip(body, { level: 5 }, (err, zipped) => {
+        if (err || !zipped) {
+          origEnd(body, cb as never);
+          return;
+        }
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        origEnd(zipped, cb as never);
+      });
+      return res;
+    }) as typeof res.end;
+
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const cfg = getWorldConfig();
@@ -3796,6 +4621,9 @@ async function startServer() {
       worldLootBags: lootBags.size,
       persistedSessions: savedSessions.size,
       tradeHistoryCount: tradeHistory.length,
+      serverTickRateHz: 10,
+      avgServerTickMs: Number(serverTickAvgMs.toFixed(2)),
+      maxServerTickMs: Number(serverTickMaxMs.toFixed(2)),
       serverTime: Date.now(),
     });
   });
@@ -3840,6 +4668,74 @@ async function startServer() {
       },
     })
   );
+
+  // HTTP Realtime Fallback Endpoints for Wi-Fi / proxies that block WebSocket upgrades
+  app.get('/api/rt/status', (_req, res) => {
+    res.json({
+      ok: true,
+      wsPath: '/ws',
+      httpPollPath: '/api/rt/poll',
+      serverTime: Date.now(),
+    });
+  });
+
+  app.post('/api/rt/join', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const cookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
+    const httpToken = crypto.randomBytes(18).toString('hex');
+    const outbox: Record<string, unknown>[] = [];
+    const vsock = createHttpVirtualSocket(httpToken, outbox);
+    const sp = processPlayerJoin(vsock, { ...body, type: 'join' }, cookieToken, 'http', httpToken);
+    if (!sp) {
+      res.status(403).json({ error: 'Unable to join realm.', messages: outbox });
+      return;
+    }
+    res.json({
+      ok: true,
+      playerId: sp.id,
+      httpToken,
+      messages: outbox.splice(0, outbox.length),
+      serverTime: Date.now(),
+    });
+  });
+
+  app.post('/api/rt/poll', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const playerId = typeof body.playerId === 'string' ? body.playerId : '';
+    const httpToken = typeof body.httpToken === 'string' ? body.httpToken : '';
+    const pl = players.get(playerId);
+    if (!pl || pl.transportMode !== 'http' || !pl.httpToken || pl.httpToken !== httpToken) {
+      res.status(401).json({ error: 'Realtime session expired. Reconnecting...' });
+      return;
+    }
+    pl.lastHttpPollAt = Date.now();
+    if (Array.isArray(body.actions)) {
+      const batch = body.actions.slice(0, 24);
+      for (const action of batch) {
+        if (action && typeof action === 'object') {
+          handleClientMessage(pl, action as Record<string, any>);
+        }
+      }
+    }
+    const messages = pl.httpOutbox.splice(0, pl.httpOutbox.length);
+    res.json({
+      ok: true,
+      messages,
+      serverTime: Date.now(),
+    });
+  });
+
+  app.post('/api/rt/leave', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const playerId = typeof body.playerId === 'string' ? body.playerId : '';
+    const httpToken = typeof body.httpToken === 'string' ? body.httpToken : '';
+    const pl = players.get(playerId);
+    if (pl && pl.transportMode === 'http' && pl.httpToken === httpToken) {
+      handlePlayerDisconnect(pl, pl.ws);
+      pl.ws.close();
+    }
+    res.json({ ok: true });
+  });
 
   // Never let /api/* fall through to SPA HTML fallback or default HTML error pages
   app.use('/api', (_req, res) => {
@@ -3942,7 +4838,13 @@ export class ErrorOverlay {}
     app.use(vite.middlewares);
   }
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: {
+      zlibDeflateOptions: { chunkSize: 1024, memLevel: 7, level: 3 },
+      threshold: 256,
+    },
+  });
 
   server.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
@@ -3953,342 +4855,375 @@ export class ErrorOverlay {}
     }
   });
 
-  wss.on('connection', (ws, req) => {
-    let playerId: string | null = null;
-    const wsCookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
+  const wsAliveMap = new WeakMap<WebSocket, boolean>();
 
-    ws.on('message', (raw) => {
-      let msg: Record<string, any>;
-      try {
-        msg = JSON.parse(String(raw));
-      } catch {
-        return;
-      }
+  const processPlayerJoin = (
+    ws: RealtimeSocket,
+    msg: Record<string, any>,
+    cookieToken: string | null,
+    transportMode: 'ws' | 'http',
+    httpToken: string | null = null
+  ): ServerPlayer | null => {
+    const incomingChar = msg.character as CharacterData | undefined;
+    const requestedId =
+      typeof msg.playerId === 'string' && msg.playerId.length > 0 ? msg.playerId : nextId('pl');
+    const suppliedToken =
+      typeof msg.authToken === 'string' && msg.authToken.trim() ? msg.authToken.trim() : cookieToken;
+    const authAccount = verifyAuthToken(suppliedToken);
+    const worldCfg = getWorldConfig();
+    if (worldCfg.maintenanceMode && authAccount?.role !== 'admin') {
+      sendJson(ws, { type: 'kicked', reason: 'Eldoria is currently in maintenance mode.' });
+      ws.close();
+      return null;
+    }
+    const banCheck = isCharacterBanned(requestedId);
+    if (banCheck.banned) {
+      sendJson(ws, { type: 'kicked', reason: banCheck.reason || 'Character is suspended.' });
+      ws.close();
+      return null;
+    }
+    const charMeta = getOrInitCharacterMeta(requestedId);
+    if (charMeta.accountId && (!authAccount || authAccount.id !== charMeta.accountId)) {
+      appendAuditLog(
+        'ws_auth_mismatch',
+        requestedId,
+        `Rejected WS join for account-owned character (tokenAcct=${authAccount?.id || 'none'}, ownerAcct=${charMeta.accountId})`,
+        'security'
+      );
+      sendJson(ws, {
+        type: 'kicked',
+        reason: 'Account authentication mismatch for this character. Please log in again.',
+      });
+      ws.close();
+      return null;
+    }
+    const voc: VocationId =
+      incomingChar && incomingChar.vocation && VOCATIONS[incomingChar.vocation]
+        ? incomingChar.vocation
+        : 'knight';
+    const cleanJoinName =
+      String(incomingChar?.name || 'Adventurer')
+        .replace(/[^a-zA-Z0-9 _-]/g, '')
+        .trim()
+        .slice(0, 24) || 'Adventurer';
+    const starter = createStarterCharacter(requestedId, cleanJoinName, voc);
+    starter.appearance = sanitizeAppearance(incomingChar?.appearance, voc);
 
-      if (msg.type === 'join') {
-        const incomingChar = msg.character as CharacterData | undefined;
-        const requestedId = typeof msg.playerId === 'string' && msg.playerId.length > 0 ? msg.playerId : nextId('pl');
-        const suppliedToken = typeof msg.authToken === 'string' && msg.authToken.trim() ? msg.authToken.trim() : wsCookieToken;
-        const authAccount = verifyAuthToken(suppliedToken);
-        const worldCfg = getWorldConfig();
-        if (worldCfg.maintenanceMode && authAccount?.role !== 'admin') {
-          sendJson(ws, { type: 'kicked', reason: 'Eldoria is currently in maintenance mode.' });
-          ws.close();
-          return;
-        }
-        const banCheck = isCharacterBanned(requestedId);
-        if (banCheck.banned) {
-          sendJson(ws, { type: 'kicked', reason: banCheck.reason || 'Character is suspended.' });
-          ws.close();
-          return;
-        }
-        const charMeta = getOrInitCharacterMeta(requestedId);
-        if (charMeta.accountId && (!authAccount || authAccount.id !== charMeta.accountId)) {
-          appendAuditLog(
-            'ws_auth_mismatch',
-            requestedId,
-            `Rejected WS join for account-owned character (tokenAcct=${authAccount?.id || 'none'}, ownerAcct=${charMeta.accountId})`,
-            'security'
-          );
-          sendJson(ws, {
-            type: 'kicked',
-            reason: 'Account authentication mismatch for this character. Please log in again.',
-          });
-          ws.close();
-          return;
-        }
-        const voc: VocationId =
-          incomingChar && incomingChar.vocation && VOCATIONS[incomingChar.vocation]
-            ? incomingChar.vocation
-            : 'knight';
-        const cleanJoinName =
-          String(incomingChar?.name || 'Adventurer')
-            .replace(/[^a-zA-Z0-9 _-]/g, '')
-            .trim()
-            .slice(0, 24) || 'Adventurer';
-        const starter = createStarterCharacter(requestedId, cleanJoinName, voc);
-        starter.appearance = sanitizeAppearance(incomingChar?.appearance, voc);
-
-        const allowReset = Boolean(msg.resetCharacter) && !charMeta.accountId;
-        if (msg.resetCharacter && charMeta.accountId) {
-          appendAuditLog(
-            'ws_cheat_rejected',
-            requestedId,
-            `Rejected resetCharacter attempt on account-owned character (${charMeta.accountId})`,
-            'security'
-          );
-        }
-        const existingAuth = !allowReset ? savedSessions.get(requestedId) : undefined;
-        if (incomingChar) {
-          const rawJoinFindings = inspectRawJoinCharacterPayload(incomingChar);
-          if (rawJoinFindings.length > 0) {
-            appendAuditLog(
-              'ws_join_sanitized',
-              requestedId,
-              `Sanitized forged/impossible fields in WS join payload: ${rawJoinFindings.join(' | ')}`,
-              'security'
-            );
-          }
-          if (
-            !existingAuth &&
-            ((typeof incomingChar.level === 'number' && incomingChar.level > 1) ||
-              (typeof incomingChar.xp === 'number' && incomingChar.xp > 0) ||
-              (typeof incomingChar.gold === 'number' && incomingChar.gold > 150))
-          ) {
-            appendAuditLog(
-              'ws_cheat_rejected',
-              requestedId,
-              `Rejected client-forged stats on WS join (lv=${incomingChar.level}, xp=${incomingChar.xp}, gold=${incomingChar.gold})`,
-              'security'
-            );
-          }
-        }
-        const mergedChar: CharacterData = existingAuth
-          ? cloneCharacterData(existingAuth)
-          : starter;
-        migrateLegacyEquipment(mergedChar);
-        if (existingAuth) {
-          migrateLegacyRunes(mergedChar);
-        } else {
-          mergedChar.runeMigrationVersion = CURRENT_RUNE_MIGRATION_VERSION;
-          mergedChar.runeCompensationNotice = null;
-        }
-        sanitizeCharacterOnJoin({
-          char: mergedChar,
-          playerId: requestedId,
-          onAudit: appendAuditLog,
-        });
-        if (!mergedChar.appearance) {
-          mergedChar.appearance = sanitizeAppearance(incomingChar?.appearance, mergedChar.vocation);
-        }
-
-        const portalGuild = findGuildForCharacter(requestedId);
-        if (portalGuild) {
-          mergedChar.guildId = portalGuild.guild.id;
-          mergedChar.guildTag = portalGuild.guild.tag;
-        }
-
-        if (msg.resetCharacter) {
-          savedEquipUids.delete(requestedId);
-        }
-        getOrInitEquipUids(requestedId, mergedChar);
-
-        ensureNormalizedQuests(mergedChar);
-
-        const startFloor = normalizeFloor(mergedChar.floor);
-        const rawStartX =
-          typeof mergedChar.posX === 'number' &&
-          mergedChar.posX >= WORLD_MIN_X + 2 &&
-          mergedChar.posX <= WORLD_MAX_X - 2
-            ? mergedChar.posX
-            : 3;
-        const rawStartZ =
-          typeof mergedChar.posZ === 'number' &&
-          mergedChar.posZ >= WORLD_MIN_Z + 2 &&
-          mergedChar.posZ <= WORLD_MAX_Z - 2
-            ? mergedChar.posZ
-            : 5;
-        const safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
-        mergedChar.posX = safeStart.x;
-        mergedChar.posZ = safeStart.z;
-        mergedChar.floor = startFloor;
-        mergedChar.zone = getZoneAt(safeStart.x, safeStart.z, startFloor);
-
-        // Reconnect / handoff cleanly if the same character is still in the world (active tab OR 30s disconnect linger)
-        const nowJoin = Date.now();
-        const prevConn = players.get(requestedId);
-        let sp: ServerPlayer;
-        let dailyReward: DailyLoginRewardPacket | null = null;
-        let pendingRuneNotice = null as ReturnType<typeof sanitizeRuneCompensationNotice>;
-
-        if (prevConn && !allowReset) {
-          if (prevConn.ws !== ws && prevConn.ws.readyState === WebSocket.OPEN) {
-            sendJson(prevConn.ws, {
-              type: 'kicked',
-              reason: 'Signed in from another browser tab or reconnected.',
-            });
-            try {
-              prevConn.ws.close();
-            } catch {
-              // ignore close error
-            }
-          }
-          const wasDisconnectedBody = prevConn.disconnectedUntil !== null;
-          prevConn.ws = ws;
-          prevConn.disconnectedAt = null;
-          prevConn.disconnectedUntil = null;
-          prevConn.logoutRequested = false;
-          prevConn.chaseMode = msg.chaseMode === 'stand' ? 'stand' : prevConn.chaseMode;
-          prevConn.autoTargetNext =
-            typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : prevConn.autoTargetNext;
-          refreshEffectiveSkull(prevConn, nowJoin);
-          // Only grant login protection on reconnect if NOT disconnected during active combat-lock
-          if (!wasDisconnectedBody && prevConn.combatLockUntil <= nowJoin) {
-            prevConn.respawnProtectedUntil = Math.max(
-              prevConn.respawnProtectedUntil,
-              nowJoin + PVP_CONFIG.respawnProtectionMs
-            );
-          }
-          playerId = requestedId;
-          updateCharacterLoginTimestamp(requestedId);
-          migrateLegacyEquipment(prevConn.char);
-          migrateLegacyRunes(prevConn.char);
-          sanitizeCharacterOnJoin({
-            char: prevConn.char,
-            playerId: requestedId,
-            onAudit: appendAuditLog,
-          });
-          pendingRuneNotice = sanitizeRuneCompensationNotice(prevConn.char.runeCompensationNotice);
-          prevConn.char.runeCompensationNotice = null;
-          dailyReward = applyDailyLoginReward(prevConn.char, nowJoin);
-          if (prevConn.char.feedSeconds === undefined) {
-            prevConn.char.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
-          }
-          sp = prevConn;
-          savedSessions.set(requestedId, cloneCharacterData(sp.char));
-          flushWorldStateSync(true);
-        } else {
-          playerId = requestedId;
-          updateCharacterLoginTimestamp(requestedId);
-          pendingRuneNotice = sanitizeRuneCompensationNotice(mergedChar.runeCompensationNotice);
-          mergedChar.runeCompensationNotice = null;
-          dailyReward = applyDailyLoginReward(mergedChar, nowJoin);
-          if (mergedChar.feedSeconds === undefined) {
-            mergedChar.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
-          }
-          const restoredKills = pruneUnjustifiedKills(mergedChar.unjustifiedKills, nowJoin);
-          const restoredSkullUntil =
-            typeof mergedChar.skullUntil === 'number' && mergedChar.skullUntil > nowJoin
-              ? mergedChar.skullUntil
-              : 0;
-          const restoredSkull: SkullTier =
-            restoredSkullUntil > nowJoin &&
-            (mergedChar.skull === 'white' || mergedChar.skull === 'red' || mergedChar.skull === 'black')
-              ? mergedChar.skull
-              : 'none';
-
-          sp = {
-            id: requestedId,
-            ws,
-            char: mergedChar,
-            x: mergedChar.posX,
-            z: mergedChar.posZ,
-            floor: startFloor,
-            rotY: Math.PI,
-            moving: false,
-            targetId: null,
-            targetKind: null,
-            autoAttack: false,
-            chaseMode: msg.chaseMode === 'stand' ? 'stand' : 'follow',
-            followSuspended: false,
-            autoTargetNext: typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : true,
-            attackSpeedMult: 1.0,
-            manualMovePauseUntil: 0,
-            clickPath: [],
-            stopBeforeCombat: false,
-            chasePath: [],
-            lastRepathAt: 0,
-            pvpEnabled: true,
-            skull: restoredSkull,
-            skullUntil: restoredSkullUntil,
-            unjustifiedKills: restoredKills,
-            attackedPlayers: new Map(),
-            respawnProtectedUntil: nowJoin + PVP_CONFIG.respawnProtectionMs,
-            combatLockUntil: 0,
-            lastDamageAttackerId: null,
-            lastDamageAt: 0,
-            disconnectedAt: null,
-            disconnectedUntil: null,
-            logoutRequested: false,
-            partyId: null,
-            lastAttackAt: 0,
-            spellCooldowns: {},
-            groupCooldowns: { attack: 0, healing: 0, support: 0 },
-            hasteUntil: 0,
-            manaShieldUntil: 0,
-            ironStanceUntil: 0,
-            sacredWardUntil: 0,
-            conditions: new Map(),
-            lastConditionTickAt: nowJoin,
-            lastFishAt: 0,
-            lastFoodAt: 0,
-            lastPotionAt: 0,
-            lastStairAt: 0,
-            lastRegenAt: nowJoin,
-            lastSoulRegenAt: nowJoin,
-            lastMoveAt: nowJoin,
-            clickMoveTimestamps: [],
-            dirtySync: false,
-          };
-          refreshEffectiveSkull(sp, nowJoin);
-          players.set(requestedId, sp);
-          savedSessions.set(requestedId, cloneCharacterData(sp.char));
-          flushWorldStateSync(true);
-        }
-
-        const frags24h = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.redSkullWindowMs).length;
-        const frags7d = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.blackSkullWindowMs).length;
-
-        sendJson(ws, {
-          type: 'init',
-          playerId: requestedId,
-          character: sp.char,
-          players: Array.from(players.values()).map(toNetworkPlayer),
-          monsters: Array.from(monsters.values()).map(toNetworkMonster),
-          lootBags: Array.from(lootBags.values()),
-          chaseMode: sp.chaseMode,
-          autoTargetNext: sp.autoTargetNext,
-          pvpEnabled: true,
-          skull: sp.skull,
-          skullUntil: sp.skullUntil,
-          pvpFrags: { last24h: frags24h, last7d: frags7d },
-          respawnProtectedUntil: sp.respawnProtectedUntil,
-          combatLockUntil: sp.combatLockUntil,
-          conditions: getActiveConditions(sp, nowJoin),
-          serverTime: nowJoin,
-          cooldowns: { spells: sp.spellCooldowns, groups: sp.groupCooldowns },
-          shipTravelFee: getWorldConfig().shipTravelFee,
-          dailyReward,
-          runeMigrationNotice: pendingRuneNotice,
-        });
-
-        if (pendingRuneNotice) {
-          sendSystemMessage(sp, formatRuneCompensationMessage(pendingRuneNotice), 'system');
-        }
-        if (dailyReward) {
-          const itemSummary = dailyReward.items.map((it) => `${it.qty}x ${it.name}`).join(', ');
-          sendSystemMessage(
-            sp,
-            `Daily Login Reward (Day ${dailyReward.streak} Streak): +${dailyReward.gold} gp${
-              itemSummary ? ` and ${itemSummary}` : ''
-            }!`,
-            'system'
-          );
-        }
-        sendSystemMessage(
-          sp,
-          `Open PvP active in Eldoria. You have ${Math.round(PVP_CONFIG.respawnProtectionMs / 1000)}s login protection unless you attack another player.`,
-          'combat'
+    const allowReset = Boolean(msg.resetCharacter) && !charMeta.accountId;
+    if (msg.resetCharacter && charMeta.accountId) {
+      appendAuditLog(
+        'ws_cheat_rejected',
+        requestedId,
+        `Rejected resetCharacter attempt on account-owned character (${charMeta.accountId})`,
+        'security'
+      );
+    }
+    const existingAuth = !allowReset ? savedSessions.get(requestedId) : undefined;
+    if (incomingChar) {
+      const rawJoinFindings = inspectRawJoinCharacterPayload(incomingChar);
+      if (rawJoinFindings.length > 0) {
+        appendAuditLog(
+          'ws_join_sanitized',
+          requestedId,
+          `Sanitized forged/impossible fields in WS join payload: ${rawJoinFindings.join(' | ')}`,
+          'security'
         );
-
-        broadcast({
-          type: 'chat',
-          message: {
-            id: nextId('msg'),
-            channel: 'system',
-            sender: 'Realm',
-            text: `${sp.char.name} (${VOCATIONS[sp.char.vocation].name} Lv.${sp.char.level}) entered Eldoria.`,
-            timestamp: nowJoin,
-          },
-        });
-        return;
       }
+      if (
+        !existingAuth &&
+        ((typeof incomingChar.level === 'number' && incomingChar.level > 1) ||
+          (typeof incomingChar.xp === 'number' && incomingChar.xp > 0) ||
+          (typeof incomingChar.gold === 'number' && incomingChar.gold > 150))
+      ) {
+        appendAuditLog(
+          'ws_cheat_rejected',
+          requestedId,
+          `Rejected client-forged stats on WS join (lv=${incomingChar.level}, xp=${incomingChar.xp}, gold=${incomingChar.gold})`,
+          'security'
+        );
+      }
+    }
+    const mergedChar: CharacterData = existingAuth ? cloneCharacterData(existingAuth) : starter;
+    migrateLegacyEquipment(mergedChar);
+    if (existingAuth) {
+      migrateLegacyRunes(mergedChar);
+    } else {
+      mergedChar.runeMigrationVersion = CURRENT_RUNE_MIGRATION_VERSION;
+      mergedChar.runeCompensationNotice = null;
+    }
+    sanitizeCharacterOnJoin({
+      char: mergedChar,
+      playerId: requestedId,
+      onAudit: appendAuditLog,
+    });
+    if (!mergedChar.appearance) {
+      mergedChar.appearance = sanitizeAppearance(incomingChar?.appearance, mergedChar.vocation);
+    }
 
-      if (!playerId) return;
-      const p = players.get(playerId);
-      if (!p) return;
+    const portalGuild = findGuildForCharacter(requestedId);
+    if (portalGuild) {
+      mergedChar.guildId = portalGuild.guild.id;
+      mergedChar.guildTag = portalGuild.guild.tag;
+    }
 
+    if (msg.resetCharacter) {
+      savedEquipUids.delete(requestedId);
+    }
+    getOrInitEquipUids(requestedId, mergedChar);
+
+    ensureNormalizedQuests(mergedChar);
+
+    const startFloor = normalizeFloor(mergedChar.floor);
+    const rawStartX =
+      typeof mergedChar.posX === 'number' &&
+      mergedChar.posX >= WORLD_MIN_X + 2 &&
+      mergedChar.posX <= WORLD_MAX_X - 2
+        ? mergedChar.posX
+        : 3;
+    const rawStartZ =
+      typeof mergedChar.posZ === 'number' &&
+      mergedChar.posZ >= WORLD_MIN_Z + 2 &&
+      mergedChar.posZ <= WORLD_MAX_Z - 2
+        ? mergedChar.posZ
+        : 5;
+    const safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
+    mergedChar.posX = safeStart.x;
+    mergedChar.posZ = safeStart.z;
+    mergedChar.floor = startFloor;
+    mergedChar.zone = getZoneAt(safeStart.x, safeStart.z, startFloor);
+
+    const nowJoin = Date.now();
+    const prevConn = players.get(requestedId);
+    let sp: ServerPlayer;
+    let dailyReward: DailyLoginRewardPacket | null = null;
+    let pendingRuneNotice = null as ReturnType<typeof sanitizeRuneCompensationNotice>;
+
+    const nextOutbox: Record<string, unknown>[] = isVirtualHttpSocket(ws) ? [] : [];
+
+    if (prevConn && !allowReset) {
+      const sameTransportHandoff = prevConn.transportMode !== transportMode;
+      if (prevConn.ws !== ws && prevConn.ws.readyState === WebSocket.OPEN) {
+        if (!sameTransportHandoff) {
+          sendJson(prevConn.ws, {
+            type: 'kicked',
+            reason: 'Signed in from another browser tab or reconnected.',
+          });
+        }
+        try {
+          prevConn.ws.close();
+        } catch {
+          // ignore close error
+        }
+      }
+      const wasDisconnectedBody = prevConn.disconnectedUntil !== null;
+      prevConn.ws = ws;
+      prevConn.transportMode = transportMode;
+      prevConn.httpToken = httpToken;
+      prevConn.lastHttpPollAt = nowJoin;
+      prevConn.disconnectedAt = null;
+      prevConn.disconnectedUntil = null;
+      prevConn.logoutRequested = false;
+      prevConn.chaseMode = msg.chaseMode === 'stand' ? 'stand' : prevConn.chaseMode;
+      prevConn.autoTargetNext =
+        typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : prevConn.autoTargetNext;
+      refreshEffectiveSkull(prevConn, nowJoin);
+      if (!wasDisconnectedBody && prevConn.combatLockUntil <= nowJoin) {
+        prevConn.respawnProtectedUntil = Math.max(
+          prevConn.respawnProtectedUntil,
+          nowJoin + PVP_CONFIG.respawnProtectionMs
+        );
+      }
+      updateCharacterLoginTimestamp(requestedId);
+      migrateLegacyEquipment(prevConn.char);
+      migrateLegacyRunes(prevConn.char);
+      sanitizeCharacterOnJoin({
+        char: prevConn.char,
+        playerId: requestedId,
+        onAudit: appendAuditLog,
+      });
+      pendingRuneNotice = sanitizeRuneCompensationNotice(prevConn.char.runeCompensationNotice);
+      prevConn.char.runeCompensationNotice = null;
+      dailyReward = applyDailyLoginReward(prevConn.char, nowJoin);
+      if (prevConn.char.feedSeconds === undefined) {
+        prevConn.char.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
+      }
+      prevConn.aoiTracker = createAoiTracker(prevConn.x, prevConn.z, prevConn.floor);
+      sp = prevConn;
+      if (isVirtualHttpSocket(ws)) {
+        // point outbox directly to caller's array via sendObj binding
+      } else {
+        sp.httpOutbox = nextOutbox;
+      }
+      savedSessions.set(requestedId, cloneCharacterData(sp.char));
+      scheduleWorldPersist();
+    } else {
+      updateCharacterLoginTimestamp(requestedId);
+      pendingRuneNotice = sanitizeRuneCompensationNotice(mergedChar.runeCompensationNotice);
+      mergedChar.runeCompensationNotice = null;
+      dailyReward = applyDailyLoginReward(mergedChar, nowJoin);
+      if (mergedChar.feedSeconds === undefined) {
+        mergedChar.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
+      }
+      const restoredKills = pruneUnjustifiedKills(mergedChar.unjustifiedKills, nowJoin);
+      const restoredSkullUntil =
+        typeof mergedChar.skullUntil === 'number' && mergedChar.skullUntil > nowJoin
+          ? mergedChar.skullUntil
+          : 0;
+      const restoredSkull: SkullTier =
+        restoredSkullUntil > nowJoin &&
+        (mergedChar.skull === 'white' || mergedChar.skull === 'red' || mergedChar.skull === 'black')
+          ? mergedChar.skull
+          : 'none';
+
+      sp = {
+        id: requestedId,
+        ws,
+        transportMode,
+        httpToken,
+        httpOutbox: nextOutbox,
+        lastHttpPollAt: nowJoin,
+        aoiTracker: createAoiTracker(mergedChar.posX, mergedChar.posZ, startFloor),
+        char: mergedChar,
+        x: mergedChar.posX,
+        z: mergedChar.posZ,
+        floor: startFloor,
+        rotY: Math.PI,
+        moving: false,
+        targetId: null,
+        targetKind: null,
+        autoAttack: false,
+        chaseMode: msg.chaseMode === 'stand' ? 'stand' : 'follow',
+        followSuspended: false,
+        autoTargetNext: typeof msg.autoTargetNext === 'boolean' ? msg.autoTargetNext : true,
+        attackSpeedMult: 1.0,
+        manualMovePauseUntil: 0,
+        clickPath: [],
+        stopBeforeCombat: false,
+        chasePath: [],
+        lastRepathAt: 0,
+        pvpEnabled: true,
+        skull: restoredSkull,
+        skullUntil: restoredSkullUntil,
+        unjustifiedKills: restoredKills,
+        attackedPlayers: new Map(),
+        respawnProtectedUntil: nowJoin + PVP_CONFIG.respawnProtectionMs,
+        combatLockUntil: 0,
+        lastDamageAttackerId: null,
+        lastDamageAt: 0,
+        disconnectedAt: null,
+        disconnectedUntil: null,
+        logoutRequested: false,
+        partyId: null,
+        lastAttackAt: 0,
+        spellCooldowns: {},
+        groupCooldowns: { attack: 0, healing: 0, support: 0 },
+        hasteUntil: 0,
+        manaShieldUntil: 0,
+        ironStanceUntil: 0,
+        sacredWardUntil: 0,
+        conditions: new Map(),
+        lastConditionTickAt: nowJoin,
+        lastFishAt: 0,
+        lastFoodAt: 0,
+        lastPotionAt: 0,
+        lastStairAt: 0,
+        lastRegenAt: nowJoin,
+        lastSoulRegenAt: nowJoin,
+        lastMoveAt: nowJoin,
+        clickMoveTimestamps: [],
+        dirtySync: false,
+      };
+      refreshEffectiveSkull(sp, nowJoin);
+      players.set(requestedId, sp);
+      savedSessions.set(requestedId, cloneCharacterData(sp.char));
+      scheduleWorldPersist();
+    }
+
+    if (isVirtualHttpSocket(ws)) {
+      const targetOutbox = sp.httpOutbox;
+      ws.sendObj = (payload) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        enqueueHttpOutbox(targetOutbox, payload);
+      };
+    }
+
+    const frags24h = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.redSkullWindowMs).length;
+    const frags7d = sp.unjustifiedKills.filter((ts) => ts >= nowJoin - PVP_CONFIG.blackSkullWindowMs).length;
+
+    const allNetPlayers = Array.from(players.values()).map(toNetworkPlayer);
+    const allNetMonsters = Array.from(monsters.values()).map(toNetworkMonster);
+    const aoiPlayers = filterPlayersInAoi(allNetPlayers, requestedId, sp.x, sp.z, sp.floor);
+    const aoiMonsters = filterMonstersInAoi(allNetMonsters, sp.x, sp.z, sp.floor);
+    const aoiBags = filterLootBagsInAoi(Array.from(lootBags.values()), sp.x, sp.z, sp.floor);
+    seedAoiTracker(sp.aoiTracker, aoiPlayers, aoiMonsters, sp.x, sp.z, sp.floor);
+
+    sendJson(ws, {
+      type: 'init',
+      playerId: requestedId,
+      transportMode,
+      character: sp.char,
+      players: aoiPlayers,
+      monsters: aoiMonsters,
+      lootBags: aoiBags,
+      chaseMode: sp.chaseMode,
+      autoTargetNext: sp.autoTargetNext,
+      pvpEnabled: true,
+      skull: sp.skull,
+      skullUntil: sp.skullUntil,
+      pvpFrags: { last24h: frags24h, last7d: frags7d },
+      respawnProtectedUntil: sp.respawnProtectedUntil,
+      combatLockUntil: sp.combatLockUntil,
+      conditions: getActiveConditions(sp, nowJoin),
+      serverTime: nowJoin,
+      cooldowns: { spells: sp.spellCooldowns, groups: sp.groupCooldowns },
+      shipTravelFee: getWorldConfig().shipTravelFee,
+      dailyReward,
+      runeMigrationNotice: pendingRuneNotice,
+      openSecretPassages: getOpenSecretPassageIds(),
+    });
+
+    if (pendingRuneNotice) {
+      sendSystemMessage(sp, formatRuneCompensationMessage(pendingRuneNotice), 'system');
+    }
+    if (dailyReward) {
+      const itemSummary = dailyReward.items.map((it) => `${it.qty}x ${it.name}`).join(', ');
+      sendSystemMessage(
+        sp,
+        `Daily Login Reward (Day ${dailyReward.streak} Streak): +${dailyReward.gold} gp${
+          itemSummary ? ` and ${itemSummary}` : ''
+        }!`,
+        'system'
+      );
+    }
+    sendSystemMessage(
+      sp,
+      `Open PvP active in Eldoria. You have ${Math.round(PVP_CONFIG.respawnProtectionMs / 1000)}s login protection unless you attack another player.`,
+      'combat'
+    );
+
+    broadcast({
+      type: 'chat',
+      message: {
+        id: nextId('msg'),
+        channel: 'system',
+        sender: 'Realm',
+        text: `${sp.char.name} (${VOCATIONS[sp.char.vocation].name} Lv.${sp.char.level}) entered Eldoria.`,
+        timestamp: nowJoin,
+      },
+    });
+    return sp;
+  };
+
+  const handleClientMessage = (p: ServerPlayer, msg: Record<string, any>) => {
       switch (msg.type) {
+        case 'ping': {
+          sendJson(p.ws, {
+            type: 'pong',
+            clientTime: typeof msg.clientTime === 'number' ? msg.clientTime : Date.now(),
+            serverTime: Date.now(),
+          });
+          break;
+        }
         case 'move': {
           const tx = Number(msg.x);
           const tz = Number(msg.z);
@@ -4305,7 +5240,8 @@ export class ErrorOverlay {}
               sendJson(p.ws, { type: 'path_preview', path: [] });
             }
             p.chasePath = [];
-            p.manualMovePauseUntil = now + 500; // Pause auto-attack 0.5s during manual movement
+            p.followSuspended = false;
+            p.manualMovePauseUntil = now + 220; // Brief chase-path pause so manual input feels responsive without canceling attacks
 
             const elapsedSec = Math.min(0.35, Math.max(0.05, (now - p.lastMoveAt) / 1000));
             p.lastMoveAt = now;
@@ -4343,6 +5279,34 @@ export class ErrorOverlay {}
             p.char.posZ = Number(p.z.toFixed(2));
             tryTriggerStairs(p, now);
           } else if (p.clickPath.length === 0 && !(p.autoAttack && p.chaseMode === 'follow' && !p.followSuspended)) {
+            const nowSettle = Date.now();
+            if (nowSettle - p.lastMoveAt <= 350) {
+              const hasHaste = p.hasteUntil > nowSettle || p.char.equipment.boots === 'boots_of_haste';
+              const slowCond = p.conditions.get('slow');
+              const isSlowed = Boolean(slowCond && slowCond.expiresAt > nowSettle);
+              const baseMove = hasHaste ? 10.6 : 7.8;
+              const moveSpeed = isSlowed ? baseMove * 0.7 : baseMove;
+              const maxSettle = moveSpeed * 0.28;
+              const dist = Math.hypot(tx - p.x, tz - p.z);
+              if (dist > 0.005 && dist <= maxSettle) {
+                const candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, tx));
+                const candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, tz));
+                if (canStepTransition(p.x, p.z, candX, candZ, p.floor)) {
+                  p.x = candX;
+                  p.z = candZ;
+                } else if (canStepTransition(p.x, p.z, candX, p.z, p.floor)) {
+                  p.x = candX;
+                } else if (canStepTransition(p.x, p.z, p.x, candZ, p.floor)) {
+                  p.z = candZ;
+                }
+                if (Number.isFinite(rotY)) p.rotY = rotY;
+                p.char.floor = p.floor;
+                p.char.zone = getZoneAt(p.x, p.z, p.floor);
+                p.char.posX = Number(p.x.toFixed(2));
+                p.char.posZ = Number(p.z.toFixed(2));
+                tryTriggerStairs(p, nowSettle);
+              }
+            }
             p.moving = false;
           }
           break;
@@ -4380,7 +5344,7 @@ export class ErrorOverlay {}
           // 4. Bounded A* search cost (MAX_CLICK_MOVE_ASTAR_NODES = 2400) & verified walkable route
           p.chasePath = [];
           p.followSuspended = true;
-          p.manualMovePauseUntil = now + 500;
+          p.manualMovePauseUntil = now + 220;
           const computed = findPathWorld(p.x, p.z, tx, tz, MAX_CLICK_MOVE_ASTAR_NODES, p.floor);
           const verifiedPath = computed.filter((wp) => isWalkableWorld(wp.x, wp.z, p.floor));
           p.clickPath = verifiedPath;
@@ -4487,7 +5451,7 @@ export class ErrorOverlay {}
 
         case 'use_stairs': {
           const nowStair = Date.now();
-          const portal = findStairPortalNear(p.x, p.z, p.floor, 2.8);
+          const portal = findStairPortalNear(p.x, p.z, p.floor, 4.2);
           if (!portal) {
             sendSystemMessage(p, 'Stand beside a staircase or cave ladder to change floors.', 'system');
             return;
@@ -4495,9 +5459,11 @@ export class ErrorOverlay {}
           if (nowStair - p.lastStairAt < 400) return;
           p.lastStairAt = nowStair;
           p.floor = portal.toFloor;
-          const landing = isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor)
-            ? { x: portal.exitX, z: portal.exitZ }
-            : { x: portal.toX, z: portal.toZ };
+          const landing = snapToWalkable(
+            isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor) ? portal.exitX : portal.toX,
+            isWalkableWorld(portal.exitX, portal.exitZ, portal.toFloor) ? portal.exitZ : portal.toZ,
+            portal.toFloor
+          );
           p.x = landing.x;
           p.z = landing.z;
           p.moving = false;
@@ -4618,7 +5584,7 @@ export class ErrorOverlay {}
             'system'
           );
           syncSelfCharacter(p);
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5120,7 +6086,8 @@ export class ErrorOverlay {}
           const itemId = typeof msg.itemId === 'string' ? msg.itemId : '';
           const def = ITEMS[itemId];
           if (!def) return;
-          if (isNonCombatExcludedItem(def)) {
+          const isAllowedShopTool = itemId === 'fishing_rod' || itemId === 'shovel' || itemId === 'rope';
+          if (isNonCombatExcludedItem(def) && !isAllowedShopTool) {
             sendSystemMessage(p, `${def.name} is not available in combat shops.`, 'system');
             return;
           }
@@ -5143,7 +6110,7 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Purchased ${qty}x ${def.name} for ${cost} gp.`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5176,7 +6143,7 @@ export class ErrorOverlay {}
             );
             p.dirtySync = true;
             savedSessions.set(p.id, cloneCharacterData(p.char));
-            flushWorldStateSync(true);
+            scheduleWorldPersist();
           } else {
             sendSystemMessage(p, 'No sellable items in your backpack (tools, trophies, and protected items cannot be sold).', 'system');
           }
@@ -5207,7 +6174,7 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Sold ${def.name}${qtyToSell > 1 ? ` x${qtyToSell}` : ''} for ${sellPrice} gp.`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5289,20 +6256,38 @@ export class ErrorOverlay {}
           let shipDestinationName: string | undefined;
           let shipDestinations: NpcDialoguePacket['shipDestinations'];
 
-          if (npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest') {
-            keywords = ['hi', 'quests', 'heal', 'blessings', 'bye'];
+          if (
+            npc.id === 'npc-quest' ||
+            npc.id === 'npc-solis-quest' ||
+            npc.id === 'npc-aether-quest' ||
+            npc.id === 'npc-egypt-quest' ||
+            npc.id === 'npc-nile-anubis' ||
+            npc.id === 'npc-nile-isis' ||
+            npc.id === 'npc-road-healer'
+          ) {
+            keywords = npc.id === 'npc-road-healer' ? ['hi', 'heal', 'road', 'bye'] : ['hi', 'quests', 'heal', 'blessings', 'bye'];
             if (kw.includes('heal') || kw.includes('cure')) {
               p.char.hp = p.char.maxHp;
               p.char.mp = p.char.maxMp;
               clearHarmfulConditions(p);
               p.dirtySync = true;
               reply =
-                npc.id === 'npc-aether-quest'
+                npc.id === 'npc-road-healer'
+                  ? `Cool oasis spring water restores your strength, ${p.char.name}. Your wounds are healed and desert venoms purged.`
+                  : npc.id === 'npc-nile-isis'
+                  ? `Sacred waters of Isis soothe your spirit, ${p.char.name}. Your wounds are healed and ailments washed away.`
+                  : npc.id === 'npc-nile-anubis'
+                  ? `The Obsidian Scales turn death aside, ${p.char.name}. Your vitality is restored and curses lifted.`
+                  : npc.id === 'npc-egypt-quest'
+                  ? `The Sun's warmth restores you, ${p.char.name}. Your wounds are mended and desert poisons cleansed.`
+                  : npc.id === 'npc-aether-quest'
                   ? `Radiant Aether restores your spirit, ${p.char.name}. Your wounds are mended and curses lifted.`
                   : npc.id === 'npc-solis-quest'
                   ? `Tides of Solis restore your vigor, ${p.char.name}. Your wounds are mended and ailments washed clean.`
                   : `Light of Eldoria mend you, ${p.char.name}. Your wounds are healed and ailments cleansed.`;
-            } else if (kw.includes('bless')) {
+            } else if (npc.id === 'npc-road-healer' && kw.includes('road')) {
+              reply = 'Egypt lies northwest beyond the Scorpion Ravagers (Lv.60). Beware Khepri-Tar, Caravan Crusher, prowling just west of this oasis!';
+            } else if (kw.includes('bless') && npc.id !== 'npc-road-healer') {
               if ((p.char.blessings || 0) >= 5) {
                 reply = 'You already bear all 5 Sacred Blessings (0% item drop on death).';
               } else {
@@ -5310,39 +6295,80 @@ export class ErrorOverlay {}
               }
             } else if (kw === 'bye') {
               reply =
-                npc.id === 'npc-aether-quest'
+                npc.id === 'npc-road-healer'
+                  ? 'Travel safe beneath the desert stars, wanderer.'
+                  : npc.id === 'npc-nile-anubis'
+                  ? 'Walk fearlessly into the tombs, warrior.'
+                  : npc.id === 'npc-nile-isis'
+                  ? 'May the Nile breeze cool your path across the sands.'
+                  : npc.id === 'npc-egypt-quest'
+                  ? 'Walk in sunlight, traveler. Egypt stands as your refuge in the north.'
+                  : npc.id === 'npc-aether-quest'
                   ? 'May the Aether Beacon light your road beyond Darkwood.'
                   : npc.id === 'npc-solis-quest'
                   ? 'Fair winds and calm seas guide your blades, traveler.'
                   : 'May steel and light keep watch over your travels, adventurer.';
             } else if (kw.includes('quest') || kw.includes('mission')) {
               reply =
-                npc.id === 'npc-aether-quest'
+                npc.id === 'npc-road-healer'
+                  ? 'Seek High Priest Amenhotep in Egypt for caravan bounties. Rest here whenever the trail grows harsh!'
+                  : npc.id === 'npc-nile-isis'
+                  ? 'Check your Quest Log for "Pilgrimage of the Nile" — inspect Pharos Lighthouse and drive the scarabs back from the banks!'
+                  : npc.id === 'npc-nile-anubis'
+                  ? 'Open your Quest Log for "Trial of the Obsidian Jackal" — consult Arena Master Horus at the Sun Coliseum and defeat the Anubis Sentinels! Rumor also speaks of a secret jackal wall beneath our floors.'
+                  : npc.id === 'npc-egypt-quest'
+                  ? 'The caravan trail suffers Sunlit Scarabs and Desert Raiders. Check your Quest Log for "Caravan to Egypt" and "Dune Raider Bounty"!'
+                  : npc.id === 'npc-aether-quest'
                   ? 'Beyond Aetherport\'s eastern gate lies Darkwood Forest, Stalker Shadow Wolves, Undead Knights at Oathbreaker Bastion, and the Ironcrown Warlord!'
                   : npc.id === 'npc-solis-quest'
                   ? 'Port Solis needs brave hunters against the Sand Crabs, Corsairs, and the Kraken of Solis Abyss. Check your Quest Log!'
                   : 'Check your Quest Log for active Eldoria assignments. Speak with me whenever a step directs you to Eldoria Temple.';
             } else {
               reply =
-                npc.id === 'npc-aether-quest'
+                npc.id === 'npc-road-healer'
+                  ? `Rest in the shade of our oasis, ${p.char.name}. I am Nomad Elder Rashid — ask me to heal you or about the road ahead.`
+                  : npc.id === 'npc-nile-isis'
+                  ? `Grace of the Nile upon you, ${p.char.name}. I am High Priestess Neith of Isis Temple. Ask about quests, healing, or sacred blessings.`
+                  : npc.id === 'npc-nile-anubis'
+                  ? `Enter in reverence, ${p.char.name}. I am High Priest Setnakht of Anubis Temple. Ask about quests, healing, or sacred blessings.`
+                  : npc.id === 'npc-egypt-quest'
+                  ? `Blessings of the Sun upon you, ${p.char.name}. I am High Priest Amenhotep. Ask about quests, healing, or sacred blessings.`
+                  : npc.id === 'npc-aether-quest'
                   ? `Welcome to Aetherport Grand Cathedral, ${p.char.name}. I am Archon Lyraen. Ask about Darkwood, healing, or sacred blessings.`
                   : npc.id === 'npc-solis-quest'
                   ? `Welcome to Port Solis Sanctuary, ${p.char.name}! I am Harbormaster Cassian. Ask about quests, healing, or sacred blessings.`
                   : `Greetings, ${p.char.name}! I tend Eldoria Temple. Ask me about quests, healing, or blessings to shield your soul from death.`;
             }
-          } else if (npc.id === 'npc-merchant' || npc.id === 'npc-solis-merchant' || npc.id === 'npc-aether-merchant') {
+          } else if (
+            npc.id === 'npc-merchant' ||
+            npc.id === 'npc-solis-merchant' ||
+            npc.id === 'npc-aether-merchant' ||
+            npc.id === 'npc-egypt-merchant' ||
+            npc.id === 'npc-egypt-magic' ||
+            npc.id === 'npc-egypt-food' ||
+            npc.id === 'npc-nile-bazaar' ||
+            npc.id === 'npc-road-trader'
+          ) {
             keywords = ['hi', 'trade', 'fishing', 'quests', 'bye'];
             if (kw.includes('trade') || kw.includes('buy') || kw.includes('sell') || kw.includes('shop')) {
               actionHint = 'open_shop';
               reply =
-                npc.id === 'npc-aether-merchant'
+                npc.id === 'npc-road-trader'
+                  ? 'Fresh water, potions, rations, and sturdy trail tools for the Egypt road! Opening caravan supplies.'
+                  : npc.id === 'npc-nile-bazaar'
+                  ? 'Spices, silks, potions, and desert expedition tools from across Khem! Opening the Grand Bazaar stall.'
+                  : npc.id === 'npc-aether-merchant'
                   ? 'Finest Aetherport armaments, supplies, and rare Darkwood wares! Opening the Grand Market stall.'
                   : npc.id === 'npc-solis-merchant'
                   ? 'Fine coastal staves, hunter bows, potions, and sea supplies! Opening Solis Bazaar wares for you.'
                   : 'Finest blades, potions, and fishing rods in Eldoria! Opening Armory wares for you.';
             } else if (kw.includes('fish')) {
               reply =
-                npc.id === 'npc-aether-merchant'
+                npc.id === 'npc-road-trader'
+                  ? 'A few desert eels and oasis fish swim in our pool, though the Nile Harbor up north is far richer!'
+                  : npc.id === 'npc-nile-bazaar'
+                  ? 'Fishermen along the Nile Harbor piers and Lotus Garden pools land prized river catch at dawn!'
+                  : npc.id === 'npc-aether-merchant'
                   ? 'Aetherport\'s grand harbor piers and Grand Canal bridge teem with coastal catch — bring your Willow Fishing Rod!'
                   : npc.id === 'npc-solis-merchant'
                   ? 'Cast a Willow Fishing Rod off Port Solis Pier into the Azure Sea for Golden Fish and fresh trout!'
@@ -5351,13 +6377,28 @@ export class ErrorOverlay {}
               reply = 'Coin well spent saves lives on the hunt!';
             } else {
               reply =
-                npc.id === 'npc-aether-merchant'
+                npc.id === 'npc-road-trader'
+                  ? `Well met at Caravan Rest Oasis, ${p.char.name}! I am Samira — say trade to restock potions and food before pushing north.`
+                  : npc.id === 'npc-nile-bazaar'
+                  ? `Step up to the Grand Bazaar carpets, ${p.char.name}! I am Relic Merchant Meret — say trade to browse potions and gear.`
+                  : npc.id === 'npc-egypt-food'
+                  ? `Fresh flatbread, meat, and desert provisions for the road, ${p.char.name}! Say trade to stock up.`
+                  : npc.id === 'npc-egypt-magic'
+                  ? `Potions, scrolls, and arcane supplies brewed in Egypt, ${p.char.name}! Say trade to browse.`
+                  : npc.id === 'npc-egypt-merchant'
+                  ? `Welcome to the Egypt Armory, ${p.char.name}! We sell blades, Desert Shovels, and Braided Climber Ropes. Say trade!`
+                  : npc.id === 'npc-aether-merchant'
                   ? `Welcome to Aetherport Grand Market, ${p.char.name}! Say trade to browse gear and potions before venturing into Darkwood.`
                   : npc.id === 'npc-solis-merchant'
                   ? `Welcome to Port Solis Bazaar, ${p.char.name}! Want to trade gear, ask about fishing, or check port supplies?`
                   : `Welcome to Eldoria Armory, ${p.char.name}. Want to trade gear, ask about fishing, or turn in a delivery?`;
             }
-          } else if (npc.id === 'npc-banker' || npc.id === 'npc-solis-banker' || npc.id === 'npc-aether-banker') {
+          } else if (
+            npc.id === 'npc-banker' ||
+            npc.id === 'npc-solis-banker' ||
+            npc.id === 'npc-aether-banker' ||
+            npc.id === 'npc-egypt-banker'
+          ) {
             keywords = ['hi', 'bank', 'balance', 'deposit', 'withdraw', 'bye'];
             if (kw.includes('bank') || kw.includes('deposit') || kw.includes('withdraw')) {
               actionHint = 'open_bank';
@@ -5369,11 +6410,16 @@ export class ErrorOverlay {}
             } else {
               reply = `Good day, ${p.char.name}. I am ${npc.name}. Ask about your bank balance, deposit, or withdraw.`;
             }
-          } else if (npc.id === 'npc-depot' || npc.id === 'npc-solis-depot' || npc.id === 'npc-aether-depot') {
+          } else if (
+            npc.id === 'npc-depot' ||
+            npc.id === 'npc-solis-depot' ||
+            npc.id === 'npc-aether-depot' ||
+            npc.id === 'npc-egypt-depot'
+          ) {
             keywords = ['hi', 'depot', 'vault', 'capacity', 'bye'];
             if (kw.includes('depot') || kw.includes('vault')) {
               actionHint = 'open_depot';
-              reply = `Your personal Vault Locker currently stores ${p.char.depot?.length || 0}/40 stacks (linked across Eldoria, Port Solis & Aetherport).`;
+              reply = `Your personal Vault Locker currently stores ${p.char.depot?.length || 0}/40 stacks (linked across Eldoria, Port Solis, Aetherport & Egypt).`;
             } else if (kw.includes('cap')) {
               const used = computeCarriedWeight(p.char);
               const maxCap = getMaxCapacity(p.char.vocation, p.char.level);
@@ -5382,6 +6428,61 @@ export class ErrorOverlay {}
               reply = 'Your lockbox seals tight until your return.';
             } else {
               reply = `Hail, ${p.char.name}. ${npc.name} at your service — say depot to open your cross-continental Vault Locker.`;
+            }
+          } else if (
+            npc.id === 'npc-egypt-palace' ||
+            npc.id === 'npc-egypt-harbor' ||
+            npc.id === 'npc-egypt-guard' ||
+            npc.id === 'npc-nile-guard-w' ||
+            npc.id === 'npc-nile-guard-e' ||
+            npc.id === 'npc-nile-scribe' ||
+            npc.id === 'npc-nile-arena' ||
+            npc.id === 'npc-nile-guild' ||
+            npc.id === 'npc-nile-lighthouse' ||
+            npc.id === 'npc-nile-gardener'
+          ) {
+            keywords = ['hi', 'egypt', 'desert', 'tomb', 'quests', 'bye'];
+            if (kw === 'bye') {
+              reply = 'Safe travels beneath the golden sun of Egypt.';
+            } else if (kw.includes('tomb') || kw.includes('secret') || kw.includes('vault')) {
+              reply =
+                npc.id === 'npc-nile-scribe'
+                  ? 'Ancient blueprints hint at a sliding cedar bookcase in our Sunken Archive beneath the Library stairs...'
+                  : npc.id === 'npc-nile-arena'
+                  ? 'Beneath the Sun Coliseum sand pit lies the Champion Vault — look closely along the southern wall below the stairs!'
+                  : npc.id === 'npc-egypt-palace'
+                  ? 'Beneath these palace halls lies an old crypt... rumor speaks of a scarab wall concealing the Pharaoh\'s reliquary.'
+                  : 'Bring a Desert Shovel and Braided Climber Rope when exploring Wadi Oasis and Mirage Pillar, or search temple crypts for secret panels!';
+            } else if (kw.includes('quest') || kw.includes('mission')) {
+              reply =
+                npc.id === 'npc-nile-scribe'
+                  ? 'Check your Quest Log for "Archives of Khem" — survey Sunstone Ruins and drive out the Crypt Mummies!'
+                  : npc.id === 'npc-nile-arena'
+                  ? 'Champions prove their mettle in the Great North Desert! Check High Priest Setnakht\'s "Trial of the Obsidian Jackal".'
+                  : 'Visit High Priest Amenhotep (Sun Temple), High Priestess Neith (Isis Temple), High Priest Setnakht (Anubis Temple), and Royal Scribe Paser (Grand Library) for Egypt assignments!';
+            } else if (kw.includes('desert')) {
+              reply = 'The Great North Desert is recommended for level 50+ adventurers. Monsters hunt in packs — stay vigilant on the caravan trail.';
+            } else {
+              reply =
+                npc.id === 'npc-nile-scribe'
+                  ? `Welcome to the Grand Library of Khem, ${p.char.name}. I am Royal Scribe Paser. Ask about quests, ancient scrolls, or hidden vaults.`
+                  : npc.id === 'npc-nile-arena'
+                  ? `Hail, challenger ${p.char.name}! I am Arena Master Horus of the Sun Coliseum. Ask about trials, quests, or the vault below.`
+                  : npc.id === 'npc-nile-guild'
+                  ? `Welcome to the Order of the Golden Scarab Guild Hall, ${p.char.name}! I am Steward Ahmose — rally your party here before crossing the Nile.`
+                  : npc.id === 'npc-nile-lighthouse'
+                  ? `Greetings from Pharos Lighthouse, ${p.char.name}! My brazier guides caravans across the Nile night after night.`
+                  : npc.id === 'npc-nile-gardener'
+                  ? `Peace to you inside Pharaoh's Lotus Garden, ${p.char.name}. Rest beside the twin fountains before your next desert hunt.`
+                  : npc.id === 'npc-nile-guard-w'
+                  ? `West Gate holds fast, ${p.char.name}. Beyond the Nile West Bridge lies Anubis Pyramid and the Forgotten Tomb of Osiris.`
+                  : npc.id === 'npc-nile-guard-e'
+                  ? `East Gate watches over the Great Desert Sphinx, ${p.char.name}. Ready your potions before crossing into the necropolis!`
+                  : npc.id === 'npc-egypt-harbor'
+                  ? `Welcome to the Nile River Harbor, ${p.char.name}. Egypt is reached only on foot through the desert — river barges are resting for now.`
+                  : npc.id === 'npc-egypt-guard'
+                  ? `Hold steady, ${p.char.name}. Beyond the South Gate lies the North Desert (Lv.50+). Inside Egypt's walls you are safe.`
+                  : `Welcome to the Royal Pharaoh\'s Palace, ${p.char.name}. I am Vizier Tarek. Ask about Egypt, the desert, or hidden tombs.`;
             }
           } else if (
             npc.id === 'npc-captain-eldoria' ||
@@ -5460,11 +6561,21 @@ export class ErrorOverlay {}
               shipDestinations,
               shipTravelFee: isShipCaptain ? shipFee : undefined,
               blessingCost:
-                npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest'
+                npc.id === 'npc-quest' ||
+                npc.id === 'npc-solis-quest' ||
+                npc.id === 'npc-aether-quest' ||
+                npc.id === 'npc-egypt-quest' ||
+                npc.id === 'npc-nile-anubis' ||
+                npc.id === 'npc-nile-isis'
                   ? blessingCost
                   : undefined,
               currentBlessings:
-                npc.id === 'npc-quest' || npc.id === 'npc-solis-quest' || npc.id === 'npc-aether-quest'
+                npc.id === 'npc-quest' ||
+                npc.id === 'npc-solis-quest' ||
+                npc.id === 'npc-aether-quest' ||
+                npc.id === 'npc-egypt-quest' ||
+                npc.id === 'npc-nile-anubis' ||
+                npc.id === 'npc-nile-isis'
                   ? p.char.blessings || 0
                   : undefined,
             } satisfies NpcDialoguePacket,
@@ -5476,14 +6587,20 @@ export class ErrorOverlay {}
           const eldTemple = resolveNpcById('npc-quest');
           const solisSanctuary = resolveNpcById('npc-solis-quest');
           const aetherCathedral = resolveNpcById('npc-aether-quest');
+          const egyptTemple = resolveNpcById('npc-egypt-quest');
+          const isisTemple = resolveNpcById('npc-nile-isis');
+          const anubisTemple = resolveNpcById('npc-nile-anubis');
           const nearTemple =
             (eldTemple && eldTemple.floor === p.floor && Math.hypot(eldTemple.x - p.x, eldTemple.z - p.z) <= 7.2) ||
             (solisSanctuary && solisSanctuary.floor === p.floor && Math.hypot(solisSanctuary.x - p.x, solisSanctuary.z - p.z) <= 7.2) ||
-            (aetherCathedral && aetherCathedral.floor === p.floor && Math.hypot(aetherCathedral.x - p.x, aetherCathedral.z - p.z) <= 7.2);
+            (aetherCathedral && aetherCathedral.floor === p.floor && Math.hypot(aetherCathedral.x - p.x, aetherCathedral.z - p.z) <= 7.2) ||
+            (egyptTemple && egyptTemple.floor === p.floor && Math.hypot(egyptTemple.x - p.x, egyptTemple.z - p.z) <= 7.2) ||
+            (isisTemple && isisTemple.floor === p.floor && Math.hypot(isisTemple.x - p.x, isisTemple.z - p.z) <= 7.2) ||
+            (anubisTemple && anubisTemple.floor === p.floor && Math.hypot(anubisTemple.x - p.x, anubisTemple.z - p.z) <= 7.2);
           if (!nearTemple) {
             sendSystemMessage(
               p,
-              'Speak with Master Aldric (Eldoria), Harbormaster Cassian (Port Solis), or Archon Lyraen (Aetherport) to acquire a Blessing.',
+              'Speak with Master Aldric (Eldoria), Harbormaster Cassian (Port Solis), Archon Lyraen (Aetherport), or High Priest Amenhotep (Egypt) to acquire a Blessing.',
               'system'
             );
             return;
@@ -5519,7 +6636,7 @@ export class ErrorOverlay {}
           );
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5527,12 +6644,14 @@ export class ErrorOverlay {}
           const banker = resolveNpcById('npc-banker');
           const solisBanker = resolveNpcById('npc-solis-banker');
           const aetherBanker = resolveNpcById('npc-aether-banker');
+          const egyptBanker = resolveNpcById('npc-egypt-banker');
           const nearBanker =
             (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
-            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5);
+            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
+            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5);
           if (!nearBanker) {
-            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, or Aetherport) to deposit gold.', 'system');
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, or Egypt) to deposit gold.', 'system');
             return;
           }
           const amt = Math.floor(Number(msg.amount) || 0);
@@ -5545,7 +6664,7 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Deposited ${amt} gp into Royal Bank (Balance: ${p.char.bankGold} gp).`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5553,12 +6672,14 @@ export class ErrorOverlay {}
           const banker = resolveNpcById('npc-banker');
           const solisBanker = resolveNpcById('npc-solis-banker');
           const aetherBanker = resolveNpcById('npc-aether-banker');
+          const egyptBanker = resolveNpcById('npc-egypt-banker');
           const nearBanker =
             (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
-            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5);
+            (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
+            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5);
           if (!nearBanker) {
-            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, or Aetherport) to withdraw gold.', 'system');
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, or Egypt) to withdraw gold.', 'system');
             return;
           }
           const amt = Math.floor(Number(msg.amount) || 0);
@@ -5572,7 +6693,7 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Withdrew ${amt} gp from Royal Bank (Balance: ${p.char.bankGold} gp).`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5580,12 +6701,14 @@ export class ErrorOverlay {}
           const keeper = resolveNpcById('npc-depot');
           const solisKeeper = resolveNpcById('npc-solis-depot');
           const aetherKeeper = resolveNpcById('npc-aether-depot');
+          const egyptKeeper = resolveNpcById('npc-egypt-depot');
           const nearKeeper =
             (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
-            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5);
+            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
+            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5);
           if (!nearKeeper) {
-            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, or Aetherport) to store items.', 'system');
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, or Egypt) to store items.', 'system');
             return;
           }
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
@@ -5608,7 +6731,7 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Stored ${moveQty}x ${ITEMS[slot.itemId]?.name || slot.itemId} in Depot.`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
           break;
         }
 
@@ -5616,12 +6739,14 @@ export class ErrorOverlay {}
           const keeper = resolveNpcById('npc-depot');
           const solisKeeper = resolveNpcById('npc-solis-depot');
           const aetherKeeper = resolveNpcById('npc-aether-depot');
+          const egyptKeeper = resolveNpcById('npc-egypt-depot');
           const nearKeeper =
             (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
-            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5);
+            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
+            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5);
           if (!nearKeeper) {
-            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, or Aetherport) to withdraw items.', 'system');
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, or Egypt) to withdraw items.', 'system');
             return;
           }
           if (!Array.isArray(p.char.depot)) p.char.depot = [];
@@ -5644,7 +6769,145 @@ export class ErrorOverlay {}
           sendSystemMessage(p, `Withdrew ${moveQty}x ${ITEMS[slot.itemId]?.name || slot.itemId} from Depot.`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
+          scheduleWorldPersist();
+          break;
+        }
+
+        case 'interact_signpost': {
+          const sign = findSignpostNear(p.x, p.z, p.floor, 5.5);
+          if (!sign) {
+            sendSystemMessage(p, 'Move closer to a road sign to read it.', 'system');
+            return;
+          }
+          sendSystemMessage(p, `[SIGN: ${sign.title}] ${sign.body}`, 'system');
+          break;
+        }
+
+        case 'use_shovel': {
+          const spot = findDigSpotNear(p.x, p.z, p.floor, 4.2);
+          if (!spot) {
+            sendSystemMessage(p, 'There is no loose sand or cracked flagstone to dig here.', 'system');
+            return;
+          }
+          const hasShovel = p.char.backpack.some((s) => s.itemId === 'shovel' && s.qty > 0);
+          if (!hasShovel) {
+            sendSystemMessage(p, 'You need a Desert Shovel in your backpack to dig this spot!', 'system');
+            return;
+          }
+          const dest = snapToWalkable(spot.toX, spot.toZ, spot.toFloor);
+          p.floor = spot.toFloor;
+          p.char.floor = spot.toFloor;
+          p.x = dest.x;
+          p.z = dest.z;
+          p.char.posX = dest.x;
+          p.char.posZ = dest.z;
+          p.clickPath = [];
+          p.chasePath = [];
+          p.moving = false;
+          p.lastStairAt = Date.now();
+          p.dirtySync = true;
+          sendSystemMessage(p, `You dig open ${spot.name} and descend into the hidden chamber below!`, 'system');
+          break;
+        }
+
+        case 'use_rope': {
+          const spot = findRopeSpotNear(p.x, p.z, p.floor, 4.2);
+          if (!spot) {
+            sendSystemMessage(p, 'There is no sunlit rope shaft overhead here.', 'system');
+            return;
+          }
+          const hasRope = p.char.backpack.some((s) => s.itemId === 'rope' && s.qty > 0);
+          if (!hasRope) {
+            sendSystemMessage(p, 'You need a Braided Climber Rope to climb up! (Or use the stone crawlout stairs in the corner.)', 'system');
+            return;
+          }
+          const dest = snapToWalkable(spot.toX, spot.toZ, spot.toFloor);
+          p.floor = spot.toFloor;
+          p.char.floor = spot.toFloor;
+          p.x = dest.x;
+          p.z = dest.z;
+          p.char.posX = dest.x;
+          p.char.posZ = dest.z;
+          p.clickPath = [];
+          p.chasePath = [];
+          p.moving = false;
+          p.lastStairAt = Date.now();
+          p.dirtySync = true;
+          sendSystemMessage(p, `You toss your rope up through ${spot.name} and climb back to the surface!`, 'system');
+          break;
+        }
+
+        case 'toggle_secret_passage': {
+          const sp = findSecretPassageNear(p.x, p.z, p.floor, 4.5);
+          if (!sp) {
+            sendSystemMessage(p, 'No suspicious wall mechanism within reach.', 'system');
+            return;
+          }
+          const nextOpen = !isSecretPassageOpen(sp.id);
+          setSecretPassageState(sp.id, nextOpen);
+          broadcast({
+            type: 'secret_passage_state',
+            id: sp.id,
+            open: nextOpen,
+            openSecretPassages: getOpenSecretPassageIds(),
+          });
+          sendSystemMessage(
+            p,
+            nextOpen
+              ? `${sp.name} grinds aside, revealing a secret passage!`
+              : `${sp.name} slides shut with a heavy thud.`,
+            'system'
+          );
+          break;
+        }
+
+        case 'open_treasure_chest': {
+          const chest = findTreasureChestNear(p.x, p.z, p.floor, 4.0);
+          if (!chest) {
+            sendSystemMessage(p, 'Move closer to a treasure chest to open it.', 'system');
+            return;
+          }
+          const flagKey = `chest_${chest.id}`;
+          if (!p.char.quests) p.char.quests = {};
+          if (p.char.quests[flagKey]?.claimed) {
+            sendSystemMessage(p, `You have already claimed the treasure inside ${chest.name}.`, 'system');
+            return;
+          }
+          // Grant gold & items safely (verify all chest items fit before mutating)
+          if (chest.items.length > 0) {
+            const simBp = p.char.backpack.map((s) => ({ ...s }));
+            const maxSlots = getMaxBackpackSlots(p.char);
+            let simSeq = 0;
+            const allFit = chest.items.every((it) =>
+              addInventoryItemToList(simBp, maxSlots, it.itemId, it.qty, (pfx) => `sim-${pfx}-${++simSeq}`)
+            );
+            if (!allFit) {
+              sendSystemMessage(p, `Free up backpack space before opening ${chest.name}!`, 'system');
+              return;
+            }
+          }
+          p.char.gold += chest.gold;
+          const added: string[] = [];
+          for (const it of chest.items) {
+            if (addItemToBackpack(p.char, it.itemId, it.qty)) {
+              added.push(`${it.qty}x ${ITEMS[it.itemId]?.name || it.itemId}`);
+            }
+          }
+          p.char.quests[flagKey] = {
+            kills: 1,
+            claimed: true,
+            status: 'completed',
+            stepIndex: 1,
+            stepProgress: 0,
+          };
+          p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          scheduleWorldPersist();
+          sendSystemMessage(
+            p,
+            `You opened ${chest.name}! Found ${chest.gold.toLocaleString()} gp${added.length ? ` and ${added.join(', ')}` : ''}.`,
+            'system'
+          );
           break;
         }
 
@@ -6043,7 +7306,7 @@ export class ErrorOverlay {}
             trades.delete(tid);
             savedSessions.set(p1.id, cloneCharacterData(p1.char));
             savedSessions.set(p2.id, cloneCharacterData(p2.char));
-            flushWorldStateSync(true);
+            scheduleWorldPersist();
             sendJson(p1.ws, { type: 'trade_update', trade: null });
             sendJson(p2.ws, { type: 'trade_update', trade: null });
           } else {
@@ -6120,6 +7383,17 @@ export class ErrorOverlay {}
           }
           break;
         }
+        case 'ack_cloud_save_seq': {
+          const seq = typeof msg.saveSeq === 'number' && Number.isFinite(msg.saveSeq)
+            ? Math.max(0, Math.min(999999999, Math.floor(msg.saveSeq)))
+            : 0;
+          if (seq > (p.char.saveSeq || 0)) {
+            p.char.saveSeq = seq;
+            savedSessions.set(p.id, cloneCharacterData(p.char));
+            scheduleWorldPersist();
+          }
+          break;
+        }
         case 'save_progress': {
           p.char.posX = Number(p.x.toFixed(2));
           p.char.posZ = Number(p.z.toFixed(2));
@@ -6140,75 +7414,102 @@ export class ErrorOverlay {}
           break;
         }
       }
+  };
+
+  wss.on('connection', (ws, req) => {
+    let playerId: string | null = null;
+    const wsCookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
+    wsAliveMap.set(ws, true);
+    ws.on('pong', () => {
+      wsAliveMap.set(ws, true);
+    });
+
+    ws.on('message', (raw) => {
+      wsAliveMap.set(ws, true);
+      let msg: Record<string, any>;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        sendJson(ws, {
+          type: 'pong',
+          clientTime: typeof msg.clientTime === 'number' ? msg.clientTime : Date.now(),
+          serverTime: Date.now(),
+        });
+        return;
+      }
+
+      if (msg.type === 'join') {
+        const sp = processPlayerJoin(ws, msg, wsCookieToken, 'ws', null);
+        if (sp) playerId = sp.id;
+        return;
+      }
+
+      if (!playerId) return;
+      const p = players.get(playerId);
+      if (!p) return;
+      handleClientMessage(p, msg);
     });
 
     ws.on('close', () => {
       if (!playerId) return;
       const leaving = players.get(playerId);
-      // Guard against stale sockets closing after a newer WS connection already took over this character
-      if (!leaving || leaving.ws !== ws) return;
-
-      const nowClose = Date.now();
-      cancelTradesForPlayer(playerId, 'Trade cancelled: trading partner disconnected.');
-      leaving.char.posX = Number(leaving.x.toFixed(2));
-      leaving.char.posZ = Number(leaving.z.toFixed(2));
-      leaving.char.floor = leaving.floor;
-      leaving.char.zone = getZoneAt(leaving.x, leaving.z, leaving.floor);
-      leaving.char.saveSeq = (leaving.char.saveSeq || 0) + 1;
-      savedSessions.set(playerId, cloneCharacterData(leaving.char));
-
-      // Clean approved logout when NOT combat-locked removes immediately;
-      // Abrupt disconnect or combat-locked exit keeps character in world for 30s (combat-lock applies)
-      const inCombat = leaving.combatLockUntil > nowClose;
-      if (leaving.logoutRequested && !inCombat) {
-        players.delete(playerId);
-        flushWorldStateSync(true);
-        flushPortalStateSync(true);
-        if (leaving.partyId) {
-          const party = parties.get(leaving.partyId);
-          if (party) {
-            party.memberIds.delete(playerId);
-            if (party.memberIds.size === 0) parties.delete(leaving.partyId);
-            else broadcastPartyState(leaving.partyId);
-          }
-        }
-        broadcast({
-          type: 'chat',
-          message: {
-            id: nextId('msg'),
-            channel: 'system',
-            sender: 'Realm',
-            text: `${leaving.char.name} left the realm.`,
-            timestamp: nowClose,
-          },
-        });
-      } else {
-        leaving.disconnectedAt = nowClose;
-        leaving.disconnectedUntil = Math.max(
-          nowClose + PVP_CONFIG.disconnectStayInWorldMs,
-          leaving.combatLockUntil
-        );
-        leaving.moving = false;
-        leaving.clickPath = [];
-        leaving.chasePath = [];
-        leaving.autoAttack = false;
-        flushWorldStateSync(true);
-        flushPortalStateSync(true);
-      }
+      if (!leaving) return;
+      handlePlayerDisconnect(leaving, ws);
     });
   });
 
+  // 15s WebSocket heartbeat ping to detect stalled/dropped Wi-Fi connections quickly
   setInterval(() => {
+    for (const client of wss.clients) {
+      if (wsAliveMap.get(client) === false) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      wsAliveMap.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 15_000);
+
+  // Drift-compensated fixed 10Hz (100ms) authoritative simulation & AOI delta tick
+  const FIXED_TICK_MS = 100;
+  let nextTickAt = performance.now() + FIXED_TICK_MS;
+  const runFixedTick = () => {
+    const tStart = performance.now();
     try {
       serverTick();
     } catch (err) {
       console.error('serverTick error:', err);
     }
-  }, 100);
+    const durMs = performance.now() - tStart;
+    serverTickAvgMs = serverTickAvgMs * 0.9 + durMs * 0.1;
+    if (durMs > serverTickMaxMs) serverTickMaxMs = durMs;
+
+    nextTickAt += FIXED_TICK_MS;
+    const nowPerf = performance.now();
+    if (nowPerf - nextTickAt > FIXED_TICK_MS * 3) {
+      // Prevent runaway catch-up bursts after OS sleep / GC pause
+      nextTickAt = nowPerf + FIXED_TICK_MS;
+    }
+    const delay = Math.max(10, Math.round(nextTickAt - nowPerf));
+    setTimeout(runFixedTick, delay);
+  };
+  setTimeout(runFixedTick, FIXED_TICK_MS);
 
   setInterval(() => {
-    flushWorldStateSync();
-    flushPortalStateSync();
+    void flushWorldStateAsync();
+    void flushPortalStateAsync();
   }, 15_000);
 
   const handleShutdown = () => {

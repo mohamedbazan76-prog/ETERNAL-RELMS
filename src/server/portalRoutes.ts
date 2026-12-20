@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { WebSocket } from 'ws';
 import {
   ITEMS,
   MONSTER_TEMPLATES,
@@ -82,7 +81,16 @@ import {
 } from './portalStore.ts';
 
 export interface PortalRouteDeps {
-  players: Map<string, { id: string; x: number; z: number; char: CharacterData; ws: WebSocket }>;
+  players: Map<
+    string,
+    {
+      id: string;
+      x: number;
+      z: number;
+      char: CharacterData;
+      ws: { readyState: number; send: (data: string) => void; close: () => void };
+    }
+  >;
   savedSessions: Map<string, CharacterData>;
   monsters: Map<string, { id: string; templateId: string; x: number; z: number; state: string }>;
   lootBags: Map<string, WorldLootBag>;
@@ -308,6 +316,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       pvpMode: cfg.pvpMode,
       xpRate: cfg.xpRate,
       lootRate: cfg.lootRate,
+      respawnRate: cfg.respawnRate ?? 1.5,
       shipTravelFee: cfg.shipTravelFee ?? 100,
       motd: cfg.motd,
       maintenanceMode: cfg.maintenanceMode,

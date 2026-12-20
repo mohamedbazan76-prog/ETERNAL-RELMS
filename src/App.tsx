@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -36,6 +36,7 @@ import {
   Users,
   Utensils,
   Vault,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
@@ -58,7 +59,6 @@ import {
   getEffectiveFeedSeconds,
   getLandmarkAt,
   getMaxCapacity,
-  migrateLegacyRunes,
   normalizeFloor,
   normalizeQuestProgress,
   sanitizeAppearance,
@@ -85,9 +85,22 @@ import {
   type VocationId,
   type WorldLootBag,
 } from './shared/gameData';
-import { isCandidateNewerThanLocal } from './shared/cloudSyncGuard';
+import {
+  buildCloudSaveFingerprint,
+  isCandidateNewerThanLocal,
+  mergeSessionSaveSeq,
+} from './shared/cloudSyncGuard';
 import { countTotalFoodItems, getFoodStatusLabel } from './shared/foodOps';
-import { WORLD_NPCS, findStairPortalNear } from './shared/worldGrid';
+import { applyWorldDeltaPacket, type WorldDeltaPacket } from './shared/aoiSync';
+import {
+  WORLD_NPCS,
+  findDigSpotNear,
+  findRopeSpotNear,
+  findSecretPassageNear,
+  findSignpostNear,
+  findStairPortalNear,
+  findTreasureChestNear,
+} from './shared/worldGrid';
 import type {
   AccountCharacterSummary,
   PublicAccount,
@@ -111,11 +124,40 @@ import {
   subscribeAuth,
   type CloudSaveOptions,
 } from './services/firebase';
+import type { GameEngine } from './game/GameEngine';
 import {
-  GameEngine,
   detectRecommendedQuality,
   normalizeGraphicsQuality,
-} from './game/GameEngine';
+} from './game/qualityUtils';
+import {
+  readManualGraphicsSettings,
+  sanitizeManualGraphicsSettings,
+  writeManualGraphicsSettings,
+  type ManualGraphicsSettings,
+} from './game/graphicsSettings';
+import {
+  DEFAULT_AUTO_POTION_PREFS,
+  consumeReadyPotion,
+  consumeReadySpell,
+  createCombatActionQueue,
+  getSpellReadyAt,
+  pickAutoPotionToDrink,
+  pickBestHealthPotion,
+  pickBestManaPotion,
+  pickQuickHealAction,
+  queuePotionAction,
+  queueSpellAction,
+  sanitizeAutoPotionPrefs,
+  type AutoPotionPrefs,
+  type UsablePotionItemId,
+} from './game/combatControls';
+import {
+  readNameplateSettings,
+  sanitizeNameplateSettings,
+  writeNameplateSettings,
+  type NameplateSettings,
+} from './game/nameplateRenderer';
+import { RealtimeGameClient, type RealtimeMetrics } from './services/realtimeClient';
 import { soundEngine, type AudioSettings } from './game/audio';
 import {
   clearAllSavedHudLayouts,
@@ -132,7 +174,7 @@ import {
 } from './game/hudLayout';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CharacterEntryOverlay } from './components/CharacterEntryOverlay';
-import { GameDrawers, type DrawerTab } from './components/GameDrawers';
+import type { DrawerTab } from './components/GameDrawers';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { MinimapOverlay } from './components/MinimapOverlay';
 import { QuestTrackerHUD } from './components/QuestTrackerHUD';
@@ -140,7 +182,6 @@ import { WorldOverlayLayer } from './components/WorldOverlayLayer';
 import { PerfMonitorOverlay } from './components/PerfMonitorOverlay';
 import { HudDraggableBox } from './components/HudWindow';
 import { PotionQuickButtons } from './components/PotionQuickBar';
-import { EditHudOverlay } from './components/EditHudOverlay';
 import {
   BattleListPanel,
   CorpseLootModal,
@@ -149,18 +190,58 @@ import {
 } from './components/TibiaModals';
 import { PortalShell } from './portal/PortalShell';
 import { HomePage } from './portal/HomePage';
-import { NewsPage } from './portal/NewsPage';
-import { AuthPages } from './portal/AuthPages';
-import { AccountPage } from './portal/AccountPage';
-import { CharactersPage } from './portal/CharactersPage';
-import { HighscoresPage } from './portal/HighscoresPage';
-import { GuildsPage } from './portal/GuildsPage';
-import { WorldPage } from './portal/WorldPage';
-import { CreaturesPage, ItemsPage, QuestsPage } from './portal/EncyclopediaPages';
-import { SupportPage } from './portal/SupportPage';
-import { AdminPage } from './portal/AdminPage';
-import { VocationsIndexPage } from './portal/VocationsIndexPage';
-import { VocationDetailPage } from './portal/VocationDetailPage';
+
+const GameDrawers = lazy(() =>
+  import('./components/GameDrawers').then((m) => ({ default: m.GameDrawers }))
+);
+const EditHudOverlay = lazy(() =>
+  import('./components/EditHudOverlay').then((m) => ({ default: m.EditHudOverlay }))
+);
+const ConnectionTestModal = lazy(() =>
+  import('./components/ConnectionTestModal').then((m) => ({ default: m.ConnectionTestModal }))
+);
+const NewsPage = lazy(() =>
+  import('./portal/NewsPage').then((m) => ({ default: m.NewsPage }))
+);
+const AuthPages = lazy(() =>
+  import('./portal/AuthPages').then((m) => ({ default: m.AuthPages }))
+);
+const AccountPage = lazy(() =>
+  import('./portal/AccountPage').then((m) => ({ default: m.AccountPage }))
+);
+const CharactersPage = lazy(() =>
+  import('./portal/CharactersPage').then((m) => ({ default: m.CharactersPage }))
+);
+const HighscoresPage = lazy(() =>
+  import('./portal/HighscoresPage').then((m) => ({ default: m.HighscoresPage }))
+);
+const GuildsPage = lazy(() =>
+  import('./portal/GuildsPage').then((m) => ({ default: m.GuildsPage }))
+);
+const WorldPage = lazy(() =>
+  import('./portal/WorldPage').then((m) => ({ default: m.WorldPage }))
+);
+const CreaturesPage = lazy(() =>
+  import('./portal/EncyclopediaPages').then((m) => ({ default: m.CreaturesPage }))
+);
+const ItemsPage = lazy(() =>
+  import('./portal/EncyclopediaPages').then((m) => ({ default: m.ItemsPage }))
+);
+const QuestsPage = lazy(() =>
+  import('./portal/EncyclopediaPages').then((m) => ({ default: m.QuestsPage }))
+);
+const SupportPage = lazy(() =>
+  import('./portal/SupportPage').then((m) => ({ default: m.SupportPage }))
+);
+const AdminPage = lazy(() =>
+  import('./portal/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const VocationsIndexPage = lazy(() =>
+  import('./portal/VocationsIndexPage').then((m) => ({ default: m.VocationsIndexPage }))
+);
+const VocationDetailPage = lazy(() =>
+  import('./portal/VocationDetailPage').then((m) => ({ default: m.VocationDetailPage }))
+);
 
 const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
 const UNSAVED_CLOUD_BACKUP_PREFIX = 'er_unsaved_cloud_backup_v1:';
@@ -197,7 +278,7 @@ const WINDOW_TO_TAB: Record<HudWindowId, Exclude<DrawerTab, null>> = {
   win_settings: 'settings',
 };
 
-interface GameplayPrefs {
+interface GameplayPrefs extends AutoPotionPrefs {
   chaseMode: 'follow' | 'stand';
   autoTargetNext: boolean;
   showDamageNumbers: boolean;
@@ -235,10 +316,7 @@ function readInitialCinematicRendering(quality: GraphicsQuality): boolean {
   } catch {
     // ignore storage errors
   }
-  const isMobile =
-    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
-  return !isMobile && (quality === 'high' || quality === 'ultra');
+  return quality === 'high' || quality === 'ultra';
 }
 
 function readInitialFpsCap(): FpsCapOption {
@@ -246,6 +324,7 @@ function readInitialFpsCap(): FpsCapOption {
     const saved = window.localStorage.getItem(FPS_CAP_STORAGE_KEY);
     if (saved === '30') return 30;
     if (saved === '60') return 60;
+    if (saved === 'auto') return 'auto';
   } catch {
     // ignore storage errors
   }
@@ -285,15 +364,18 @@ function readInitialGameplayPrefs(): GameplayPrefs {
     chaseMode: 'follow',
     autoTargetNext: true,
     showDamageNumbers: true,
+    ...DEFAULT_AUTO_POTION_PREFS,
   };
   try {
     const raw = window.localStorage.getItem(GAMEPLAY_PREFS_STORAGE_KEY);
     if (!raw) return defaults;
     const p = JSON.parse(raw) as Partial<GameplayPrefs>;
+    const ap = sanitizeAutoPotionPrefs(p);
     return {
       chaseMode: p.chaseMode === 'stand' ? 'stand' : 'follow',
       autoTargetNext: typeof p.autoTargetNext === 'boolean' ? p.autoTargetNext : true,
       showDamageNumbers: typeof p.showDamageNumbers === 'boolean' ? p.showDamageNumbers : true,
+      ...ap,
     };
   } catch {
     return defaults;
@@ -321,7 +403,6 @@ function readGuestSession(): { playerId: string; character: CharacterData } | nu
       typeof parsed.character.vocation === 'string'
     ) {
       const guestChar = parsed.character as CharacterData;
-      migrateLegacyRunes(guestChar);
       return { playerId: parsed.playerId, character: guestChar };
     }
   } catch {
@@ -364,7 +445,6 @@ function readUnsavedCloudBackup(uid: string, docId: string): CharacterData | nul
       typeof parsed.character.name === 'string' &&
       typeof parsed.character.vocation === 'string'
     ) {
-      migrateLegacyRunes(parsed.character);
       return parsed.character;
     }
   } catch {
@@ -559,10 +639,23 @@ const SpellActionStrip: React.FC<{
   spellCooldowns: Record<string, number>;
   groupCooldowns: Record<string, number>;
   serverClockOffsetMs: number;
+  queuedSpellId: string | null;
   onCastSpell: (spellId: string) => void;
+  onQuickHeal: () => void;
 }> = React.memo(
-  ({ vocationSpells, level, mp, spellCooldowns, groupCooldowns, serverClockOffsetMs, onCastSpell }) => {
+  ({
+    vocationSpells,
+    level,
+    mp,
+    spellCooldowns,
+    groupCooldowns,
+    serverClockOffsetMs,
+    queuedSpellId,
+    onCastSpell,
+    onQuickHeal,
+  }) => {
     const [, setTickNow] = useState(() => Date.now() + serverClockOffsetMs);
+    const lastTouchTriggerRef = useRef<Record<string, number>>({});
     const visibleSpells = useMemo(() => vocationSpells.slice(0, 8), [vocationSpells]);
 
     const maxReadyAt = useMemo(() => {
@@ -617,10 +710,28 @@ const SpellActionStrip: React.FC<{
       groupCooldowns[SPELLS.exura.cooldownGroup] || 0
     );
     const exuraCooldownSec = Math.max(0, Math.ceil((exuraReadyAt - nowMs) / 1000));
+    const exuraQueued = queuedSpellId === 'exura';
+
+    const makeMultiTouchAction = (key: string, fn: () => void) => ({
+      onTouchStart: (e: React.TouchEvent<HTMLButtonElement>) => e.stopPropagation(),
+      onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        if (e.pointerType !== 'mouse') {
+          lastTouchTriggerRef.current[key] = Date.now();
+          fn();
+        }
+      },
+      onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        const prev = lastTouchTriggerRef.current[key] || 0;
+        if (Date.now() - prev < 380) return;
+        fn();
+      },
+    });
 
     return (
       <>
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-4 gap-1 sm:gap-1.5">
           {visibleSpells.map((sp, idx) => {
             const readyAt = Math.max(
               spellCooldowns[sp.id] || 0,
@@ -628,20 +739,31 @@ const SpellActionStrip: React.FC<{
             );
             const cdSec = Math.max(0, Math.ceil((readyAt - nowMs) / 1000));
             const levelLocked = level < sp.minLevel;
+            const lowMana = mp < sp.manaCost;
+            const isQueued = queuedSpellId === sp.id;
             const accent = getSpellAccent(sp);
             return (
               <button
                 key={sp.id}
                 type="button"
                 data-testid={`spell-btn-${sp.id}`}
-                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.minLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}`}
-                disabled={levelLocked || mp < sp.manaCost || cdSec > 0}
-                onClick={() => onCastSpell(sp.id)}
-                className={`relative flex h-9 min-w-[38px] sm:h-10 sm:min-w-[44px] flex-col items-center justify-center rounded-lg border ${accent.border} bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md disabled:opacity-45 active:scale-95 overflow-hidden`}
+                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.minLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}${isQueued ? ' · Queued' : ''}`}
+                disabled={levelLocked}
+                {...makeMultiTouchAction(`sp_${sp.id}`, () => onCastSpell(sp.id))}
+                className={`relative flex h-10 min-w-[42px] sm:h-11 sm:min-w-[46px] flex-col items-center justify-center rounded-lg border ${
+                  isQueued ? 'border-amber-300 ring-2 ring-amber-400/70' : accent.border
+                } bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md disabled:opacity-40 active:scale-95 overflow-hidden touch-manipulation select-none ${
+                  !levelLocked && (lowMana || cdSec > 0) && !isQueued ? 'opacity-65' : ''
+                }`}
               >
                 <span className="hidden sm:block absolute top-0.5 left-1 font-mono-num text-[7px] text-slate-400 leading-none">
                   {idx + 1}
                 </span>
+                {isQueued && (
+                  <span className="pointer-events-none absolute top-0.5 right-0.5 rounded bg-amber-400 px-1 py-px text-[6.5px] font-extrabold uppercase leading-none text-[#181002]">
+                    Next
+                  </span>
+                )}
                 {accent.icon}
                 <span className="text-[8px] sm:text-[9px] font-semibold leading-tight truncate max-w-full">
                   {sp.shortLabel}
@@ -650,7 +772,7 @@ const SpellActionStrip: React.FC<{
                   {levelLocked ? `Lv.${sp.minLevel}` : `${sp.manaCost}mp`}
                 </span>
                 {cdSec > 0 && (
-                  <span className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-amber-300">
+                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/70 font-mono-num text-xs font-bold text-amber-300">
                     {cdSec}s
                   </span>
                 )}
@@ -659,24 +781,48 @@ const SpellActionStrip: React.FC<{
           })}
         </div>
 
-      {/* Dedicated Solis Mend Heal Button (exura) */}
-      <button
-        type="button"
-        data-testid="spell-btn-exura"
-        aria-label="Cast Solis Mend (exura)"
-        title='[H] Solis Mend ("exura") · 20mp · healing group'
-        disabled={mp < 20 || exuraCooldownSec > 0}
-        onClick={() => onCastSpell('exura')}
-        className="relative flex h-[42px] w-[42px] sm:h-[48px] sm:w-[48px] shrink-0 flex-col items-center justify-center rounded-full border-2 border-emerald-400/80 bg-gradient-to-b from-[#103226] to-[#081a14] text-emerald-200 shadow-lg disabled:opacity-45 active:scale-95 overflow-hidden"
-      >
-        <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-400" />
-        <span className="text-[8.5px] sm:text-[9.5px] font-bold leading-none mt-0.5">Mend</span>
-        {exuraCooldownSec > 0 && (
-          <span className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-emerald-200">
-            {exuraCooldownSec}s
+        {/* Dedicated Quick Heal Button (Smart: Exura or best HP Potion, queued if on CD) */}
+        <button
+          type="button"
+          data-testid="quick-heal-btn"
+          aria-label="Quick Heal (Exura or HP Potion)"
+          title='[Q] Quick Heal · Casts Exura or drinks best HP Potion while moving'
+          {...makeMultiTouchAction('quick_heal', onQuickHeal)}
+          className="relative flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] shrink-0 flex-col items-center justify-center rounded-full border-2 border-rose-400/90 bg-gradient-to-b from-[#3b1521] to-[#1a080e] text-rose-100 shadow-[0_6px_18px_rgba(0,0,0,0.75)] active:scale-95 overflow-hidden touch-manipulation select-none"
+        >
+          <span className="hidden sm:block absolute top-1 text-[7px] font-mono-num font-bold text-rose-200/80 leading-none">
+            Q
           </span>
-        )}
-      </button>
+          <Heart className="h-4 w-4 text-rose-300 fill-rose-500/40" />
+          <span className="text-[8.5px] sm:text-[9px] font-extrabold leading-none mt-0.5">Q.Heal</span>
+        </button>
+
+        {/* Dedicated Solis Mend Heal Button (exura) */}
+        <button
+          type="button"
+          data-testid="spell-btn-exura"
+          aria-label="Cast Solis Mend (exura)"
+          title='[H] Solis Mend ("exura") · 20mp · healing group'
+          {...makeMultiTouchAction('sp_exura', () => onCastSpell('exura'))}
+          className={`relative flex h-[46px] w-[46px] sm:h-[50px] sm:w-[50px] shrink-0 flex-col items-center justify-center rounded-full border-2 ${
+            exuraQueued ? 'border-amber-300 ring-2 ring-amber-400/70' : 'border-emerald-400/80'
+          } bg-gradient-to-b from-[#103226] to-[#081a14] text-emerald-200 shadow-lg active:scale-95 overflow-hidden touch-manipulation select-none ${
+            (mp < 20 || exuraCooldownSec > 0) && !exuraQueued ? 'opacity-70' : ''
+          }`}
+        >
+          <span className="hidden sm:block absolute top-1 text-[7px] font-mono-num font-bold text-emerald-200/80 leading-none">
+            H
+          </span>
+          <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-400" />
+          <span className="text-[8.5px] sm:text-[9.5px] font-bold leading-none mt-0.5">
+            {exuraQueued ? 'Next' : 'Mend'}
+          </span>
+          {exuraCooldownSec > 0 && (
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/70 font-mono-num text-xs font-bold text-emerald-200">
+              {exuraCooldownSec}s
+            </span>
+          )}
+        </button>
       </>
     );
   }
@@ -686,8 +832,34 @@ SpellActionStrip.displayName = 'SpellActionStrip';
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
+  const rtClientRef = useRef<RealtimeGameClient | null>(null);
+  const getRtClient = useCallback((): RealtimeGameClient => {
+    if (!rtClientRef.current) {
+      rtClientRef.current = new RealtimeGameClient();
+    }
+    return rtClientRef.current;
+  }, []);
+  const aoiPlayersMapRef = useRef<Map<string, NetworkPlayer>>(new Map());
+  const aoiMonstersMapRef = useRef<Map<string, NetworkMonster>>(new Map());
+  const [connTestOpen, setConnTestOpen] = useState(false);
+  const [rtMetrics, setRtMetrics] = useState<RealtimeMetrics>(() => ({
+    mode: 'disconnected',
+    connected: false,
+    pingMs: 0,
+    jitterMs: 0,
+    msgsInPerSec: 0,
+    kbInPerSec: 0,
+    totalBytesIn: 0,
+    reconnectCount: 0,
+    consecutiveWsFailures: 0,
+    forcedHttpFallback: false,
+    fallbackReason: null,
+    lastError: null,
+  }));
+  useEffect(() => {
+    const client = getRtClient();
+    return client.subscribeMetrics(setRtMetrics);
+  }, [getRtClient]);
 
   // Firebase Auth & Cloud Character State
   const [user, setUser] = useState<User | null>(null);
@@ -760,9 +932,26 @@ export default function App() {
   const [chaseMode, setChaseMode] = useState<'follow' | 'stand'>(initialGameplayPrefs.chaseMode);
   const [autoTargetNext, setAutoTargetNext] = useState<boolean>(initialGameplayPrefs.autoTargetNext);
   const [showDamageNumbers, setShowDamageNumbers] = useState<boolean>(initialGameplayPrefs.showDamageNumbers);
+  const [autoPotionEnabled, setAutoPotionEnabled] = useState<boolean>(initialGameplayPrefs.autoPotionEnabled);
+  const [autoPotionHpPct, setAutoPotionHpPct] = useState<number>(initialGameplayPrefs.autoPotionHpPct);
+  const [autoPotionMpEnabled, setAutoPotionMpEnabled] = useState<boolean>(initialGameplayPrefs.autoPotionMpEnabled);
+  const [autoPotionMpPct, setAutoPotionMpPct] = useState<number>(initialGameplayPrefs.autoPotionMpPct);
   const gameplayPrefsRef = useRef<GameplayPrefs>(initialGameplayPrefs);
-  gameplayPrefsRef.current = { chaseMode, autoTargetNext, showDamageNumbers };
+  gameplayPrefsRef.current = {
+    chaseMode,
+    autoTargetNext,
+    showDamageNumbers,
+    autoPotionEnabled,
+    autoPotionHpPct,
+    autoPotionMpEnabled,
+    autoPotionMpPct,
+  };
+  const actionQueueRef = useRef(createCombatActionQueue());
+  const [queuedSpellId, setQueuedSpellId] = useState<string | null>(null);
+  const [queuedPotionId, setQueuedPotionId] = useState<string | null>(null);
   const [playerFloor, setPlayerFloor] = useState<FloorId>(0);
+  const [floorTransitionLabel, setFloorTransitionLabel] = useState<string | null>(null);
+  const floorFadeTimerRef = useRef<number | null>(null);
   const playerFloorRef = useRef<FloorId>(0);
   playerFloorRef.current = playerFloor;
   const [pvpEnabled, setPvpEnabled] = useState(true);
@@ -780,6 +969,10 @@ export default function App() {
   const [conditions, setConditions] = useState<ActiveCondition[]>([]);
   const [spellCooldowns, setSpellCooldowns] = useState<Record<string, number>>({});
   const [groupCooldowns, setGroupCooldowns] = useState<Record<string, number>>({});
+  const spellCooldownsRef = useRef<Record<string, number>>({});
+  spellCooldownsRef.current = spellCooldowns;
+  const groupCooldownsRef = useRef<Record<string, number>>({});
+  groupCooldownsRef.current = groupCooldowns;
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
   const serverClockOffsetRef = useRef(0);
   const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
@@ -912,6 +1105,13 @@ export default function App() {
   });
   const lastTransformRef = useRef({ x: 3, z: 5, rotY: 0 });
   const lastHudTickSyncRef = useRef(0);
+  const lastReactHudEntitiesAtRef = useRef(0);
+  const lastReactHudSigRef = useRef('');
+  const targetIdRef = useRef<string | null>(null);
+  targetIdRef.current = targetId;
+  const sessionConfirmedCloudSeqRef = useRef<Map<string, number>>(new Map());
+  const lastSavedFingerprintRef = useRef<Map<string, string>>(new Map());
+  const pendingSaveAckResolversRef = useRef<(() => void)[]>([]);
   const latestMonstersRef = useRef<NetworkMonster[]>([]);
   const guestResumedRef = useRef(false);
   const userRef = useRef<User | null>(user);
@@ -969,11 +1169,26 @@ export default function App() {
         cloudRetryAttemptRef.current = 0;
         clearCloudRetryTimer();
         if (typeof res.saveSeq === 'number') {
-          if (characterRef.current.id === docId) {
-            characterRef.current = { ...characterRef.current, saveSeq: res.saveSeq };
-            setCharacter((prev) => (prev.id === docId ? { ...prev, saveSeq: res.saveSeq } : prev));
+          const prevSessionSeq = sessionConfirmedCloudSeqRef.current.get(docId) ?? 0;
+          if (res.saveSeq > prevSessionSeq) {
+            sessionConfirmedCloudSeqRef.current.set(docId, res.saveSeq);
           }
-          setSavedCharacter((prev) => (prev && prev.id === docId ? { ...prev, saveSeq: res.saveSeq } : prev));
+          lastSavedFingerprintRef.current.set(
+            docId,
+            buildCloudSaveFingerprint({ ...char, saveSeq: res.saveSeq })
+          );
+          if (characterRef.current.id === docId) {
+            characterRef.current = mergeSessionSaveSeq(characterRef.current, res.saveSeq);
+            setCharacter((prev) =>
+              prev.id === docId ? mergeSessionSaveSeq(prev, res.saveSeq) : prev
+            );
+            if (getRtClient().isConnected()) {
+              getRtClient().send({ type: 'ack_cloud_save_seq', saveSeq: res.saveSeq });
+            }
+          }
+          setSavedCharacter((prev) =>
+            prev && prev.id === docId ? mergeSessionSaveSeq(prev, res.saveSeq) : prev
+          );
         }
         setSaveStatus(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
         return true;
@@ -1000,7 +1215,7 @@ export default function App() {
         return false;
       }
     },
-    [clearCloudRetryTimer]
+    [clearCloudRetryTimer, getRtClient]
   );
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
@@ -1038,6 +1253,11 @@ export default function App() {
   const initialEffectsQualityRef = useRef<EffectsQuality>(effectsQuality);
   const [fpsCap, setFpsCap] = useState<FpsCapOption>(() => readInitialFpsCap());
   const initialFpsCapRef = useRef<FpsCapOption>(fpsCap);
+  const [manualGraphics, setManualGraphics] = useState<ManualGraphicsSettings>(() =>
+    readManualGraphicsSettings()
+  );
+  const manualGraphicsRef = useRef<ManualGraphicsSettings>(manualGraphics);
+  manualGraphicsRef.current = manualGraphics;
   const [effectsAutoReduced, setEffectsAutoReduced] = useState<boolean>(false);
   const [autoScaleStage, setAutoScaleStage] = useState<string>('none');
   const [showPerfMonitor, setShowPerfMonitor] = useState<boolean>(() => readInitialPerfMonitor());
@@ -1046,8 +1266,22 @@ export default function App() {
   );
   const cameraSettingsRef = useRef<CameraSettings>(cameraSettings);
   cameraSettingsRef.current = cameraSettings;
+  const [nameplateSettings, setNameplateSettings] = useState<NameplateSettings>(() =>
+    readNameplateSettings()
+  );
+  const nameplateSettingsRef = useRef<NameplateSettings>(nameplateSettings);
+  nameplateSettingsRef.current = nameplateSettings;
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => soundEngine.getSettings());
   const soundEnabled = !audioSettings.muted;
+
+  const handleUpdateNameplateSettings = useCallback((patch: Partial<NameplateSettings>) => {
+    setNameplateSettings((prev) => {
+      const next = sanitizeNameplateSettings({ ...prev, ...patch });
+      writeNameplateSettings(next);
+      engineRef.current?.setNameplateSettings(next);
+      return next;
+    });
+  }, []);
 
   const handleUpdateCameraSettings = useCallback((patch: Partial<CameraSettings>) => {
     setCameraSettings((prev) => {
@@ -1071,12 +1305,12 @@ export default function App() {
     setAudioSettings(soundEngine.getSettings());
   }, []);
 
-  const sendWs = useCallback((payload: Record<string, unknown>) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
-  }, []);
+  const sendWs = useCallback(
+    (payload: Record<string, unknown>) => {
+      getRtClient().send(payload);
+    },
+    [getRtClient]
+  );
 
   // Stable refs for engine callbacks so engine never re-mounts on React state updates
   const callbacksRef = useRef({
@@ -1085,8 +1319,8 @@ export default function App() {
         const nowMove = performance.now();
         const prev = lastTransformRef.current;
         if (
-          nowMove - lastHudTickSyncRef.current >= 140 &&
-          (Math.hypot(x - prev.x, z - prev.z) > 0.14 || Math.abs(rotY - prev.rotY) > 0.08)
+          nowMove - lastHudTickSyncRef.current >= 220 &&
+          (Math.hypot(x - prev.x, z - prev.z) > 0.25 || Math.abs(rotY - prev.rotY) > 0.15)
         ) {
           lastHudTickSyncRef.current = nowMove;
           lastTransformRef.current = { x, z, rotY };
@@ -1148,82 +1382,118 @@ export default function App() {
     },
   });
 
-  // 1. Mount Three.js 3D Engine ONCE into stable isolated container
+  // 1. Lazily mount Three.js 3D Engine ONLY when entering /play or the 3D world (never on website portal "/")
+  const needs3dEngine = viewMode === 'game' || enteredWorld;
   useEffect(() => {
+    if (!needs3dEngine) return;
+    if (engineRef.current) return;
     const el = canvasMountRef.current;
     if (!el) return;
+
+    let cancelled = false;
     let engine: GameEngine | null = null;
-    try {
-      engine = new GameEngine(
-        el,
-        {
-          onMove: (x, z, rotY, moving) => callbacksRef.current.onMove(x, z, rotY, moving),
-          onSelectEntity: (type, id, startAttack) =>
-            callbacksRef.current.onSelectEntity(type, id, startAttack),
-          onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
-        },
-        initialQualityRef.current,
-        initialEffectsQualityRef.current,
-        initialFpsCapRef.current,
-        initialCinematicRenderingRef.current
-      );
-      engineRef.current = engine;
-      engine.applyCameraSettings(cameraSettingsRef.current);
-      engine.setShowDamageNumbers(showDamageNumbers);
-      setEngineError(null);
-      const unsubEffects = engine.subscribeEffectsQuality((nextQuality, isAuto) => {
-        setEffectsQuality(nextQuality);
-        setEffectsAutoReduced(isAuto);
-        try {
-          window.localStorage.setItem(EFFECTS_QUALITY_STORAGE_KEY, nextQuality);
-        } catch {
-          // ignore storage errors
+    let unsubEffects: (() => void) | null = null;
+    let unsubAutoQuality: (() => void) | null = null;
+
+    void import('./game/GameEngine')
+      .then(({ GameEngine }) => {
+        if (cancelled || !canvasMountRef.current) return;
+        engine = new GameEngine(
+          canvasMountRef.current,
+          {
+            onMove: (x, z, rotY, moving) => callbacksRef.current.onMove(x, z, rotY, moving),
+            onSelectEntity: (type, id, startAttack) =>
+              callbacksRef.current.onSelectEntity(type, id, startAttack),
+            onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
+          },
+          initialQualityRef.current,
+          initialEffectsQualityRef.current,
+          initialFpsCapRef.current,
+          initialCinematicRenderingRef.current
+        );
+        engineRef.current = engine;
+        (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine = engine;
+        engine.applyCameraSettings(cameraSettingsRef.current);
+        engine.applyManualGraphicsSettings(manualGraphicsRef.current);
+        engine.setShowDamageNumbers(showDamageNumbers);
+        engine.setNameplateSettings(nameplateSettingsRef.current);
+        engine.setPartyId(party?.id ?? null);
+        engine.setAutoAttack(autoAttackRef.current);
+        engine.setPaused(!enteredWorldRef.current && viewMode === 'website');
+        engine.setShowcaseMode(
+          !enteredWorldRef.current,
+          previewVocation,
+          previewAppearance,
+          previewEquipment
+        );
+        if (selfIdRef.current) {
+          engine.setSelfIdentity(
+            selfIdRef.current,
+            characterRef.current.vocation,
+            characterRef.current.posX,
+            characterRef.current.posZ,
+            playerFloorRef.current
+          );
+          if (aoiPlayersMapRef.current.size > 0 || aoiMonstersMapRef.current.size > 0) {
+            engine.syncWorldState(
+              Array.from(aoiPlayersMapRef.current.values()),
+              Array.from(aoiMonstersMapRef.current.values()),
+              lootBagsRef.current
+            );
+          }
         }
-        if (isAuto) {
-          setChatMessages((prev) => [
-            ...prev.slice(-119),
-            {
-              id: `vfx-auto-${Date.now()}`,
-              channel: 'system',
-              sender: 'Realm',
-              text: 'Combat effects automatically switched to Low due to sustained low FPS.',
-              timestamp: Date.now(),
-            },
-          ]);
-        }
+        setEngineError(null);
+        unsubEffects = engine.subscribeEffectsQuality((nextQuality) => {
+          setEffectsQuality(nextQuality);
+          setEffectsAutoReduced(false);
+          try {
+            window.localStorage.setItem(EFFECTS_QUALITY_STORAGE_KEY, nextQuality);
+          } catch {
+            // ignore storage errors
+          }
+        });
+        unsubAutoQuality = engine.subscribeAutoQuality((state) => {
+          setGraphicsQuality(state.quality);
+          setEffectsQuality(state.effectsQuality);
+          setEffectsAutoReduced(false);
+          setAutoScaleStage('none');
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to initialize 3D engine:', err);
+        setEngineError(
+          err instanceof Error
+            ? err.message
+            : 'WebGL 3D graphics context could not be initialized on this device.'
+        );
       });
-      const unsubAutoQuality = engine.subscribeAutoQuality((state) => {
-        setGraphicsQuality(state.quality);
-        setEffectsQuality(state.effectsQuality);
-        setEffectsAutoReduced(state.effectsAutoReduced);
-        setAutoScaleStage(state.stage);
-      });
-      return () => {
-        unsubEffects();
-        unsubAutoQuality();
-        engine?.dispose();
-        engineRef.current = null;
-      };
-    } catch (err) {
-      console.error('Failed to initialize 3D engine:', err);
-      setEngineError(
-        err instanceof Error
-          ? err.message
-          : 'WebGL 3D graphics context could not be initialized on this device.'
-      );
-    }
+
     return () => {
+      cancelled = true;
+      unsubEffects?.();
+      unsubAutoQuality?.();
       if (engine) {
         engine.dispose();
       }
+      if ((window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine === engine) {
+        delete (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine;
+      }
       engineRef.current = null;
     };
-  }, []);
+    // Mount 3D renderer lazily when user visits /play or enters the world; keep instance alive across play session
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needs3dEngine]);
 
   // Sync live 3D Showcase Preview Hero when on character selection screen
   useEffect(() => {
     engineRef.current?.setShowcaseMode(!enteredWorld, previewVocation, previewAppearance, previewEquipment);
   }, [enteredWorld, previewVocation, previewAppearance, previewEquipment]);
+
+  // Sync player's current party ID for nameplate party badges
+  useEffect(() => {
+    engineRef.current?.setPartyId(party?.id ?? null);
+  }, [party?.id]);
 
   // Toggle scrollable document mode, body state tag, and pause background 3D loop when viewing the game website
   useEffect(() => {
@@ -1378,6 +1648,14 @@ export default function App() {
               Number(b.saveSeq || 0) - Number(a.saveSeq || 0) ||
               (b.id === u.uid ? 1 : 0) - (a.id === u.uid ? 1 : 0)
           );
+          for (const c of cloudChars) {
+            const cSeq = Math.max(getConfirmedCloudSaveSeq(c.id), Number(c.saveSeq || 0));
+            sessionConfirmedCloudSeqRef.current.set(
+              c.id,
+              Math.max(sessionConfirmedCloudSeqRef.current.get(c.id) ?? 0, cSeq)
+            );
+            lastSavedFingerprintRef.current.set(c.id, buildCloudSaveFingerprint(c));
+          }
           cloudCharactersRef.current = cloudChars;
           setCloudCharacters(cloudChars);
           const primary = cloudChars[0] || null;
@@ -1431,6 +1709,8 @@ export default function App() {
         pendingCloudSaveRef.current = null;
         pendingGoogleLinkCharsRef.current = null;
         googleLinkPromiseRef.current = null;
+        sessionConfirmedCloudSeqRef.current.clear();
+        lastSavedFingerprintRef.current.clear();
         cloudCharactersRef.current = [];
         setCloudCharacters([]);
         cloudRetryAttemptRef.current = 0;
@@ -1465,160 +1745,61 @@ export default function App() {
     };
   }, [wsConnected, user, portalAccount]);
 
-  // 3. Connect to Authoritative Node.js Multiplayer WebSocket Server
-  const connectMultiplayer = useCallback((initialChar: CharacterData, playerUid: string) => {
-    authoritativeCharIdRef.current = null;
-    if (reconnectTimerRef.current) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    if (wsRef.current) {
-      wsRef.current.onclose = null;
-      wsRef.current.close();
-      wsRef.current = null;
-    }
+  // 3. Connect to Authoritative Node.js Multiplayer Server (Compressed WS + Automatic HTTP Wi-Fi Fallback + AOI Delta Sync)
+  const connectMultiplayer = useCallback(
+    (initialChar: CharacterData, playerUid: string) => {
+      authoritativeCharIdRef.current = null;
+      aoiPlayersMapRef.current.clear();
+      aoiMonstersMapRef.current.clear();
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      setWsConnected(true);
-      ws.send(
-        JSON.stringify({
-          type: 'join',
-          playerId: playerUid,
-          character: initialChar,
-          authToken: getPortalAuthToken() || undefined,
-          chaseMode: gameplayPrefsRef.current.chaseMode,
-          autoTargetNext: gameplayPrefsRef.current.autoTargetNext,
-        })
-      );
-    };
-
-    ws.onmessage = (ev) => {
-      let msg: Record<string, any>;
-      try {
-        msg = JSON.parse(String(ev.data));
-      } catch {
-        return;
-      }
-
-      if (msg.type === 'init') {
-        const joinedChar = msg.character as CharacterData;
-        if (joinedChar && joinedChar.id === msg.playerId) {
-          authoritativeCharIdRef.current = joinedChar.id;
-          characterRef.current = joinedChar;
-        }
-        setSelfId(msg.playerId);
-        feedSyncAnchorRef.current = {
-          feedSeconds: getEffectiveFeedSeconds(joinedChar),
-          atMs: Date.now(),
-        };
-        setFeedClockMs(Date.now());
-        setCharacter(joinedChar);
-        setPortalCharacters((prev) =>
-          prev.map((pc) =>
-            pc.id === joinedChar.id
-              ? { ...pc, level: joinedChar.level, xp: joinedChar.xp, zone: joinedChar.zone, online: true }
-              : pc
-          )
+      const syncWorldSnapshot = (
+        nextPlayers: NetworkPlayer[],
+        nextMonsters: NetworkMonster[],
+        effects?: unknown[],
+        lootBagsSnapshot?: WorldLootBag[]
+      ) => {
+        latestMonstersRef.current = nextMonsters;
+        engineRef.current?.syncWorldState(
+          nextPlayers,
+          nextMonsters,
+          lootBagsSnapshot
         );
-        if (!userRef.current && !portalAccountRef.current) {
-          writeGuestSession(msg.playerId, joinedChar);
+        if (Array.isArray(effects) && effects.length > 0) {
+          engineRef.current?.spawnCombatEffects(effects as never);
         }
-        setSelfTransform({ x: joinedChar.posX, z: joinedChar.posZ, rotY: 0 });
-        setOnlinePlayers(msg.players || []);
-        latestMonstersRef.current = msg.monsters || [];
-        setMonsters(msg.monsters || []);
-        setLootBags(msg.lootBags || []);
-        if (msg.chaseMode === 'follow' || msg.chaseMode === 'stand') setChaseMode(msg.chaseMode);
-        if (typeof msg.autoTargetNext === 'boolean') setAutoTargetNext(msg.autoTargetNext);
-        if (typeof msg.pvpEnabled === 'boolean') setPvpEnabled(msg.pvpEnabled);
-        if (msg.skull) setSkull(msg.skull as SkullTier);
-        if (typeof msg.skullUntil === 'number') setSkullUntil(msg.skullUntil);
-        if (msg.pvpFrags && typeof msg.pvpFrags.last24h === 'number') {
-          setPvpFrags({
-            last24h: msg.pvpFrags.last24h,
-            last7d: typeof msg.pvpFrags.last7d === 'number' ? msg.pvpFrags.last7d : 0,
-          });
+        if (lootBagsSnapshot !== undefined) {
+          setLootBags(lootBagsSnapshot);
         }
-        if (typeof msg.combatLockUntil === 'number') setCombatLockUntil(msg.combatLockUntil);
-        if (typeof msg.respawnProtectedUntil === 'number') {
-          setRespawnProtectedUntil(msg.respawnProtectedUntil);
-        }
-        if (Array.isArray(msg.conditions)) setConditions(msg.conditions);
-        if (typeof msg.serverTime === 'number' && Number.isFinite(msg.serverTime)) {
-          const nextOffset = msg.serverTime - Date.now();
-          serverClockOffsetRef.current = nextOffset;
-          setServerClockOffsetMs(nextOffset);
-        }
-        if (msg.cooldowns) {
-          setSpellCooldowns(msg.cooldowns.spells || {});
-          setGroupCooldowns(msg.cooldowns.groups || {});
-        }
-        if (msg.dailyReward) {
-          const reward = msg.dailyReward as DailyLoginRewardPacket;
-          setDailyRewardBanner(reward);
-          soundEngine.playShopCoin();
-        }
-        const serverSeq = typeof joinedChar.saveSeq === 'number' ? joinedChar.saveSeq : 0;
-        if (
-          userRef.current &&
-          isCloudSyncableCharacterId(
-            joinedChar.id,
-            userRef.current.uid,
-            userRef.current.email,
-            userRef.current.emailVerified
-          ) &&
-          (msg.dailyReward || msg.runeMigrationNotice || serverSeq > getConfirmedCloudSaveSeq(joinedChar.id))
-        ) {
-          void saveCharacterCloudWithBackup(userRef.current.uid, joinedChar, joinedChar.id, {
-            authoritative: true,
-          });
-        }
-        const joinedFloor = normalizeFloor(joinedChar.floor ?? msg.floor ?? 0);
-        playerFloorRef.current = joinedFloor;
-        setPlayerFloor(joinedFloor);
-        engineRef.current?.setSelfIdentity(
-          msg.playerId,
-          joinedChar.vocation,
-          joinedChar.posX,
-          joinedChar.posZ,
-          joinedFloor
-        );
-        engineRef.current?.syncWorldState(msg.players || [], msg.monsters || [], msg.lootBags || []);
-        const savedTracked = readTrackedQuest(msg.playerId);
-        if (savedTracked) {
-          setTrackedQuestId(savedTracked);
-        } else {
-          const firstInProgress = QUESTS.find(
-            (q) => normalizeQuestProgress(q, joinedChar.quests[q.id]).status === 'in_progress'
-          );
-          if (firstInProgress) {
-            setTrackedQuestId(firstInProgress.id);
+
+        // Throttle React HUD / Minimap state updates while keeping 3D engine unthrottled at server tick rate
+        const nowTick = performance.now();
+        const activeTargetId = targetIdRef.current;
+        let targetSig = '';
+        if (activeTargetId) {
+          const tm = aoiMonstersMapRef.current.get(activeTargetId);
+          if (tm) {
+            targetSig = `${tm.id}:${tm.hp}:${tm.state}`;
+          } else {
+            const tp = aoiPlayersMapRef.current.get(activeTargetId);
+            if (tp) targetSig = `${tp.id}:${tp.hp}`;
           }
         }
-      } else if (msg.type === 'world_tick') {
-        const nextPlayers = (msg.players || []) as NetworkPlayer[];
-        const nextMonsters = (msg.monsters || []) as NetworkMonster[];
-        latestMonstersRef.current = nextMonsters;
-
-        // Feed Three.js engine immediately at full server tick rate
-        engineRef.current?.syncWorldState(nextPlayers, nextMonsters);
-        if (Array.isArray(msg.effects) && msg.effects.length > 0) {
-          engineRef.current?.spawnCombatEffects(msg.effects);
-        }
-
-        // Throttle React HUD / Minimap state updates (4Hz) while 3D engine stays unthrottled at 10Hz
-        const nowTick = performance.now();
-        if (nowTick - lastHudTickSyncRef.current >= 250) {
-          lastHudTickSyncRef.current = nowTick;
+        const hudSig = `${nextPlayers.length}|${nextMonsters.length}|${playerFloorRef.current}|${targetSig}`;
+        const sigChanged = hudSig !== lastReactHudSigRef.current;
+        if (
+          nowTick - lastReactHudEntitiesAtRef.current >= 500 ||
+          (sigChanged && nowTick - lastReactHudEntitiesAtRef.current >= 140)
+        ) {
+          lastReactHudEntitiesAtRef.current = nowTick;
+          lastReactHudSigRef.current = hudSig;
           setOnlinePlayers(nextPlayers);
           setMonsters(nextMonsters);
           const waterNear = engineRef.current?.isNearWater(6.5) || false;
           setNearWater((prev) => (prev === waterNear ? prev : waterNear));
+        }
+
+        if (nowTick - lastHudTickSyncRef.current >= 220) {
+          lastHudTickSyncRef.current = nowTick;
           const me = nextPlayers.find((pl) => pl.id === playerUid);
           if (me) {
             const nextFloor = normalizeFloor(me.floor ?? playerFloorRef.current);
@@ -1629,10 +1810,23 @@ export default function App() {
             }
             if (Array.isArray(me.conditions)) {
               const nextConds = me.conditions;
-              setConditions((prev) => (prev.length === 0 && nextConds.length === 0 ? prev : nextConds));
+              setConditions((prev) => {
+                if (
+                  prev.length === nextConds.length &&
+                  prev.every(
+                    (c, idx) => c.id === nextConds[idx]?.id && c.expiresAt === nextConds[idx]?.expiresAt
+                  )
+                ) {
+                  return prev;
+                }
+                return nextConds;
+              });
             }
             const prevT = lastTransformRef.current;
-            if (Math.hypot(me.x - prevT.x, me.z - prevT.z) > 0.14 || Math.abs(me.rotY - prevT.rotY) > 0.08) {
+            if (
+              Math.hypot(me.x - prevT.x, me.z - prevT.z) > 0.25 ||
+              Math.abs(me.rotY - prevT.rotY) > 0.15
+            ) {
               lastTransformRef.current = { x: me.x, z: me.z, rotY: me.rotY };
               setSelfTransform({ x: me.x, z: me.z, rotY: me.rotY });
             }
@@ -1647,12 +1841,178 @@ export default function App() {
             });
           }
         }
+      };
+
+      const client = getRtClient();
+      client.connect(
+        {
+          playerId: playerUid,
+          character: initialChar,
+          getAuthToken: () => getPortalAuthToken(),
+          getJoinPrefs: () => ({
+            chaseMode: gameplayPrefsRef.current.chaseMode,
+            autoTargetNext: gameplayPrefsRef.current.autoTargetNext,
+          }),
+          getCurrentCharacter: () => characterRef.current,
+        },
+        (msg) => {
+          if (msg.type === 'init') {
+            const rawJoinedChar = msg.character as CharacterData;
+            const confirmedCloudSeq = rawJoinedChar ? getConfirmedCloudSaveSeq(rawJoinedChar.id) : 0;
+            const sessionFloorSeq = rawJoinedChar
+              ? Math.max(
+                  sessionConfirmedCloudSeqRef.current.get(rawJoinedChar.id) ?? 0,
+                  confirmedCloudSeq,
+                  Number(rawJoinedChar.saveSeq || 0)
+                )
+              : 0;
+            const joinedChar = rawJoinedChar
+              ? mergeSessionSaveSeq(rawJoinedChar, sessionFloorSeq)
+              : rawJoinedChar;
+            if (joinedChar && joinedChar.id === msg.playerId) {
+              sessionConfirmedCloudSeqRef.current.set(joinedChar.id, sessionFloorSeq);
+              authoritativeCharIdRef.current = joinedChar.id;
+              characterRef.current = joinedChar;
+            }
+            setSelfId(msg.playerId);
+            feedSyncAnchorRef.current = {
+              feedSeconds: getEffectiveFeedSeconds(joinedChar),
+              atMs: Date.now(),
+            };
+            setFeedClockMs(Date.now());
+            setCharacter(joinedChar);
+            setPortalCharacters((prev) =>
+              prev.map((pc) =>
+                pc.id === joinedChar.id
+                  ? { ...pc, level: joinedChar.level, xp: joinedChar.xp, zone: joinedChar.zone, online: true }
+                  : pc
+              )
+            );
+            if (!userRef.current && !portalAccountRef.current) {
+              writeGuestSession(msg.playerId, joinedChar);
+            }
+            setSelfTransform({ x: joinedChar.posX, z: joinedChar.posZ, rotY: 0 });
+            const initPlayers = (msg.players || []) as NetworkPlayer[];
+            const initMonsters = (msg.monsters || []) as NetworkMonster[];
+            aoiPlayersMapRef.current.clear();
+            for (const p of initPlayers) aoiPlayersMapRef.current.set(p.id, p);
+            aoiMonstersMapRef.current.clear();
+            for (const m of initMonsters) aoiMonstersMapRef.current.set(m.id, m);
+            lastReactHudEntitiesAtRef.current = performance.now();
+            setOnlinePlayers(initPlayers);
+            latestMonstersRef.current = initMonsters;
+            setMonsters(initMonsters);
+            setLootBags(msg.lootBags || []);
+            if (msg.chaseMode === 'follow' || msg.chaseMode === 'stand') setChaseMode(msg.chaseMode);
+            if (typeof msg.autoTargetNext === 'boolean') setAutoTargetNext(msg.autoTargetNext);
+            if (typeof msg.pvpEnabled === 'boolean') setPvpEnabled(msg.pvpEnabled);
+            if (msg.skull) setSkull(msg.skull as SkullTier);
+            if (typeof msg.skullUntil === 'number') setSkullUntil(msg.skullUntil);
+            if (msg.pvpFrags && typeof msg.pvpFrags.last24h === 'number') {
+              setPvpFrags({
+                last24h: msg.pvpFrags.last24h,
+                last7d: typeof msg.pvpFrags.last7d === 'number' ? msg.pvpFrags.last7d : 0,
+              });
+            }
+            if (typeof msg.combatLockUntil === 'number') setCombatLockUntil(msg.combatLockUntil);
+            if (typeof msg.respawnProtectedUntil === 'number') {
+              setRespawnProtectedUntil(msg.respawnProtectedUntil);
+            }
+            if (Array.isArray(msg.conditions)) setConditions(msg.conditions);
+            if (typeof msg.serverTime === 'number' && Number.isFinite(msg.serverTime)) {
+              const nextOffset = msg.serverTime - Date.now();
+              serverClockOffsetRef.current = nextOffset;
+              setServerClockOffsetMs(nextOffset);
+            }
+            if (msg.cooldowns) {
+              setSpellCooldowns(msg.cooldowns.spells || {});
+              setGroupCooldowns(msg.cooldowns.groups || {});
+            }
+            if (Array.isArray(msg.openSecretPassages)) {
+              engineRef.current?.syncSecretPassages(msg.openSecretPassages as string[]);
+            }
+            if (msg.dailyReward) {
+              const reward = msg.dailyReward as DailyLoginRewardPacket;
+              setDailyRewardBanner(reward);
+              soundEngine.playShopCoin();
+            }
+            const serverSeq = typeof rawJoinedChar?.saveSeq === 'number' ? rawJoinedChar.saveSeq : 0;
+            if (joinedChar && (joinedChar.saveSeq ?? 0) > serverSeq) {
+              client.send({ type: 'ack_cloud_save_seq', saveSeq: joinedChar.saveSeq });
+            }
+            if (
+              userRef.current &&
+              isCloudSyncableCharacterId(
+                joinedChar.id,
+                userRef.current.uid,
+                userRef.current.email,
+                userRef.current.emailVerified
+              ) &&
+              (msg.dailyReward || serverSeq > getConfirmedCloudSaveSeq(joinedChar.id))
+            ) {
+              void saveCharacterCloudWithBackup(userRef.current.uid, joinedChar, joinedChar.id, {
+                authoritative: true,
+              });
+            }
+            const joinedFloor = normalizeFloor(joinedChar.floor ?? msg.floor ?? 0);
+            playerFloorRef.current = joinedFloor;
+            setPlayerFloor(joinedFloor);
+            engineRef.current?.setSelfIdentity(
+              msg.playerId,
+              joinedChar.vocation,
+              joinedChar.posX,
+              joinedChar.posZ,
+              joinedFloor
+            );
+            engineRef.current?.syncWorldState(initPlayers, initMonsters, msg.lootBags || []);
+            const savedTracked = readTrackedQuest(msg.playerId);
+            if (savedTracked) {
+              setTrackedQuestId(savedTracked);
+            } else {
+              const firstInProgress = QUESTS.find(
+                (q) => normalizeQuestProgress(q, joinedChar.quests[q.id]).status === 'in_progress'
+              );
+              if (firstInProgress) {
+                setTrackedQuestId(firstInProgress.id);
+              }
+            }
+          } else if (msg.type === 'world_delta') {
+            if (typeof msg.t === 'number' && Number.isFinite(msg.t)) {
+              const nextOffset = msg.t - Date.now();
+              if (Math.abs(nextOffset - serverClockOffsetRef.current) > 250) {
+                serverClockOffsetRef.current = nextOffset;
+                setServerClockOffsetMs(nextOffset);
+              }
+            }
+            const merged = applyWorldDeltaPacket(
+              aoiPlayersMapRef.current,
+              aoiMonstersMapRef.current,
+              msg as WorldDeltaPacket
+            );
+            syncWorldSnapshot(merged.players, merged.monsters, msg.e, msg.lb);
+          } else if (msg.type === 'world_tick') {
+            const nextPlayers = (msg.players || []) as NetworkPlayer[];
+            const nextMonsters = (msg.monsters || []) as NetworkMonster[];
+            aoiPlayersMapRef.current.clear();
+            for (const p of nextPlayers) aoiPlayersMapRef.current.set(p.id, p);
+            aoiMonstersMapRef.current.clear();
+            for (const m of nextMonsters) aoiMonstersMapRef.current.set(m.id, m);
+            syncWorldSnapshot(nextPlayers, nextMonsters, msg.effects);
       } else if (msg.type === 'path_preview') {
         const nextPath = Array.isArray(msg.path) ? (msg.path as { x: number; z: number }[]) : [];
         setActiveWalkPath(nextPath);
+        engineRef.current?.setServerClickPath(
+          nextPath,
+          typeof msg.rejected === 'string' ? msg.rejected : undefined
+        );
       } else if (msg.type === 'self_sync') {
         const prevQuests = characterRef.current.quests;
-        const updated = msg.character as CharacterData;
+        const rawUpdated = msg.character as CharacterData;
+        const sessionSeq = Math.max(
+          sessionConfirmedCloudSeqRef.current.get(rawUpdated.id) ?? 0,
+          getConfirmedCloudSaveSeq(rawUpdated.id)
+        );
+        const updated = mergeSessionSaveSeq(rawUpdated, sessionSeq);
         for (const qDef of QUESTS) {
           const prevP = prevQuests[qDef.id];
           const nextP = updated.quests[qDef.id];
@@ -1676,6 +2036,9 @@ export default function App() {
           atMs: Date.now(),
         };
         setFeedClockMs(Date.now());
+        if (updated.id === authoritativeCharIdRef.current) {
+          characterRef.current = updated;
+        }
         setCharacter(updated);
         engineRef.current?.syncSelfEquipment(updated);
         setPortalCharacters((prev) =>
@@ -1744,6 +2107,13 @@ export default function App() {
         setActiveWalkPath([]);
         engineRef.current?.setSelfIdentity(playerUid, characterRef.current.vocation, nextX, nextZ, nextFloor);
         soundEngine.playLootPickup();
+        const labelText = typeof msg.label === 'string' && msg.label.trim() ? msg.label : (nextFloor === 0 ? 'Surface' : `Floor ${nextFloor}`);
+        setFloorTransitionLabel(labelText);
+        if (floorFadeTimerRef.current !== null) window.clearTimeout(floorFadeTimerRef.current);
+        floorFadeTimerRef.current = window.setTimeout(() => {
+          setFloorTransitionLabel(null);
+          floorFadeTimerRef.current = null;
+        }, 320);
       } else if (msg.type === 'ship_traveled') {
         const nextFloor = normalizeFloor(msg.floor ?? 0);
         const nextX = typeof msg.x === 'number' ? msg.x : characterRef.current.posX;
@@ -1776,6 +2146,8 @@ export default function App() {
         if (bag) soundEngine.playLootPickup();
       } else if (msg.type === 'npc_dialogue' && msg.dialogue) {
         setNpcDialogue(msg.dialogue as NpcDialoguePacket);
+      } else if (msg.type === 'secret_passage_state' && Array.isArray(msg.openSecretPassages)) {
+        engineRef.current?.syncSecretPassages(msg.openSecretPassages as string[]);
       } else if (msg.type === 'player_death' && msg.summary) {
         setDeathSummary(msg.summary as DeathSummary);
         setTargetId(null);
@@ -1802,7 +2174,15 @@ export default function App() {
         if (msg.trade) openDrawerWindow('social');
       } else if (msg.type === 'save_ack') {
         if (msg.character) {
-          const ackChar = msg.character as CharacterData;
+          const rawAck = msg.character as CharacterData;
+          const sessionSeq = Math.max(
+            sessionConfirmedCloudSeqRef.current.get(rawAck.id) ?? 0,
+            getConfirmedCloudSaveSeq(rawAck.id)
+          );
+          const ackChar = mergeSessionSaveSeq(rawAck, sessionSeq);
+          if (ackChar.id === authoritativeCharIdRef.current) {
+            characterRef.current = ackChar;
+          }
           setCharacter(ackChar);
           setPortalCharacters((prev) =>
             prev.map((pc) =>
@@ -1814,6 +2194,10 @@ export default function App() {
           if (!userRef.current && !portalAccountRef.current) {
             writeGuestSession(ackChar.id, ackChar);
           }
+        }
+        if (pendingSaveAckResolversRef.current.length > 0) {
+          const resolvers = pendingSaveAckResolversRef.current.splice(0);
+          for (const resolveAck of resolvers) resolveAck();
         }
         const savedAtTs = typeof msg.savedAt === 'number' ? msg.savedAt : Date.now();
         setSaveStatus(
@@ -1836,36 +2220,38 @@ export default function App() {
           pendingLogoutRef.current.delete(aid);
           resolver(false);
         }
-      } else if (msg.type === 'kicked') {
-        authoritativeCharIdRef.current = null;
-        setAuthError(typeof msg.reason === 'string' ? msg.reason : 'Disconnected from realm.');
-        ws.onclose = null;
-        ws.close();
-        setWsConnected(false);
-        setEnteredWorld(false);
-      }
-    };
-
-    ws.onclose = () => {
-      authoritativeCharIdRef.current = null;
-      setWsConnected(false);
-      reconnectTimerRef.current = window.setTimeout(() => {
-        if (enteredWorldRef.current) {
-          connectMultiplayer(characterRef.current, playerUid);
+          } else if (msg.type === 'kicked') {
+            authoritativeCharIdRef.current = null;
+            if (pendingSaveAckResolversRef.current.length > 0) {
+              const resolvers = pendingSaveAckResolversRef.current.splice(0);
+              for (const resolveAck of resolvers) resolveAck();
+            }
+            setAuthError(typeof msg.reason === 'string' ? msg.reason : 'Disconnected from realm.');
+            client.disconnect();
+            setWsConnected(false);
+            setEnteredWorld(false);
+          }
+        },
+        (connected) => {
+          setWsConnected(connected);
+          if (!connected) {
+            authoritativeCharIdRef.current = null;
+            if (pendingSaveAckResolversRef.current.length > 0) {
+              const resolvers = pendingSaveAckResolversRef.current.splice(0);
+              for (const resolveAck of resolvers) resolveAck();
+            }
+          }
         }
-      }, 2500);
-    };
-  }, [saveCharacterCloudWithBackup]);
+      );
+    },
+    [getRtClient, saveCharacterCloudWithBackup]
+  );
 
-  // Clean up WS & cloud retry timer on unmount
+  // Clean up realtime transport & cloud retry timer on unmount
   useEffect(() => {
     return () => {
       clearCloudRetryTimer();
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) {
-        wsRef.current.onclose = null;
-        wsRef.current.close();
-      }
+      rtClientRef.current?.disconnect();
     };
   }, [clearCloudRetryTimer]);
 
@@ -1876,6 +2262,18 @@ export default function App() {
     if (!activeUser || !enteredWorldRef.current || !cid) return;
     if (authoritativeCharIdRef.current !== cid || characterRef.current.id !== cid) return;
     if (!isCloudSyncableCharacterId(cid, activeUser.uid, activeUser.email, activeUser.emailVerified)) return;
+    const currentFp = buildCloudSaveFingerprint(characterRef.current);
+    const knownSeq = Math.max(
+      sessionConfirmedCloudSeqRef.current.get(cid) ?? 0,
+      getConfirmedCloudSaveSeq(cid)
+    );
+    if (
+      lastSavedFingerprintRef.current.get(cid) === currentFp &&
+      knownSeq > 0 &&
+      pendingCloudSaveRef.current === null
+    ) {
+      return;
+    }
     setSaveStatus('Saving...');
     await saveCharacterCloudWithBackup(activeUser.uid, characterRef.current, cid, {
       authoritative: true,
@@ -1888,8 +2286,23 @@ export default function App() {
       cid && authoritativeCharIdRef.current === cid && characterRef.current.id === cid
     );
     setSaveStatus('Saving...');
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      sendWs({ type: 'save_progress' });
+    if (getRtClient().isConnected()) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(done, 1200);
+        pendingSaveAckResolversRef.current.push(done);
+        if (!getRtClient().send({ type: 'save_progress' })) {
+          const idx = pendingSaveAckResolversRef.current.indexOf(done);
+          if (idx >= 0) pendingSaveAckResolversRef.current.splice(idx, 1);
+          done();
+        }
+      });
     }
     let savedRemote = false;
     let cloudOk = true;
@@ -1897,17 +2310,24 @@ export default function App() {
       if (portalAccountRef.current && getPortalAuthToken() && cid && !cid.startsWith('guest_')) {
         const res = await portalApi.saveCharacterProgress(cid);
         if (res.character) {
-          setCharacter(res.character);
-          characterRef.current = res.character;
-          authoritativeCharIdRef.current = res.character.id;
+          const mergedPortal = mergeSessionSaveSeq(
+            res.character,
+            Math.max(
+              sessionConfirmedCloudSeqRef.current.get(res.character.id) ?? 0,
+              getConfirmedCloudSaveSeq(res.character.id)
+            )
+          );
+          setCharacter(mergedPortal);
+          characterRef.current = mergedPortal;
+          authoritativeCharIdRef.current = mergedPortal.id;
           setPortalCharacters((prev) =>
             prev.map((pc) =>
-              pc.id === res.character!.id
+              pc.id === mergedPortal.id
                 ? {
                     ...pc,
-                    level: res.character!.level,
-                    xp: res.character!.xp,
-                    zone: res.character!.zone,
+                    level: mergedPortal.level,
+                    xp: mergedPortal.xp,
+                    zone: mergedPortal.zone,
                   }
                 : pc
             )
@@ -1954,11 +2374,11 @@ export default function App() {
         setSaveStatus('Save retry needed');
       }
     }
-  }, [sendWs, saveCharacterCloudWithBackup]);
+  }, [getRtClient, saveCharacterCloudWithBackup]);
 
   const requestLogoutPermission = useCallback(async (): Promise<boolean> => {
-    const ws = wsRef.current;
-    if (!enteredWorldRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+    const client = getRtClient();
+    if (!enteredWorldRef.current || !client.isConnected()) {
       return true;
     }
     const actionId = `lo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1971,26 +2391,20 @@ export default function App() {
         window.clearTimeout(timeout);
         resolve(approved);
       });
-      try {
-        ws.send(JSON.stringify({ type: 'request_logout', actionId }));
-      } catch {
+      if (!client.send({ type: 'request_logout', actionId })) {
         window.clearTimeout(timeout);
         pendingLogoutRef.current.delete(actionId);
         resolve(true);
       }
     });
-  }, []);
+  }, [getRtClient]);
 
   const handlePortalLogout = useCallback(async () => {
     if (enteredWorldRef.current) {
       const allowed = await requestLogoutPermission();
       if (!allowed) return;
       await handleSaveProgressNow();
-      if (wsRef.current) {
-        wsRef.current.onclose = null;
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      getRtClient().disconnect();
       authoritativeCharIdRef.current = null;
       setWsConnected(false);
       setEnteredWorld(false);
@@ -2007,7 +2421,7 @@ export default function App() {
       await signOutUser();
     }
     navigateTo('/');
-  }, [handleSaveProgressNow, navigateTo, requestLogoutPermission]);
+  }, [getRtClient, handleSaveProgressNow, navigateTo, requestLogoutPermission]);
 
   useEffect(() => {
     if (!user || !enteredWorld) return;
@@ -2036,12 +2450,8 @@ export default function App() {
       const isAuthoritative = Boolean(
         cid && authoritativeCharIdRef.current === cid && characterRef.current.id === cid
       );
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.send(JSON.stringify({ type: 'save_progress' }));
-        } catch {
-          // ignore
-        }
+      if (getRtClient().isConnected()) {
+        getRtClient().send({ type: 'save_progress' });
       }
       if (portalAccountRef.current && getPortalAuthToken() && cid && !cid.startsWith('guest_')) {
         const token = getPortalAuthToken();
@@ -2078,9 +2488,11 @@ export default function App() {
       if (document.visibilityState === 'hidden') flushOnHide();
     };
     window.addEventListener('pagehide', flushOnHide);
+    window.addEventListener('beforeunload', flushOnHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('pagehide', flushOnHide);
+      window.removeEventListener('beforeunload', flushOnHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [enteredWorld, saveCharacterCloudWithBackup]);
@@ -2303,22 +2715,14 @@ export default function App() {
       if (!allowed) return;
       await handleSaveProgressNow();
       authoritativeCharIdRef.current = null;
-      if (reconnectTimerRef.current) {
-        window.clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
-      if (wsRef.current) {
-        wsRef.current.onclose = null;
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      getRtClient().disconnect();
       setWsConnected(false);
       setEnteredWorld(false);
       navigateTo(targetPath);
       void refreshRealmSummary();
       void refreshPortalAccount();
     },
-    [handleSaveProgressNow, navigateTo, refreshRealmSummary, refreshPortalAccount, requestLogoutPermission]
+    [getRtClient, handleSaveProgressNow, navigateTo, refreshRealmSummary, refreshPortalAccount, requestLogoutPermission]
   );
 
   // Nearest Loot Bag for 1-tap mobile Loot button (floor-scoped)
@@ -2338,7 +2742,7 @@ export default function App() {
 
   // Nearest Stair Portal for 1-tap Ascend/Descend button
   const nearbyStairPortal = useMemo(
-    () => findStairPortalNear(selfTransform.x, selfTransform.z, playerFloor, 2.8),
+    () => findStairPortalNear(selfTransform.x, selfTransform.z, playerFloor, 4.2),
     [selfTransform.x, selfTransform.z, playerFloor]
   );
 
@@ -2357,6 +2761,27 @@ export default function App() {
     }
     return best;
   }, [selfTransform.x, selfTransform.z, playerFloor]);
+
+  const nearbySignpost = useMemo(
+    () => findSignpostNear(selfTransform.x, selfTransform.z, playerFloor, 5.2),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
+  const nearbyDigSpot = useMemo(
+    () => findDigSpotNear(selfTransform.x, selfTransform.z, playerFloor, 4.0),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
+  const nearbyRopeSpot = useMemo(
+    () => findRopeSpotNear(selfTransform.x, selfTransform.z, playerFloor, 4.0),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
+  const nearbySecretPassage = useMemo(
+    () => findSecretPassageNear(selfTransform.x, selfTransform.z, playerFloor, 4.2),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
+  const nearbyTreasureChest = useMemo(
+    () => findTreasureChestNear(selfTransform.x, selfTransform.z, playerFloor, 3.8),
+    [selfTransform.x, selfTransform.z, playerFloor]
+  );
 
   // Selected Target Info
   const targetInfo = useMemo(() => {
@@ -2435,6 +2860,7 @@ export default function App() {
   const updateChaseMode = useCallback(
     (mode: 'follow' | 'stand') => {
       setChaseMode(mode);
+      writeGameplayPrefs({ ...gameplayPrefsRef.current, chaseMode: mode });
       sendWs({ type: 'set_combat_options', chaseMode: mode });
     },
     [sendWs]
@@ -2443,10 +2869,26 @@ export default function App() {
   const updateAutoTargetNext = useCallback(
     (enabled: boolean) => {
       setAutoTargetNext(enabled);
+      writeGameplayPrefs({ ...gameplayPrefsRef.current, autoTargetNext: enabled });
       sendWs({ type: 'set_combat_options', autoTargetNext: enabled });
     },
     [sendWs]
   );
+
+  const handleUpdateAutoPotionPrefs = useCallback((patch: Partial<AutoPotionPrefs>) => {
+    const next = sanitizeAutoPotionPrefs({
+      autoPotionEnabled: gameplayPrefsRef.current.autoPotionEnabled,
+      autoPotionHpPct: gameplayPrefsRef.current.autoPotionHpPct,
+      autoPotionMpEnabled: gameplayPrefsRef.current.autoPotionMpEnabled,
+      autoPotionMpPct: gameplayPrefsRef.current.autoPotionMpPct,
+      ...patch,
+    });
+    setAutoPotionEnabled(next.autoPotionEnabled);
+    setAutoPotionHpPct(next.autoPotionHpPct);
+    setAutoPotionMpEnabled(next.autoPotionMpEnabled);
+    setAutoPotionMpPct(next.autoPotionMpPct);
+    writeGameplayPrefs({ ...gameplayPrefsRef.current, ...next });
+  }, []);
 
   const clearTarget = useCallback(() => {
     setTargetId(null);
@@ -2466,6 +2908,7 @@ export default function App() {
 
   const handleCancelWalk = useCallback(() => {
     setActiveWalkPath([]);
+    engineRef.current?.clearPredictedClickPath();
     sendWs({ type: 'cancel_move' });
   }, [sendWs]);
 
@@ -2721,28 +3164,40 @@ export default function App() {
   }, []);
 
   const handleUseQuickPotion = useCallback(
-    (itemId: HudPotionItemId) => {
+    (itemId: UsablePotionItemId, opts?: { silent?: boolean; skipQueue?: boolean }) => {
       const now = Date.now();
-      if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
-        return;
-      }
       const def = ITEMS[itemId];
       if (!def) return;
       const charNow = characterRef.current;
       if (def.minLevel && charNow.level < def.minLevel) {
-        setPotionFeedbackMsg({
-          text: `${def.name} requires Level ${def.minLevel}.`,
-          kind: 'error',
-        });
+        if (!opts?.silent) {
+          setPotionFeedbackMsg({
+            text: `${def.name} requires Level ${def.minLevel}.`,
+            kind: 'error',
+          });
+        }
         return;
       }
       const slot = charNow.backpack.find((s) => s.itemId === itemId && s.qty > 0);
       if (!slot) {
-        setPotionFeedbackMsg({
-          text: `No ${def.name} remaining in your backpack.`,
-          kind: 'error',
-        });
+        if (!opts?.silent) {
+          setPotionFeedbackMsg({
+            text: `No ${def.name} remaining in your backpack.`,
+            kind: 'error',
+          });
+        }
         return;
+      }
+      if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
+        if (!opts?.skipQueue) {
+          queuePotionAction(actionQueueRef.current, itemId, now);
+          setQueuedPotionId(itemId);
+        }
+        return;
+      }
+      if (actionQueueRef.current.potion?.itemId === itemId) {
+        actionQueueRef.current.potion = null;
+        setQueuedPotionId(null);
       }
       lastPotionClientAtRef.current = now;
       setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
@@ -2869,11 +3324,168 @@ export default function App() {
     [sendWs]
   );
   const handleCastSpell = useCallback(
-    (spellId: string) => {
+    (spellId: string, opts?: { skipQueue?: boolean }) => {
+      const spell = SPELLS[spellId];
+      if (!spell) return;
+      const charNow = characterRef.current;
+      if (charNow.level < spell.minLevel) return;
+      const clientNow = Date.now();
+      const serverNow = clientNow + serverClockOffsetRef.current;
+      const readyAt = getSpellReadyAt(spellId, spellCooldownsRef.current, groupCooldownsRef.current);
+      if (serverNow < readyAt || charNow.mp < spell.manaCost) {
+        if (!opts?.skipQueue && charNow.mp >= spell.manaCost) {
+          queueSpellAction(actionQueueRef.current, spellId, clientNow);
+          setQueuedSpellId(spellId);
+        }
+        return;
+      }
+      if (actionQueueRef.current.spell?.spellId === spellId) {
+        actionQueueRef.current.spell = null;
+        setQueuedSpellId(null);
+      }
       sendWs({ type: 'cast_spell', spellId });
     },
     [sendWs]
   );
+
+  const handleDrinkBestHealthPotion = useCallback(() => {
+    const charNow = characterRef.current;
+    const best = pickBestHealthPotion(charNow.backpack, charNow.level);
+    if (!best) {
+      setPotionFeedbackMsg({ text: 'No health potions in your backpack.', kind: 'error' });
+      return;
+    }
+    handleUseQuickPotion(best.itemId);
+  }, [handleUseQuickPotion]);
+
+  const handleDrinkBestManaPotion = useCallback(() => {
+    const charNow = characterRef.current;
+    const best = pickBestManaPotion(charNow.backpack, charNow.level);
+    if (!best) {
+      setPotionFeedbackMsg({ text: 'No mana potions in your backpack.', kind: 'error' });
+      return;
+    }
+    handleUseQuickPotion(best.itemId);
+  }, [handleUseQuickPotion]);
+
+  const handleQuickHeal = useCallback(() => {
+    const charNow = characterRef.current;
+    const clientNow = Date.now();
+    const serverNow = clientNow + serverClockOffsetRef.current;
+    const decision = pickQuickHealAction({
+      hp: charNow.hp,
+      maxHp: charNow.maxHp,
+      mp: charNow.mp,
+      level: charNow.level,
+      backpack: charNow.backpack,
+      spellCooldowns: spellCooldownsRef.current,
+      groupCooldowns: groupCooldownsRef.current,
+      serverNowMs: serverNow,
+      clientNowMs: clientNow,
+      potionCooldownUntilMs: Math.max(potionCooldownUntil, lastPotionClientAtRef.current + 900),
+    });
+    if (decision.kind === 'spell') {
+      handleCastSpell(decision.spellId, { skipQueue: true });
+    } else if (decision.kind === 'potion') {
+      handleUseQuickPotion(decision.itemId, { skipQueue: true });
+    } else if (decision.kind === 'queue_spell') {
+      queueSpellAction(actionQueueRef.current, decision.spellId, clientNow);
+      setQueuedSpellId(decision.spellId);
+    } else if (decision.kind === 'queue_potion') {
+      queuePotionAction(actionQueueRef.current, decision.itemId, clientNow);
+      setQueuedPotionId(decision.itemId);
+    } else {
+      setPotionFeedbackMsg({
+        text: decision.reason === 'low_mana' ? 'Not enough mana and no health potions left.' : 'No heal spell or potion available.',
+        kind: 'error',
+      });
+    }
+  }, [handleCastSpell, handleUseQuickPotion, potionCooldownUntil]);
+
+  // Flush queued spell/potion presses the instant cooldown clears (server remains 100% authoritative)
+  useEffect(() => {
+    if (!enteredWorld || (!queuedSpellId && !queuedPotionId)) return;
+    const timerId = window.setInterval(() => {
+      const clientNow = Date.now();
+      const serverNow = clientNow + serverClockOffsetRef.current;
+      const charNow = characterRef.current;
+      const q = actionQueueRef.current;
+
+      if (q.spell) {
+        const hadSpell = q.spell.spellId;
+        const readySpell = consumeReadySpell(
+          q,
+          clientNow,
+          serverNow,
+          spellCooldownsRef.current,
+          groupCooldownsRef.current,
+          charNow.mp,
+          charNow.level
+        );
+        if (readySpell) {
+          setQueuedSpellId(null);
+          sendWs({ type: 'cast_spell', spellId: readySpell });
+        } else if (!q.spell && hadSpell) {
+          setQueuedSpellId(null);
+        }
+      }
+
+      if (q.potion) {
+        const hadPot = q.potion.itemId;
+        const cdUntil = Math.max(potionCooldownUntil, lastPotionClientAtRef.current + 900);
+        const readyPot = consumeReadyPotion(q, clientNow, cdUntil);
+        if (readyPot) {
+          setQueuedPotionId(null);
+          handleUseQuickPotion(readyPot, { skipQueue: true, silent: true });
+        } else if (!q.potion && hadPot) {
+          setQueuedPotionId(null);
+        }
+      }
+    }, 50);
+    return () => window.clearInterval(timerId);
+  }, [enteredWorld, queuedSpellId, queuedPotionId, potionCooldownUntil, sendWs, handleUseQuickPotion]);
+
+  // Optional Auto-Potion (OFF by default; uses server-authoritative use_item & cooldowns)
+  useEffect(() => {
+    if (!enteredWorld || !wsConnected || (!autoPotionEnabled && !autoPotionMpEnabled)) return;
+    const check = () => {
+      const charNow = characterRef.current;
+      const cdUntil = Math.max(potionCooldownUntil, lastPotionClientAtRef.current + 900);
+      const picked = pickAutoPotionToDrink({
+        prefs: {
+          autoPotionEnabled,
+          autoPotionHpPct,
+          autoPotionMpEnabled,
+          autoPotionMpPct,
+        },
+        hp: charNow.hp,
+        maxHp: charNow.maxHp,
+        mp: charNow.mp,
+        maxMp: charNow.maxMp,
+        level: charNow.level,
+        backpack: charNow.backpack,
+        nowMs: Date.now(),
+        potionCooldownUntilMs: cdUntil,
+      });
+      if (picked) {
+        handleUseQuickPotion(picked.itemId, { silent: true, skipQueue: true });
+      }
+    };
+    check();
+    const id = window.setInterval(check, 250);
+    return () => window.clearInterval(id);
+  }, [
+    enteredWorld,
+    wsConnected,
+    autoPotionEnabled,
+    autoPotionHpPct,
+    autoPotionMpEnabled,
+    autoPotionMpPct,
+    character.hp,
+    character.mp,
+    potionCooldownUntil,
+    handleUseQuickPotion,
+  ]);
 
   const handleQualityChange = useCallback((rawQ: GraphicsQuality) => {
     const q = normalizeGraphicsQuality(rawQ);
@@ -2918,6 +3530,38 @@ export default function App() {
     }
   }, []);
 
+  const handleUpdateManualGraphics = useCallback((patch: Partial<ManualGraphicsSettings>) => {
+    setManualGraphics((prev) => {
+      const next = sanitizeManualGraphicsSettings({ ...prev, ...patch });
+      writeManualGraphicsSettings(next);
+      engineRef.current?.applyManualGraphicsSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleEnableLowGraphics = useCallback(() => {
+    handleQualityChange('low');
+    handleEffectsQualityChange('low');
+    handleCinematicRenderingChange(false);
+    handleFpsCapChange(30);
+    handleUpdateManualGraphics({
+      shadows: false,
+      lightingAndLamps: true,
+      particles: false,
+      ambientLife: false,
+      weather: false,
+      waterQuality: 'low',
+      viewDistance: 'near',
+      resolutionScale: 0.75,
+    });
+  }, [
+    handleQualityChange,
+    handleEffectsQualityChange,
+    handleCinematicRenderingChange,
+    handleFpsCapChange,
+    handleUpdateManualGraphics,
+  ]);
+
   // PC Keyboard Shortcuts (Space = Attack, ESC = Clear Target, Tab = Next Target, M = World Map, F3 = Perf Monitor)
   useEffect(() => {
     const onPerfKey = (e: KeyboardEvent) => {
@@ -2956,24 +3600,32 @@ export default function App() {
       } else if (e.code === 'Tab') {
         e.preventDefault();
         targetNearestMonster();
-      } else if (e.code === 'KeyH') {
-        sendWs({ type: 'cast_spell', spellId: 'exura' });
-      } else if (e.code === 'Digit1' && vocationSpells[0]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[0].id });
-      } else if (e.code === 'Digit2' && vocationSpells[1]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[1].id });
-      } else if (e.code === 'Digit3' && vocationSpells[2]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[2].id });
-      } else if (e.code === 'Digit4' && vocationSpells[3]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[3].id });
-      } else if (e.code === 'Digit5' && vocationSpells[4]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[4].id });
-      } else if (e.code === 'Digit6' && vocationSpells[5]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[5].id });
-      } else if (e.code === 'Digit7' && vocationSpells[6]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[6].id });
-      } else if (e.code === 'Digit8' && vocationSpells[7]) {
-        sendWs({ type: 'cast_spell', spellId: vocationSpells[7].id });
+      } else if (e.code === 'KeyQ' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        handleQuickHeal();
+      } else if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        handleDrinkBestHealthPotion();
+      } else if (e.code === 'KeyG' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        handleDrinkBestManaPotion();
+      } else if (e.code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        sendWs({ type: 'eat_food' });
+      } else if (e.code === 'KeyH' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        handleCastSpell('exura');
+      } else if (e.code === 'Digit1' && !e.repeat && vocationSpells[0]) {
+        handleCastSpell(vocationSpells[0].id);
+      } else if (e.code === 'Digit2' && !e.repeat && vocationSpells[1]) {
+        handleCastSpell(vocationSpells[1].id);
+      } else if (e.code === 'Digit3' && !e.repeat && vocationSpells[2]) {
+        handleCastSpell(vocationSpells[2].id);
+      } else if (e.code === 'Digit4' && !e.repeat && vocationSpells[3]) {
+        handleCastSpell(vocationSpells[3].id);
+      } else if (e.code === 'Digit5' && !e.repeat && vocationSpells[4]) {
+        handleCastSpell(vocationSpells[4].id);
+      } else if (e.code === 'Digit6' && !e.repeat && vocationSpells[5]) {
+        handleCastSpell(vocationSpells[5].id);
+      } else if (e.code === 'Digit7' && !e.repeat && vocationSpells[6]) {
+        handleCastSpell(vocationSpells[6].id);
+      } else if (e.code === 'Digit8' && !e.repeat && vocationSpells[7]) {
+        handleCastSpell(vocationSpells[7].id);
       } else if (e.code === 'KeyE' && nearbyLootBag) {
         soundEngine.playLoot();
         if (nearbyLootBag.isDroppedItem) {
@@ -3001,8 +3653,14 @@ export default function App() {
     worldMapOpen,
     clearTarget,
     sendWs,
+    autoAttack,
+    targetId,
     targetNearestMonster,
     vocationSpells,
+    handleCastSpell,
+    handleQuickHeal,
+    handleDrinkBestHealthPotion,
+    handleDrinkBestManaPotion,
     nearbyLootBag,
     nearbyStairPortal,
     nearbyNpc,
@@ -3234,6 +3892,7 @@ export default function App() {
             playersOnline={realmSummary?.playersOnline ?? null}
             worldName={realmSummary?.worldName || 'Eldoria'}
             onNavigate={navigateTo}
+            onOpenConnectionTest={() => setConnTestOpen(true)}
             onPlayNow={() => {
               if (portalCharacters.length > 0) {
                 handlePlayAccountCharacter(portalCharacters[0].id);
@@ -3242,7 +3901,15 @@ export default function App() {
               }
             }}
           >
-            {renderPortalRoute()}
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-5xl px-6 py-16 text-center text-sm text-[#a69d8e]">
+                  Loading realm records...
+                </div>
+              }
+            >
+              {renderPortalRoute()}
+            </Suspense>
           </PortalShell>
         </div>
       )}
@@ -3257,6 +3924,10 @@ export default function App() {
           accountCharacters={portalCharacters}
           initialVocation={websiteVocation}
           authError={authError}
+          graphicsQuality={graphicsQuality}
+          onEnableLowGraphics={handleEnableLowGraphics}
+          onOpenConnectionTest={() => setConnTestOpen(true)}
+          rtMode={rtMetrics.mode}
           onPreviewVocation={(voc, app, eq) => {
             setPreviewVocation(voc);
             if (app) setPreviewAppearance(app);
@@ -3295,6 +3966,21 @@ export default function App() {
           onSelectAccountCharacter={handlePlayAccountCharacter}
           onEnterWorld={handleEnterWorld}
         />
+      )}
+
+      {connTestOpen && (
+        <Suspense fallback={null}>
+          <ConnectionTestModal
+            open={connTestOpen}
+            onClose={() => setConnTestOpen(false)}
+            metrics={rtMetrics}
+            onRunTest={() => getRtClient().runConnectionTest()}
+            onToggleHttpFallback={(enabled) => getRtClient().setForceHttpFallback(enabled)}
+            graphicsQuality={graphicsQuality}
+            onEnableLowGraphics={handleEnableLowGraphics}
+            fpsEstimate={engineRef.current ? engineRef.current.getPerfSnapshot().fps : null}
+          />
+        </Suspense>
       )}
 
       {/* Active Customizable Desktop & Mobile MMORPG HUD */}
@@ -3601,9 +4287,11 @@ export default function App() {
                       </span>
                       <button
                         type="button"
-                        aria-label="Clear target"
+                        data-testid="clear-target-btn"
+                        aria-label="Stop and clear target"
+                        title="[Esc] Stop attacking & clear target"
                         onClick={clearTarget}
-                        className="text-slate-400 hover:text-white"
+                        className="rounded px-1 text-slate-400 hover:text-white touch-manipulation"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -3649,23 +4337,23 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
-                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[184px] sm:max-w-[360px] lg:max-w-none cursor-grab active:cursor-grabbing"
+                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[390px] lg:max-w-none cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
-                <div className="grid grid-cols-6 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
+                <div className="grid grid-cols-7 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
                   <button
                     type="button"
                     data-testid="hud-win-btn-equipment"
                     aria-label="Equipment Window"
                     title="Equipment Window"
                     onClick={() => toggleHudWindow('win_equipment')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_equipment?.open
                         ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
                         : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-[#c5a059]'
                     }`}
                   >
-                    <Shield className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3673,13 +4361,13 @@ export default function App() {
                     aria-label="Backpack Window"
                     title="Backpack Window [B]"
                     onClick={() => toggleHudWindow('win_backpack')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_backpack?.open || hudLayout.items.win_inventory?.open
                         ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
                         : 'border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#c5a059]'
                     }`}
                   >
-                    <Backpack className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Backpack className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3687,13 +4375,13 @@ export default function App() {
                     aria-label="Skills and Spells Window"
                     title="Skills & Spells [K]"
                     onClick={() => toggleHudWindow('win_skills')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_skills?.open
                         ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
                         : 'border-slate-700/80 bg-[#121824] text-orange-300 hover:border-[#c5a059]'
                     }`}
                   >
-                    <Swords className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3701,13 +4389,13 @@ export default function App() {
                     aria-label="Quest Log Window"
                     title="Quests [L]"
                     onClick={() => toggleHudWindow('win_quests')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_quests?.open
                         ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
                         : 'border-slate-700/80 bg-[#121824] text-amber-200 hover:border-[#c5a059]'
                     }`}
                   >
-                    <ScrollText className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <ScrollText className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3715,13 +4403,13 @@ export default function App() {
                     aria-label="Eldoria Shop"
                     title="Shop"
                     onClick={() => toggleHudWindow('win_shop')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_shop?.open
                         ? 'border-emerald-400 bg-emerald-950/50 text-emerald-200'
                         : 'border-slate-700/80 bg-[#121824] text-emerald-300 hover:border-emerald-400'
                     }`}
                   >
-                    <ShoppingBag className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <ShoppingBag className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3729,13 +4417,13 @@ export default function App() {
                     aria-label="Bank and Depot Vault"
                     title="Bank & Depot Vault"
                     onClick={() => toggleHudWindow('win_vault')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_vault?.open
                         ? 'border-amber-400 bg-amber-950/50 text-amber-200'
                         : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-amber-400'
                     }`}
                   >
-                    <Vault className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Vault className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3743,13 +4431,13 @@ export default function App() {
                     aria-label="Social, Party and Guilds"
                     title="Social & Guilds"
                     onClick={() => toggleHudWindow('win_social')}
-                    className={`relative flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`relative flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_social?.open
                         ? 'border-sky-400 bg-sky-950/50 text-sky-200'
                         : 'border-slate-700/80 bg-[#121824] text-sky-300 hover:border-sky-400'
                     }`}
                   >
-                    <Users className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Users className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                     <span className="absolute -bottom-0.5 right-0.5 font-mono-num text-[7.5px] font-bold text-sky-200">
                       {onlinePlayers.length}
                     </span>
@@ -3760,13 +4448,35 @@ export default function App() {
                     aria-label="Settings and Graphics"
                     title="Settings & Graphics"
                     onClick={() => toggleHudWindow('win_settings')}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       hudLayout.items.win_settings?.open
                         ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
                         : 'border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059]'
                     }`}
                   >
-                    <Settings className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Settings className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-conn-test-btn"
+                    aria-label="Connection & Wi-Fi Diagnostics"
+                    title={
+                      rtMetrics.mode === 'http_fallback'
+                        ? `HTTP Wi-Fi Fallback · ${rtMetrics.pingMs}ms`
+                        : rtMetrics.connected
+                        ? `Connected (${rtMetrics.mode.toUpperCase()}) · ${rtMetrics.pingMs}ms`
+                        : 'Connection & Wi-Fi Diagnostics'
+                    }
+                    onClick={() => setConnTestOpen(true)}
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      rtMetrics.mode === 'http_fallback'
+                        ? 'border-amber-400/70 bg-amber-950/45 text-amber-300'
+                        : rtMetrics.connected
+                        ? 'border-emerald-500/50 bg-[#0b1714] text-emerald-300 hover:border-emerald-400'
+                        : 'border-red-500/60 bg-[#221014] text-red-300'
+                    }`}
+                  >
+                    <Wifi className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3774,13 +4484,13 @@ export default function App() {
                     aria-label="Customize HUD Layout"
                     title="Customize HUD Layout (Drag & Resize)"
                     onClick={handleToggleEditHud}
-                    className={`flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
                       editHudMode
                         ? 'border-[#f6d365] bg-[#b8914c] text-[#0b0f17]'
                         : 'border-[#c5a059]/60 bg-[#1d1912] text-[#f6d365] hover:border-[#f6d365]'
                     }`}
                   >
-                    <Sliders className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Sliders className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3788,9 +4498,9 @@ export default function App() {
                     aria-label="Save Character Progress"
                     title={`Save Progress (${wsConnected ? saveStatus : 'Reconnecting...'})`}
                     onClick={() => void handleSaveProgressNow()}
-                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-emerald-500/45 bg-[#0b1714] text-emerald-300 hover:border-emerald-400 active:scale-95"
+                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-emerald-500/45 bg-[#0b1714] text-emerald-300 hover:border-emerald-400 active:scale-95"
                   >
-                    <Save className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Save className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3798,9 +4508,9 @@ export default function App() {
                     aria-label="Return to Official Portal"
                     title="Return to Official Portal"
                     onClick={() => void handleExitWorldToPortal('/')}
-                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#f6d365]"
+                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#f6d365]"
                   >
-                    <Globe className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                    <Globe className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                   </button>
                   <button
                     type="button"
@@ -3808,12 +4518,12 @@ export default function App() {
                     aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
                     title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
                     onClick={toggleFullscreen}
-                    className="flex h-7 w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059] hover:text-[#f6d365]"
+                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059] hover:text-[#f6d365]"
                   >
                     {isFullscreen ? (
-                      <Minimize2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                      <Minimize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                     ) : (
-                      <Maximize2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                      <Maximize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                     )}
                   </button>
                 </div>
@@ -3920,10 +4630,11 @@ export default function App() {
             selectedHudId={selectedHudId}
             cooldownUntilMs={potionCooldownUntil}
             cooldownDurationMs={POTION_COOLDOWN_MS}
+            queuedPotionId={queuedPotionId}
             onSelectHudId={(id) => setSelectedHudId(id)}
             onBringToFront={handleBringToFront}
             onUpdateLayout={handleUpdateHudLayout}
-            onUsePotion={handleUseQuickPotion}
+            onUsePotion={(itemId) => handleUseQuickPotion(itemId)}
           />
 
           {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
@@ -4087,6 +4798,61 @@ export default function App() {
                     </button>
                   )}
 
+                  {nearbySignpost && (
+                    <button
+                      type="button"
+                      data-testid="read-sign-btn"
+                      onClick={() => sendWs({ type: 'interact_signpost' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-400/70 bg-gradient-to-b from-[#2a1f10] to-[#171108] px-2.5 text-[11px] font-bold text-amber-100 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <span>Sign · {nearbySignpost.title}</span>
+                    </button>
+                  )}
+
+                  {nearbyDigSpot && (
+                    <button
+                      type="button"
+                      data-testid="use-shovel-btn"
+                      onClick={() => sendWs({ type: 'use_shovel' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-yellow-500/70 bg-gradient-to-b from-[#2f230e] to-[#1a1308] px-2.5 text-[11px] font-bold text-yellow-200 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <span>Dig · Shovel</span>
+                    </button>
+                  )}
+
+                  {nearbyRopeSpot && (
+                    <button
+                      type="button"
+                      data-testid="use-rope-btn"
+                      onClick={() => sendWs({ type: 'use_rope' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-300/70 bg-gradient-to-b from-[#2b2615] to-[#18150b] px-2.5 text-[11px] font-bold text-amber-100 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <span>Climb · Rope</span>
+                    </button>
+                  )}
+
+                  {nearbySecretPassage && (
+                    <button
+                      type="button"
+                      data-testid="secret-wall-btn"
+                      onClick={() => sendWs({ type: 'toggle_secret_passage' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-orange-400/70 bg-gradient-to-b from-[#2f1d10] to-[#190f08] px-2.5 text-[11px] font-bold text-orange-200 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <span>Push Secret Wall</span>
+                    </button>
+                  )}
+
+                  {nearbyTreasureChest && (
+                    <button
+                      type="button"
+                      data-testid="open-chest-btn"
+                      onClick={() => sendWs({ type: 'open_treasure_chest' })}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-400/70 bg-gradient-to-b from-[#112e22] to-[#091a13] px-2.5 text-[11px] font-bold text-emerald-200 shadow-lg active:scale-95 whitespace-nowrap"
+                    >
+                      <span>Open Chest</span>
+                    </button>
+                  )}
+
                   {nearWater && hasFishingRod && (
                     <button
                       type="button"
@@ -4195,18 +4961,22 @@ export default function App() {
                     spellCooldowns={spellCooldowns}
                     groupCooldowns={groupCooldowns}
                     serverClockOffsetMs={serverClockOffsetMs}
+                    queuedSpellId={queuedSpellId}
                     onCastSpell={handleCastSpell}
+                    onQuickHeal={handleQuickHeal}
                   />
 
                   <button
                     type="button"
                     data-testid="primary-attack-btn"
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => {
                       if (!autoAttack && targetId) soundEngine.playWeaponDraw();
                       sendWs({ type: 'toggle_attack' });
                     }}
                     aria-label="Toggle auto attack"
-                    className={`flex h-[52px] w-[52px] sm:h-[58px] sm:w-[58px] shrink-0 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_20px_rgba(0,0,0,0.75)] transition-colors active:scale-95 ${
+                    className={`flex h-[54px] w-[54px] sm:h-[60px] sm:w-[60px] shrink-0 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_20px_rgba(0,0,0,0.75)] transition-colors active:scale-95 touch-manipulation select-none ${
                       autoAttack
                         ? 'border-red-300 bg-gradient-to-b from-[#dc2626] to-[#7f1d1d] text-white'
                         : 'border-[#f6d365] bg-gradient-to-b from-[#3d211c] to-[#1e100d] text-[#f6d365]'
@@ -4332,228 +5102,238 @@ export default function App() {
 
           {/* Edit HUD Toolbar & Inspector Overlay */}
           {editHudMode && (
-            <EditHudOverlay
-              layoutState={hudLayout}
-              selectedId={selectedHudId}
-              onSelectId={setSelectedHudId}
-              onUpdateLayout={handleUpdateHudLayout}
-              onResetElement={handleResetHudElement}
-              onResetAll={handleResetAllHud}
-              onDone={() => {
-                setEditHudMode(false);
-                setSelectedHudId(null);
-              }}
-            />
+            <Suspense fallback={null}>
+              <EditHudOverlay
+                layoutState={hudLayout}
+                selectedId={selectedHudId}
+                onSelectId={setSelectedHudId}
+                onUpdateLayout={handleUpdateHudLayout}
+                onResetElement={handleResetHudElement}
+                onResetAll={handleResetAllHud}
+                onDone={() => {
+                  setEditHudMode(false);
+                  setSelectedHudId(null);
+                }}
+              />
+            </Suspense>
           )}
 
           {/* Multi-Window Floating HUD Panels (Equipment, Backpack, Inventory, Shop, Vault, Skills, Quests, Social, Settings) */}
-          <GameDrawers
-            activeTab={activeDrawer}
-            onClose={handleCloseDrawer}
-            onCloseWindow={closeHudWindow}
-            onSelectTab={openDrawerWindow}
-            hudLayout={hudLayout}
-            editHudMode={editHudMode}
-            selectedHudId={selectedHudId}
-            onSelectHudId={setSelectedHudId}
-            onBringToFront={handleBringToFront}
-            onUpdateHudLayout={handleUpdateHudLayout}
-            onResetHudElement={handleResetHudElement}
-            onToggleEditHud={handleToggleEditHud}
-            onResetAllHud={handleResetAllHud}
-            character={character}
-            selfId={selfId}
-            user={user}
-            onlinePlayers={onlinePlayers}
-            party={party}
-            trade={trade}
-            pvpEnabled={pvpEnabled}
-            skull={skull}
-            skullUntil={skullUntil}
-            pvpFrags={pvpFrags}
-            combatLockUntil={combatLockUntil}
-            respawnProtectedUntil={respawnProtectedUntil}
-            conditions={conditions}
-            serverClockOffsetMs={serverClockOffsetMs}
-            graphicsQuality={graphicsQuality}
-            recommendedQuality={recommendedQuality}
-            cinematicRendering={cinematicRendering}
-            onCinematicRenderingChange={handleCinematicRenderingChange}
-            effectsQuality={effectsQuality}
-            effectsAutoReduced={effectsAutoReduced}
-            fpsCap={fpsCap}
-            autoScaleStage={autoScaleStage}
-            showPerfMonitor={showPerfMonitor}
-            cameraSettings={cameraSettings}
-            soundEnabled={soundEnabled}
-            audioSettings={audioSettings}
-            chaseMode={chaseMode}
-            autoTargetNext={autoTargetNext}
-            showDamageNumbers={showDamageNumbers}
-            hasPortalAccount={Boolean(portalAccount)}
-            saveStatus={wsConnected ? saveStatus : 'Reconnecting server...'}
-            trackedQuestId={trackedQuestId}
-            playerX={selfTransform.x}
-            playerZ={selfTransform.z}
-            playerFloor={playerFloor}
-            onUseItem={(uid) => {
-              const slot = characterRef.current.backpack.find((s) => s.uid === uid);
-              const def = slot ? ITEMS[slot.itemId] : undefined;
-              if (def?.category === 'potion') {
-                const now = Date.now();
-                if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
-                  return;
-                }
-                lastPotionClientAtRef.current = now;
-                setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
-                soundEngine.playPotion();
-              }
-              sendWs({ type: 'use_item', uid });
-            }}
-            onUnequip={(slot: EquipSlot) => {
-              soundEngine.playEquip(slot);
-              sendWs({ type: 'unequip_slot', slot });
-            }}
-            onDropItem={(target) => {
-              soundEngine.playLootPickup();
-              if (target.source === 'equip') {
-                sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
-              } else {
-                sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
-              }
-            }}
-            onSplitStack={(uid, qty) => {
-              sendWs({ type: 'split_stack', uid, qty });
-            }}
-            onMoveBackpackSlot={(fromUid, toUid, toIndex) => {
-              sendWs({ type: 'move_backpack_slot', fromUid, toUid, toIndex });
-            }}
-            onBuyItem={(itemId, qty) => {
-              soundEngine.playShopCoin();
-              sendWs({ type: 'shop_buy', itemId, qty });
-            }}
-            onSellItem={(uid) => {
-              soundEngine.playShopCoin();
-              sendWs({ type: 'shop_sell', uid });
-            }}
-            onSellAllJunk={() => {
-              soundEngine.playShopCoin();
-              sendWs({ type: 'shop_sell_all_junk' });
-            }}
-            onBankDeposit={(amount) => {
-              soundEngine.playShopCoin();
-              sendWs({ type: 'bank_deposit', amount });
-            }}
-            onBankWithdraw={(amount) => {
-              soundEngine.playShopCoin();
-              sendWs({ type: 'bank_withdraw', amount });
-            }}
-            onDepotDeposit={(uid, qty) => {
-              soundEngine.playLootPickup();
-              sendWs({ type: 'depot_deposit', uid, qty });
-            }}
-            onDepotWithdraw={(uid, qty) => {
-              soundEngine.playLootPickup();
-              sendWs({ type: 'depot_withdraw', uid, qty });
-            }}
-            onAcceptQuest={handleAcceptQuest}
-            onTrackQuest={handleTrackQuest}
-            onWalkToQuest={handleWalkToQuest}
-            onInteractNpc={handleInteractNpc}
-            onClaimQuest={(questId) => sendWs({ type: 'claim_quest', questId })}
-            onCastSpell={handleCastSpell}
-            onTogglePvp={() => sendWs({ type: 'toggle_pvp' })}
-            onPartyInvite={(tid) => sendWs({ type: 'party_invite', targetId: tid })}
-            onPartyLeave={() => sendWs({ type: 'party_leave' })}
-            onPartyToggleShared={() => sendWs({ type: 'party_toggle_shared' })}
-            onTradeRequest={(tid) => sendWs({ type: 'trade_request', targetId: tid })}
-            onTradeOffer={(tradeId, gold, itemUid, qty) =>
-              sendWs({ type: 'trade_offer', tradeId, gold, itemUid, qty })
-            }
-            onTradeAccept={(tradeId) => sendWs({ type: 'trade_accept', tradeId })}
-            onTradeCancel={(tradeId) => sendWs({ type: 'trade_cancel', tradeId })}
-            onTargetPlayer={(tid) => {
-              soundEngine.playWeaponDraw();
-              setTargetId(tid);
-              setTargetKind('player');
-              setAutoAttack(true);
-              engineRef.current?.setTargetId(tid);
-              sendWs({ type: 'target', targetId: tid, targetKind: 'player', autoAttack: true });
-            }}
-            onGuildChanged={(guildId, guildTag) => {
-              sendWs({ type: 'update_guild', guildId, guildTag });
-              setCharacter((prev) => ({ ...prev, guildId, guildTag }));
-              if (
-                user &&
-                authoritativeCharIdRef.current === selfIdRef.current &&
-                isCloudSyncableCharacterId(selfIdRef.current, user.uid, user.email, user.emailVerified)
-              ) {
-                void saveCharacterCloudWithBackup(
-                  user.uid,
-                  {
-                    ...characterRef.current,
-                    guildId,
-                    guildTag,
-                  },
-                  selfIdRef.current,
-                  { authoritative: true }
-                );
-              }
-            }}
-            onQualityChange={handleQualityChange}
-            onEffectsQualityChange={handleEffectsQualityChange}
-            onFpsCapChange={handleFpsCapChange}
-            onTogglePerfMonitor={handleTogglePerfMonitor}
-            onUpdateCameraSettings={handleUpdateCameraSettings}
-            onResetCameraDefaults={handleResetCameraDefaults}
-            onToggleSound={() => {
-              handleUpdateAudioSettings({ muted: !audioSettings.muted });
-            }}
-            onUpdateAudioSettings={handleUpdateAudioSettings}
-            onToggleChaseMode={() => {
-              const next = chaseMode === 'follow' ? 'stand' : 'follow';
-              setChaseMode(next);
-              writeGameplayPrefs({ ...gameplayPrefsRef.current, chaseMode: next });
-              sendWs({ type: 'toggle_chase' });
-            }}
-            onToggleAutoTargetNext={() => {
-              const next = !autoTargetNext;
-              setAutoTargetNext(next);
-              writeGameplayPrefs({ ...gameplayPrefsRef.current, autoTargetNext: next });
-              sendWs({ type: 'toggle_auto_target' });
-            }}
-            onToggleDamageNumbers={() => {
-              const next = !showDamageNumbers;
-              setShowDamageNumbers(next);
-              engineRef.current?.setShowDamageNumbers(next);
-              writeGameplayPrefs({ ...gameplayPrefsRef.current, showDamageNumbers: next });
-            }}
-            onManualSave={handleSaveProgressNow}
-            onGoogleSignIn={async () => {
-              await signInWithGoogle();
-            }}
-            onSignOut={async () => {
-              await handlePortalLogout();
-            }}
-            onSwitchHero={() => {
-              void requestLogoutPermission().then((allowed) => {
-                if (!allowed) return;
-                void handleSaveProgressNow().finally(() => {
-                  if (wsRef.current) {
-                    wsRef.current.onclose = null;
-                    wsRef.current.close();
-                    wsRef.current = null;
+          <Suspense fallback={null}>
+            <GameDrawers
+              activeTab={activeDrawer}
+              onClose={handleCloseDrawer}
+              onCloseWindow={closeHudWindow}
+              onSelectTab={openDrawerWindow}
+              hudLayout={hudLayout}
+              editHudMode={editHudMode}
+              selectedHudId={selectedHudId}
+              onSelectHudId={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateHudLayout={handleUpdateHudLayout}
+              onResetHudElement={handleResetHudElement}
+              onToggleEditHud={handleToggleEditHud}
+              onResetAllHud={handleResetAllHud}
+              character={character}
+              selfId={selfId}
+              user={user}
+              onlinePlayers={onlinePlayers}
+              party={party}
+              trade={trade}
+              pvpEnabled={pvpEnabled}
+              skull={skull}
+              skullUntil={skullUntil}
+              pvpFrags={pvpFrags}
+              combatLockUntil={combatLockUntil}
+              respawnProtectedUntil={respawnProtectedUntil}
+              conditions={conditions}
+              serverClockOffsetMs={serverClockOffsetMs}
+              graphicsQuality={graphicsQuality}
+              recommendedQuality={recommendedQuality}
+              cinematicRendering={cinematicRendering}
+              onCinematicRenderingChange={handleCinematicRenderingChange}
+              effectsQuality={effectsQuality}
+              effectsAutoReduced={effectsAutoReduced}
+              fpsCap={fpsCap}
+              autoScaleStage={autoScaleStage}
+              manualGraphics={manualGraphics}
+              onUpdateManualGraphics={handleUpdateManualGraphics}
+              showPerfMonitor={showPerfMonitor}
+              cameraSettings={cameraSettings}
+              soundEnabled={soundEnabled}
+              audioSettings={audioSettings}
+              chaseMode={chaseMode}
+              autoTargetNext={autoTargetNext}
+              showDamageNumbers={showDamageNumbers}
+              autoPotionEnabled={autoPotionEnabled}
+              autoPotionHpPct={autoPotionHpPct}
+              autoPotionMpEnabled={autoPotionMpEnabled}
+              autoPotionMpPct={autoPotionMpPct}
+              nameplateSettings={nameplateSettings}
+              hasPortalAccount={Boolean(portalAccount)}
+              saveStatus={wsConnected ? saveStatus : 'Reconnecting server...'}
+              trackedQuestId={trackedQuestId}
+              playerX={selfTransform.x}
+              playerZ={selfTransform.z}
+              playerFloor={playerFloor}
+              onOpenConnectionTest={() => setConnTestOpen(true)}
+              onEnableLowGraphics={handleEnableLowGraphics}
+              rtMode={rtMetrics.mode}
+              rtPingMs={rtMetrics.pingMs}
+              rtKbPerSec={rtMetrics.kbInPerSec}
+              onUseItem={(uid) => {
+                const slot = characterRef.current.backpack.find((s) => s.uid === uid);
+                const def = slot ? ITEMS[slot.itemId] : undefined;
+                if (def?.category === 'potion') {
+                  const now = Date.now();
+                  if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
+                    return;
                   }
-                  setWsConnected(false);
-                  clearGuestSession();
-                  guestResumedRef.current = true;
-                  setEnteredWorld(false);
-                  navigateTo('/play');
-                  void refreshPortalAccount();
+                  lastPotionClientAtRef.current = now;
+                  setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
+                  soundEngine.playPotion();
+                }
+                sendWs({ type: 'use_item', uid });
+              }}
+              onUnequip={(slot: EquipSlot) => {
+                soundEngine.playEquip(slot);
+                sendWs({ type: 'unequip_slot', slot });
+              }}
+              onDropItem={(target) => {
+                soundEngine.playLootPickup();
+                if (target.source === 'equip') {
+                  sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
+                } else {
+                  sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
+                }
+              }}
+              onSplitStack={(uid, qty) => {
+                sendWs({ type: 'split_stack', uid, qty });
+              }}
+              onMoveBackpackSlot={(fromUid, toUid, toIndex) => {
+                sendWs({ type: 'move_backpack_slot', fromUid, toUid, toIndex });
+              }}
+              onBuyItem={(itemId, qty) => {
+                soundEngine.playShopCoin();
+                sendWs({ type: 'shop_buy', itemId, qty });
+              }}
+              onSellItem={(uid) => {
+                soundEngine.playShopCoin();
+                sendWs({ type: 'shop_sell', uid });
+              }}
+              onSellAllJunk={() => {
+                soundEngine.playShopCoin();
+                sendWs({ type: 'shop_sell_all_junk' });
+              }}
+              onBankDeposit={(amount) => {
+                soundEngine.playShopCoin();
+                sendWs({ type: 'bank_deposit', amount });
+              }}
+              onBankWithdraw={(amount) => {
+                soundEngine.playShopCoin();
+                sendWs({ type: 'bank_withdraw', amount });
+              }}
+              onDepotDeposit={(uid, qty) => {
+                soundEngine.playLootPickup();
+                sendWs({ type: 'depot_deposit', uid, qty });
+              }}
+              onDepotWithdraw={(uid, qty) => {
+                soundEngine.playLootPickup();
+                sendWs({ type: 'depot_withdraw', uid, qty });
+              }}
+              onAcceptQuest={handleAcceptQuest}
+              onTrackQuest={handleTrackQuest}
+              onWalkToQuest={handleWalkToQuest}
+              onInteractNpc={handleInteractNpc}
+              onClaimQuest={(questId) => sendWs({ type: 'claim_quest', questId })}
+              onCastSpell={handleCastSpell}
+              onTogglePvp={() => sendWs({ type: 'toggle_pvp' })}
+              onPartyInvite={(tid) => sendWs({ type: 'party_invite', targetId: tid })}
+              onPartyLeave={() => sendWs({ type: 'party_leave' })}
+              onPartyToggleShared={() => sendWs({ type: 'party_toggle_shared' })}
+              onTradeRequest={(tid) => sendWs({ type: 'trade_request', targetId: tid })}
+              onTradeOffer={(tradeId, gold, itemUid, qty) =>
+                sendWs({ type: 'trade_offer', tradeId, gold, itemUid, qty })
+              }
+              onTradeAccept={(tradeId) => sendWs({ type: 'trade_accept', tradeId })}
+              onTradeCancel={(tradeId) => sendWs({ type: 'trade_cancel', tradeId })}
+              onTargetPlayer={(tid) => {
+                soundEngine.playWeaponDraw();
+                setTargetId(tid);
+                setTargetKind('player');
+                setAutoAttack(true);
+                engineRef.current?.setTargetId(tid);
+                sendWs({ type: 'target', targetId: tid, targetKind: 'player', autoAttack: true });
+              }}
+              onGuildChanged={(guildId, guildTag) => {
+                sendWs({ type: 'update_guild', guildId, guildTag });
+                setCharacter((prev) => ({ ...prev, guildId, guildTag }));
+                if (
+                  user &&
+                  authoritativeCharIdRef.current === selfIdRef.current &&
+                  isCloudSyncableCharacterId(selfIdRef.current, user.uid, user.email, user.emailVerified)
+                ) {
+                  void saveCharacterCloudWithBackup(
+                    user.uid,
+                    {
+                      ...characterRef.current,
+                      guildId,
+                      guildTag,
+                    },
+                    selfIdRef.current,
+                    { authoritative: true }
+                  );
+                }
+              }}
+              onQualityChange={handleQualityChange}
+              onEffectsQualityChange={handleEffectsQualityChange}
+              onFpsCapChange={handleFpsCapChange}
+              onTogglePerfMonitor={handleTogglePerfMonitor}
+              onUpdateCameraSettings={handleUpdateCameraSettings}
+              onResetCameraDefaults={handleResetCameraDefaults}
+              onToggleSound={() => {
+                handleUpdateAudioSettings({ muted: !audioSettings.muted });
+              }}
+              onUpdateAudioSettings={handleUpdateAudioSettings}
+              onToggleChaseMode={() => {
+                const next = chaseMode === 'follow' ? 'stand' : 'follow';
+                updateChaseMode(next);
+              }}
+              onToggleAutoTargetNext={() => {
+                const next = !autoTargetNext;
+                updateAutoTargetNext(next);
+              }}
+              onToggleDamageNumbers={() => {
+                const next = !showDamageNumbers;
+                setShowDamageNumbers(next);
+                engineRef.current?.setShowDamageNumbers(next);
+                writeGameplayPrefs({ ...gameplayPrefsRef.current, showDamageNumbers: next });
+              }}
+              onUpdateAutoPotionPrefs={handleUpdateAutoPotionPrefs}
+              onUpdateNameplateSettings={handleUpdateNameplateSettings}
+              onManualSave={handleSaveProgressNow}
+              onGoogleSignIn={async () => {
+                await signInWithGoogle();
+              }}
+              onSignOut={async () => {
+                await handlePortalLogout();
+              }}
+              onSwitchHero={() => {
+                void requestLogoutPermission().then((allowed) => {
+                  if (!allowed) return;
+                  void handleSaveProgressNow().finally(() => {
+                    getRtClient().disconnect();
+                    setWsConnected(false);
+                    clearGuestSession();
+                    guestResumedRef.current = true;
+                    setEnteredWorld(false);
+                    navigateTo('/play');
+                    void refreshPortalAccount();
+                  });
                 });
-              });
-            }}
-          />
+              }}
+            />
+          </Suspense>
 
           {/* Openable Corpse Loot Container Modal */}
           <CorpseLootModal
@@ -4602,6 +5382,18 @@ export default function App() {
               setNpcDialogue(null);
             }}
           />
+
+          {/* Smooth Floor Transition Fade Overlay */}
+          {floorTransitionLabel && (
+            <div
+              data-testid="floor-transition-overlay"
+              className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-black/70 transition-opacity duration-300"
+            >
+              <div className="rounded-xl border border-amber-400/50 bg-[#140e08]/90 px-5 py-2.5 text-sm font-bold tracking-wide text-amber-200 shadow-2xl">
+                {floorTransitionLabel}
+              </div>
+            </div>
+          )}
 
           {/* Grim-Fantasy Tibia Death Recap Modal */}
           <DeathScreenModal

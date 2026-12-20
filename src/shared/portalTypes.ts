@@ -227,6 +227,7 @@ export interface WorldServerConfig {
   maxCharactersPerAccount: number;
   xpRate: number;
   lootRate: number;
+  respawnRate?: number;
   shipTravelFee: number;
   pvpMode: 'Optional PvP' | 'Open PvP' | 'Hardcore PvP';
   motd: string;
@@ -246,6 +247,7 @@ export interface RealmSummary {
   pvpMode: string;
   xpRate: number;
   lootRate: number;
+  respawnRate?: number;
   shipTravelFee: number;
   motd: string;
   maintenanceMode: boolean;

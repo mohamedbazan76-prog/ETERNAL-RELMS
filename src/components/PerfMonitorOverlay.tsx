@@ -112,7 +112,7 @@ export const PerfMonitorOverlay: React.FC<PerfMonitorOverlayProps> = React.memo(
               {stats.quality}
             </span>
             <span className="uppercase rounded bg-slate-800/90 px-1 py-0.5 text-[9px] font-bold text-slate-200">
-              CAP {stats.fpsCap}
+              CAP {stats.fpsCap === 'auto' ? 'NONE' : stats.fpsCap}
             </span>
             <span
               className={`uppercase rounded px-1 py-0.5 text-[9px] font-bold ${
@@ -133,14 +133,6 @@ export const PerfMonitorOverlay: React.FC<PerfMonitorOverlayProps> = React.memo(
             >
               FX {stats.effectsEnabled ? stats.effectsQuality : 'OFF'}
             </span>
-            {stats.autoReducedStage !== 'none' && (
-              <span
-                data-testid="perf-autoscale-badge"
-                className="uppercase rounded bg-amber-950/85 px-1 py-0.5 text-[9px] font-bold text-amber-300"
-              >
-                AUTO {stats.autoReducedStage}
-              </span>
-            )}
           </div>
         ) : (
           <div className="text-[10px] text-slate-400">FPS &amp; Draw Call Overlay (Off — toggle FPS)</div>

@@ -10,10 +10,19 @@ import { SSRPass } from 'three/addons/postprocessing/SSRPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
+  detectRecommendedQuality,
+  normalizeGraphicsQuality,
+  probeGlCapabilities,
+} from './qualityUtils';
+import { computeDayNightState } from './dayNightCycle';
+import { BloodDecalPool } from './bloodDecals';
+export { detectRecommendedQuality, normalizeGraphicsQuality };
+import {
   CAMERA_ZOOM_DEFAULT_DIST,
   CAMERA_ZOOM_MAX_DIST,
   CAMERA_ZOOM_MIN_DIST,
   DEFAULT_CAMERA_SETTINGS,
+  MONSTER_TEMPLATES,
   SCENE_BUDGETS,
   VOCATIONS,
   getZoneAt,
@@ -42,9 +51,13 @@ import {
   WORLD_MIN_X,
   WORLD_MIN_Z,
   WORLD_NPCS,
+  WORLD_SECRET_PASSAGES,
+  findPathWorld,
   getLandmarkAt,
   getTileAtWorld,
+  isWalkableWorld,
   normalizeFloor,
+  setSecretPassageState,
   tileElevationY,
 } from '../shared/worldGrid';
 import { soundEngine, type ArmorAudioTier } from './audio';
@@ -54,9 +67,42 @@ import {
   createLootBagModel,
   createMonsterModel,
   disposeActorRig,
+  prewarmMonsterPrototype,
+  setGlobalMonsterStyle,
   type AnimatedActorRig,
 } from './models';
+import { BackgroundPreloadScheduler, type PreloadTask } from './preloadQueue';
+import {
+  createPlayerMovementState,
+  reconcileServerClickPath,
+  stepCameraElevationY,
+  stepPlayerMovementFrame,
+  type MovementPoint,
+  type PlayerMovementState,
+} from './playerMovement';
+import { disposeMonsterPixelTextureSet } from './monsterTextures';
+import { clearMonsterPortraitCache } from './monsterPortraitBaker';
+import { disposeRealisticMonsterMaterialPack } from './realisticMonsterTextures';
 import { buildFantasyWorld, type BuiltWorld } from './worldBuilder';
+import { AmbientWorldLife, type AmbientRegionMood } from './worldBeautifier';
+import {
+  computeNextFrameAnchor,
+  computeSmoothedDt,
+  snapShadowAnchor,
+} from './frameSmoothing';
+import {
+  EntitySnapshotBuffer,
+  sampleInterpolatedEntity,
+  stepEntityAnimMotion,
+  wrapAngleRad,
+} from './entityInterpolation';
+import {
+  DEFAULT_MANUAL_GRAPHICS_SETTINGS,
+  VIEW_DISTANCE_PROFILES,
+  sanitizeManualGraphicsSettings,
+  type BloodMode,
+  type ManualGraphicsSettings,
+} from './graphicsSettings';
 import {
   configureGltfAssetPipeline,
   disposeGltfAssetPipeline,
@@ -68,6 +114,19 @@ import {
   resolveSpellVfxLook,
   type VfxStatsSnapshot,
 } from './vfxSystem';
+import {
+  HpDrainTracker,
+  drawNameplateOverlay,
+  readNameplateSettings,
+  shouldIncludeNameplate,
+  solveNameplateLayout,
+  type NameplateEntityKind,
+  type NameplateItem,
+  type NameplateSettings,
+  type OverlayFloaterDraw,
+  type OverlayQuestDraw,
+  type OverlaySpeechDraw,
+} from './nameplateRenderer';
 
 export type FloatingCombatVariant = 'normal' | 'crit' | 'miss' | 'blocked' | 'heal' | 'info';
 
@@ -198,11 +257,6 @@ interface QualityProfile {
   animLodDist: number;
   labelDist: number;
   overlayIntervalMs: number;
-}
-
-export function normalizeGraphicsQuality(raw: string | null | undefined): GraphicsQuality {
-  if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'ultra') return raw;
-  return 'high';
 }
 
 function getMonsterLodDistances(q: GraphicsQuality): [number, number] {
@@ -347,24 +401,33 @@ const _dayFog = new THREE.Color(0x46516b);
 const _portSolisFog = new THREE.Color(0x355b7a);
 const _aetherportFog = new THREE.Color(0x3d6e92);
 const _darkwoodFog = new THREE.Color(0x162624);
+const _desertFog = new THREE.Color(0xc79a58);
 const _frostpeakFog = new THREE.Color(0x4b6a8a);
 const _venomMarshFog = new THREE.Color(0x1f3629);
 const _calderaFog = new THREE.Color(0x381c18);
 const _caveFog = new THREE.Color(0x1d1422);
-const _undergroundFog = new THREE.Color(0x100c18);
+const _undergroundFog = new THREE.Color(0x101822);
+const _ugF2Fog = new THREE.Color(0x120c20);
+const _ugF3Fog = new THREE.Color(0x1a0c12);
+const _ugEgyptFog = new THREE.Color(0x241810);
 const _ruinsFog = new THREE.Color(0x4c3d32);
 const _curFog = new THREE.Color(0x46516b);
 const _daySkyTint = new THREE.Color(0xffffff);
 const _aetherSkyTint = new THREE.Color(0xf2f8ff);
 const _darkwoodSkyTint = new THREE.Color(0x526e68);
+const _desertSkyTint = new THREE.Color(0xffefd0);
 const _frostSkyTint = new THREE.Color(0xd2e9ff);
 const _venomSkyTint = new THREE.Color(0x6b8f72);
 const _calderaSkyTint = new THREE.Color(0x7c4638);
-const _caveSkyTint = new THREE.Color(0x3e304c);
+const _caveSkyTint = new THREE.Color(0x2a3b4e);
+const _ugF2SkyTint = new THREE.Color(0x3a2652);
+const _ugF3SkyTint = new THREE.Color(0x4a2220);
+const _ugEgyptSkyTint = new THREE.Color(0x5c422c);
 const _ruinsSkyTint = new THREE.Color(0xd1b89a);
 const _curSkyTint = new THREE.Color(0xffffff);
 
 const _eldoriaSunCol = new THREE.Color(0xffb873);
+const _desertSunCol = new THREE.Color(0xffd280);
 const _aetherSunCol = new THREE.Color(0xfff0d6);
 const _solisSunCol = new THREE.Color(0xffe9c4);
 const _darkwoodSunCol = new THREE.Color(0x9bc4b2);
@@ -376,6 +439,7 @@ const _ugSunCol = new THREE.Color(0x9cb3d9);
 const _curSunCol = new THREE.Color(0xffb873);
 
 const _eldoriaHemiSky = new THREE.Color(0x769bd8);
+const _desertHemiSky = new THREE.Color(0xf5d49c);
 const _aetherHemiSky = new THREE.Color(0x9fd0f5);
 const _darkwoodHemiSky = new THREE.Color(0x4d736e);
 const _frostHemiSky = new THREE.Color(0xaed6f8);
@@ -386,15 +450,18 @@ const _ugHemiSky = new THREE.Color(0x4e5a78);
 const _curHemiSky = new THREE.Color(0x769bd8);
 
 const _eldoriaHemiGnd = new THREE.Color(0x252d45);
+const _desertHemiGnd = new THREE.Color(0x6b4c24);
 const _aetherHemiGnd = new THREE.Color(0x3a352c);
 const _darkwoodHemiGnd = new THREE.Color(0x16221c);
 const _frostHemiGnd = new THREE.Color(0x33475c);
 const _venomHemiGnd = new THREE.Color(0x1d2b1c);
 const _calderaHemiGnd = new THREE.Color(0x3d1a14);
-const _ugHemiGnd = new THREE.Color(0x201824);
+const _ugHemiGnd = new THREE.Color(0x1a222d);
+const _ugEgyptHemiGnd = new THREE.Color(0x3b2818);
 const _curHemiGnd = new THREE.Color(0x2e261d);
 
 const _eldoriaRimCol = new THREE.Color(0x74a4e8);
+const _desertRimCol = new THREE.Color(0xffca6b);
 const _aetherRimCol = new THREE.Color(0x93d5ff);
 const _darkwoodRimCol = new THREE.Color(0x52c7a4);
 const _frostRimCol = new THREE.Color(0x9be2ff);
@@ -423,13 +490,9 @@ const _sharedShieldShellGeo = new THREE.IcosahedronGeometry(1.08, 1);
 
 const NPC_FLOOR_BY_ID = new Map<string, FloorId>(WORLD_NPCS.map((n) => [n.id, n.floor]));
 
-function npcLabelColor(id: string): string {
-  if (id.includes('captain')) return '#38bdf8';
-  if (id.includes('merchant')) return '#34d399';
-  if (id.includes('banker')) return '#fbbf24';
-  if (id.includes('depot')) return '#38bdf8';
-  if (id.includes('trainer')) return '#fb923c';
-  return '#facc15';
+function npcLabelColor(_id: string): string {
+  // Unified cyan for NPCs per visual readability spec
+  return '#22d3ee';
 }
 
 const WORLD_NPC_LABELS: {
@@ -573,58 +636,6 @@ function createSkyDome(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex:
   return { mesh, mat, tex };
 }
 
-let cachedGlCaps: { isSoftwareGl: boolean; maxTextureSize: number; renderer: string } | null = null;
-
-function probeGlCapabilities(): { isSoftwareGl: boolean; maxTextureSize: number; renderer: string } {
-  if (cachedGlCaps) return cachedGlCaps;
-  if (typeof document === 'undefined') {
-    cachedGlCaps = { isSoftwareGl: false, maxTextureSize: 4096, renderer: '' };
-    return cachedGlCaps;
-  }
-  const gl = document.createElement('canvas').getContext('webgl2');
-  if (!gl) {
-    cachedGlCaps = { isSoftwareGl: true, maxTextureSize: 2048, renderer: 'none' };
-    return cachedGlCaps;
-  }
-  const ext = gl.getExtension('WEBGL_debug_renderer_info');
-  const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-  const gpu = String(gl.getParameter(param) || '');
-  const maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
-  cachedGlCaps = {
-    isSoftwareGl: /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu),
-    maxTextureSize,
-    renderer: gpu,
-  };
-  return cachedGlCaps;
-}
-
-/**
- * Automatically selects an optimal graphics preset for mobile & desktop GPUs.
- */
-export function detectRecommendedQuality(): GraphicsQuality {
-  if (typeof window === 'undefined') return 'medium';
-  const caps = probeGlCapabilities();
-  const ua = navigator.userAgent || '';
-  const isMobile =
-    /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
-  const cores = navigator.hardwareConcurrency || 4;
-  const memoryGb = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4;
-
-  if (caps.maxTextureSize < 4096) return 'low';
-  if (isMobile) {
-    if (cores <= 4 || memoryGb <= 3 || /Mali-4|Mali-T|Adreno \(TM\) [345]/i.test(caps.renderer)) {
-      return 'low';
-    }
-    return 'medium';
-  }
-  if (!caps.isSoftwareGl && cores >= 8 && memoryGb >= 8 && !/Intel.*(UHD|HD|Iris)|AMD Radeon.*Graphics/i.test(caps.renderer)) {
-    return 'high';
-  }
-  return 'medium';
-}
-
 function setRigShadowCasting(rig: AnimatedActorRig, enabled: boolean) {
   rig.group.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh && obj !== rig.hitProxy) {
@@ -649,9 +660,16 @@ export class GameEngine {
   private rimLight: THREE.DirectionalLight;
   private torchLight: THREE.PointLight;
   private skyDome: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex: THREE.CanvasTexture };
+  private celestialGroup: THREE.Group;
+  private sunDisc: THREE.Mesh;
+  private moonDisc: THREE.Mesh;
+  private starField: THREE.Points;
+  private starMat: THREE.PointsMaterial;
+  private currentSunOffset = { x: 26, y: 38, z: 20 };
   private fog: THREE.FogExp2;
   private libs: ProceduralMaterialLibrary;
   private world: BuiltWorld;
+  private ambientLife: AmbientWorldLife | null = null;
   private raycaster = new THREE.Raycaster();
   private rayTargets: THREE.Object3D[] = [];
   private timer = new THREE.Timer();
@@ -662,6 +680,10 @@ export class GameEngine {
   private selfFloor: FloorId = 0;
   private selfPos = new THREE.Vector3(0, 0, 8);
   private selfRotY = Math.PI;
+  private moveState: PlayerMovementState = createPlayerMovementState(0, 8, Math.PI);
+  private predictedClickPath: MovementPoint[] = [];
+  private selfServerSnapAt = 0;
+  private lastCameraFocusPos = new THREE.Vector3(0, 0, 8);
   private selfSpeedBonus = false;
   private selfSlowed = false;
   private lastMoveSend = 0;
@@ -706,6 +728,8 @@ export class GameEngine {
       data: NetworkPlayer;
       equipSig: string;
       speed: number;
+      animMoving: boolean;
+      snapshots: EntitySnapshotBuffer;
       shadowsActive: boolean;
       animAccumDt: number;
       animTickOffset: number;
@@ -725,6 +749,8 @@ export class GameEngine {
       lodKey2: string;
       deathTimer: number;
       speed: number;
+      animMoving: boolean;
+      snapshots: EntitySnapshotBuffer;
       shadowsActive: boolean;
       animAccumDt: number;
       animTickOffset: number;
@@ -736,6 +762,14 @@ export class GameEngine {
       hitFlashColor: [number, number, number];
     }
   >();
+  private pendingMeleeImpacts: Array<{
+    remainingS: number;
+    floor: FloorId;
+    fx: CombatEffectEvent;
+    toY: number;
+    toGroundY: number;
+    aimYaw: number;
+  }> = [];
   private monsterBatches = new Map<
     string,
     {
@@ -751,7 +785,9 @@ export class GameEngine {
     string,
     { group: THREE.Group; hitProxy: THREE.Mesh; ring: THREE.Mesh; data: WorldLootBag }
   >();
-  private targetRing: THREE.Mesh;
+  private targetRing: THREE.Group;
+  private targetOuterMat: THREE.MeshBasicMaterial;
+  private targetInnerMat: THREE.MeshBasicMaterial;
   private moveMarkerRing: THREE.Mesh;
   private moveMarkerTimer = 0;
   private questGuideTarget: QuestGuideTarget | null = null;
@@ -760,6 +796,19 @@ export class GameEngine {
   private questBeaconDiamond: THREE.Mesh;
   private questBeaconRing: THREE.Mesh;
   private selectedTargetId: string | null = null;
+  private hoveredEntityId: string | null = null;
+  private lastHoverCastAt = 0;
+  private selfPartyId: string | null = null;
+  private nameplateSettings: NameplateSettings = readNameplateSettings();
+  private hpDrainTracker = new HpDrainTracker();
+  private overlayCanvas: HTMLCanvasElement | null = null;
+  private overlayCtx: CanvasRenderingContext2D | null = null;
+  private overlayNameplatePool: NameplateItem[] = [];
+  private overlayNameplateActive: NameplateItem[] = [];
+  private overlayFloaterPool: OverlayFloaterDraw[] = [];
+  private overlayFloaterActive: OverlayFloaterDraw[] = [];
+  private overlaySpeechPool: OverlaySpeechDraw[] = [];
+  private overlaySpeechActive: OverlaySpeechDraw[] = [];
   private floaters: FloatingCombatText[] = [];
   private speechBubbles: FloatingSpeechBubble[] = [];
   private speechSeq = 0;
@@ -806,6 +855,7 @@ export class GameEngine {
   private combatShakeEnabled = false;
   private showDamageNumbers = true;
   private shakeIntensity = 0;
+  private smoothedDt = 1 / 60;
 
   // Pooled Combat VFX System, Auto-Quality Escalation, Resolution Scaling & FPS Cap
   private effectsQuality: EffectsQuality = 'high';
@@ -814,17 +864,15 @@ export class GameEngine {
   private daylightFactor = 0.5;
   private fpsCap: FpsCapOption = 'auto';
   private resolutionScale = 1.0;
-  private drsLowFpsAccumMs = 0;
-  private drsStableFpsAccumMs = 0;
-  private lastResolutionAdjustAt = 0;
+  private manualGraphics: ManualGraphicsSettings = { ...DEFAULT_MANUAL_GRAPHICS_SETTINGS };
   private autoShadowsDisabled = false;
   private autoReducedStage: 'none' | 'effects' | 'res85' | 'res72' | 'shadows' | 'tier' = 'none';
   private lowFpsAccumMs = 0;
-  private lastAutoReduceEligibleAt = performance.now() + 6500;
-  private lastAutoStepAt = 0;
+  private readonly isMobileDevice: boolean;
   private vfx: CombatVfxSystem;
   private contactShadowGeo: THREE.PlaneGeometry;
   private contactShadowInst: THREE.InstancedMesh;
+  private bloodDecals: BloodDecalPool;
   private buffAuras = new Map<string, { hasteRing: THREE.Mesh; shieldShell: THREE.Mesh }>();
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
@@ -840,6 +888,17 @@ export class GameEngine {
       defines: THREE.Material['defines'];
     }
   >();
+  private composerFailed = false;
+  private csmFailed = false;
+  private safeModeActive = false;
+  private shaderErrorLogCount = 0;
+  private lastTickErrorAt = 0;
+  private preloadScheduler: BackgroundPreloadScheduler;
+  private shaderWarmInFlight = false;
+  private warmedMaterials: THREE.Material[] = [];
+  private warmedGeometries: THREE.BufferGeometry[] = [];
+  private preloadGeneration = 0;
+  private lastTickCpuMs = 0;
 
   constructor(
     container: HTMLElement,
@@ -858,23 +917,46 @@ export class GameEngine {
     this.cinematicEnabled = initialCinematicEnabled;
     this.fpsCap = initialFpsCap;
     this.isSoftwareGl = probeGlCapabilities().isSoftwareGl;
+    this.isMobileDevice =
+      typeof window !== 'undefined' &&
+      (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+        (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches));
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && normalizedQuality !== 'low',
-      powerPreference: 'high-performance',
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: !this.isSoftwareGl && normalizedQuality !== 'low',
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      console.warn('High-performance WebGL context failed; retrying safe WebGL fallback:', err);
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default',
+      });
+      this.safeModeActive = true;
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.debug.checkShaderErrors = true;
+    this.renderer.debug.onShaderError = (gl, _program, vs, fs) => {
+      if (this.shaderErrorLogCount < 4) {
+        this.shaderErrorLogCount++;
+        const vsLog = gl.getShaderInfoLog(vs) || '';
+        const fsLog = gl.getShaderInfoLog(fs) || '';
+        console.error('WebGL shader compile error — activating safe fallback:', { vsLog, fsLog });
+      }
+      this.activateSafeRenderFallback('shader compile error');
+    };
     this.applyQualityPixelRatio();
     configureGltfAssetPipeline(this.renderer);
-    const shadowsOn = !this.isSoftwareGl && this.profile.shadows;
+    const shadowsOn = !this.isSoftwareGl && !this.safeModeActive && this.profile.shadows;
     this.renderer.shadowMap.enabled = shadowsOn;
     this.renderer.shadowMap.type = this.profile.shadowType;
     this.renderer.shadowMap.autoUpdate = this.profile.shadowUpdateInterval <= 1;
     this.renderer.shadowMap.needsUpdate = shadowsOn;
-    const initW = container.clientWidth || window.innerWidth;
-    const initH = container.clientHeight || window.innerHeight;
+    const initW = Math.max(1, container.clientWidth || window.innerWidth || 1);
+    const initH = Math.max(1, container.clientHeight || window.innerHeight || 1);
     this.renderer.setSize(initW, initH);
 
     this.renderer.domElement.style.display = 'block';
@@ -892,14 +974,71 @@ export class GameEngine {
     this.skyDome = createSkyDome();
     this.scene.add(this.skyDome.mesh);
 
-    // Subtle Studio RoomEnvironment for crisp metallic/armor reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // Lightweight Celestial Rig (sun disc, glowing moon disc, twinkling starfield — zero real lights)
+    this.celestialGroup = new THREE.Group();
+    const sunGeo = new THREE.CircleGeometry(7.5, 24);
+    const sunMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.92,
+      fog: false,
+      depthWrite: false,
+    });
+    this.sunDisc = new THREE.Mesh(sunGeo, sunMat);
+    const moonGeo = new THREE.CircleGeometry(5.6, 20);
+    const moonMat = new THREE.MeshBasicMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.88,
+      fog: false,
+      depthWrite: false,
+    });
+    this.moonDisc = new THREE.Mesh(moonGeo, moonMat);
+    const starCount = 140;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const u = ((i * 73.13 + 17.7) % 100) / 100;
+      const v = ((i * 41.37 + 9.3) % 100) / 100;
+      const az = u * Math.PI * 2;
+      const el = 0.2 + v * 1.15;
+      const rad = 165;
+      starPositions[i * 3] = Math.cos(az) * Math.cos(el) * rad;
+      starPositions[i * 3 + 1] = Math.sin(el) * rad;
+      starPositions[i * 3 + 2] = Math.sin(az) * Math.cos(el) * rad;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    this.starMat = new THREE.PointsMaterial({
+      color: 0xe2e8f0,
+      size: 1.9,
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: 0,
+      fog: false,
+      depthWrite: false,
+    });
+    this.starField = new THREE.Points(starGeo, this.starMat);
+    this.celestialGroup.add(this.sunDisc, this.moonDisc, this.starField);
+    this.scene.add(this.celestialGroup);
 
+    // Subtle Studio RoomEnvironment for metallic/armor reflections (skipped on Low / Software GL / fallback)
+    if (normalizedQuality !== 'low' && !this.isSoftwareGl && !this.safeModeActive) {
+      let pmrem: THREE.PMREMGenerator | null = null;
+      try {
+        pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      } catch (err) {
+        console.warn('Skipped RoomEnvironment PMREM generation:', err);
+        this.scene.environment = null;
+      } finally {
+        pmrem?.dispose();
+      }
+    }
+
+    const initAspect = initW / initH;
     this.camera = new THREE.PerspectiveCamera(
       SHOWCASE_FOV,
-      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      Number.isFinite(initAspect) && initAspect > 0 ? initAspect : 16 / 9,
       0.25,
       this.profile.camFar
     );
@@ -936,19 +1075,28 @@ export class GameEngine {
 
     this.rimLight = new THREE.DirectionalLight(0x74a4e8, 0.55);
     this.rimLight.position.set(-30, 18, -26);
-    this.rimLight.visible = this.profile.rimLight;
+    this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
     this.scene.add(this.rimLight);
 
     // Recycled warm flickering torch light (snaps smoothly to nearest world torch)
     this.torchLight = new THREE.PointLight(0xff9b3d, 2.6, 17, 1.75);
     this.torchLight.position.set(4, 3.2, 6);
-    this.torchLight.visible = this.profile.torchLight;
+    this.torchLight.visible = !this.safeModeActive && this.profile.torchLight;
     this.scene.add(this.torchLight);
 
     this.libs = createMaterialLibrary(this.renderer, this.isSoftwareGl);
     this.libs.applyQuality(normalizedQuality);
     this.world = buildFantasyWorld(this.renderer, this.libs, normalizedQuality);
     this.scene.add(this.world.group);
+
+    try {
+      this.ambientLife = new AmbientWorldLife(normalizedQuality);
+      this.scene.add(this.ambientLife.group);
+      this.scene.add(this.ambientLife.caveGroup);
+    } catch (err) {
+      console.warn('Skipped ambient world life layer:', err);
+      this.ambientLife = null;
+    }
 
     this.contactShadowGeo = new THREE.PlaneGeometry(2, 2);
     this.contactShadowGeo.rotateX(-Math.PI / 2);
@@ -962,24 +1110,45 @@ export class GameEngine {
     this.contactShadowInst.renderOrder = 1;
     this.scene.add(this.contactShadowInst);
 
+    this.bloodDecals = new BloodDecalPool();
+    this.scene.add(this.bloodDecals.mesh);
+
     this.updateWorldFloorVisibility();
 
-    // Target Selection Square (Tibia-style crimson square lock frame)
-    this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.05, 1.32, 4),
-      new THREE.MeshBasicMaterial({
-        color: 0xef4444,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      })
-    );
-    this.targetRing.rotation.x = -Math.PI / 2;
-    this.targetRing.rotation.z = Math.PI / 4;
+    // Target Selection Ring (multi-layer Tibia-style diamond lock frame + soft inner aura)
+    this.targetRing = new THREE.Group();
+    this.targetOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const outerFrame = new THREE.Mesh(new THREE.RingGeometry(1.06, 1.26, 4), this.targetOuterMat);
+    outerFrame.rotation.x = -Math.PI / 2;
+    outerFrame.rotation.z = Math.PI / 4;
+    this.targetRing.add(outerFrame);
+
+    this.targetInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xf87171,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const innerAura = new THREE.Mesh(new THREE.RingGeometry(0.76, 1.02, 24), this.targetInnerMat);
+    innerAura.rotation.x = -Math.PI / 2;
+    innerAura.position.y = -0.01;
+    this.targetRing.add(innerAura);
+
     this.targetRing.visible = false;
+    this.targetRing.renderOrder = 3;
     this.scene.add(this.targetRing);
 
     // Click-to-Move Destination Tile Ring (emerald floor marker)
@@ -1073,55 +1242,90 @@ export class GameEngine {
     // Pre-warm pooled Combat VFX system BEFORE renderer.compile so all FX lights & instanced shaders compile once at startup
     this.vfx = new CombatVfxSystem(this.scene, initialEffectsQuality);
 
-    // Keep post-processing off software renderers; low-quality devices bypass it at render time.
-    if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.setPixelRatio(this.renderer.getPixelRatio());
-      this.composer.setSize(initW, initH);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(initW * 0.5)), Math.max(1, Math.floor(initH * 0.5))),
-        0.24,
-        0.34,
-        0.92
-      );
-      this.composer.addPass(this.bloomPass);
-      this.composer.addPass(
-        new ShaderPass({
-          uniforms: {
-            tDiffuse: { value: null },
-            darkness: { value: 0.12 },
-          },
-          vertexShader: `
-            varying vec2 vUv;
-            void main() {
-              vUv = uv;
-              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-            }
-          `,
-          fragmentShader: `
-            uniform sampler2D tDiffuse;
-            uniform float darkness;
-            varying vec2 vUv;
-            void main() {
-              vec4 color = texture2D(tDiffuse, vUv);
-              float vignette = smoothstep(0.35, 0.95, length((vUv - 0.5) * 1.4142));
-              color.rgb *= 1.0 - vignette * darkness;
-              gl_FragColor = color;
-            }
-          `,
-        })
-      );
-      this.composer.addPass(new OutputPass());
+    // Keep post-processing off software renderers, safe mode, or GPUs without float/half-float FBO support.
+    const canUsePostProcessing = (() => {
+      if (this.isSoftwareGl || this.safeModeActive) return false;
+      try {
+        const gl = this.renderer.getContext();
+        if (!gl) return false;
+        const isWebGL2 = this.renderer.capabilities.isWebGL2;
+        if (isWebGL2) {
+          return Boolean(
+            gl.getExtension('EXT_color_buffer_float') ||
+              gl.getExtension('EXT_color_buffer_half_float')
+          );
+        }
+        return Boolean(gl.getExtension('EXT_color_buffer_half_float'));
+      } catch {
+        return false;
+      }
+    })();
+
+    if (canUsePostProcessing) {
+      try {
+        this.composer = new EffectComposer(this.renderer);
+        this.composer.setPixelRatio(this.renderer.getPixelRatio());
+        this.composer.setSize(initW, initH);
+        this.composer.addPass(new RenderPass(this.scene, this.camera));
+        this.bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, Math.floor(initW * 0.5)), Math.max(1, Math.floor(initH * 0.5))),
+          0.24,
+          0.34,
+          0.92
+        );
+        this.composer.addPass(this.bloomPass);
+        this.composer.addPass(
+          new ShaderPass({
+            uniforms: {
+              tDiffuse: { value: null },
+              darkness: { value: 0.12 },
+            },
+            vertexShader: `
+              varying vec2 vUv;
+              void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              }
+            `,
+            fragmentShader: `
+              uniform sampler2D tDiffuse;
+              uniform float darkness;
+              varying vec2 vUv;
+              void main() {
+                vec4 color = texture2D(tDiffuse, vUv);
+                float vignette = smoothstep(0.35, 0.95, length((vUv - 0.5) * 1.4142));
+                color.rgb *= 1.0 - vignette * darkness;
+                gl_FragColor = color;
+              }
+            `,
+          })
+        );
+        this.composer.addPass(new OutputPass());
+      } catch (err) {
+        console.warn('EffectComposer disabled; falling back to direct WebGL rendering:', err);
+        this.disableComposer();
+      }
     }
 
     // Mount live 3D preview hero in Eldoria courtyard for character selection screen
-    this.rebuildPreviewHero('knight');
+    try {
+      this.rebuildPreviewHero('knight');
+    } catch (err) {
+      console.warn('Preview hero build skipped:', err);
+    }
     this.syncCinematicRendering();
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+    if (!this.isSoftwareGl && !this.safeModeActive) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch (err) {
+        console.warn('Pre-compile failed; falling back to safe rendering:', err);
+        this.activateSafeRenderFallback('renderer.compile failed');
+      }
     }
+
+    this.preloadScheduler = new BackgroundPreloadScheduler(Object.keys(MONSTER_TEMPLATES));
+    this.preloadScheduler.reset(Object.keys(MONSTER_TEMPLATES), performance.now());
 
     if (typeof window !== 'undefined') {
       (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine = this;
@@ -1195,9 +1399,75 @@ export class GameEngine {
     }
   }
 
+  private disableComposer() {
+    this.composerFailed = true;
+    this.disposeCinematicPass(this.ssaoPass);
+    this.disposeCinematicPass(this.ssrPass);
+    this.disposeCinematicPass(this.godRaysPass);
+    this.ssaoPass = null;
+    this.ssrPass = null;
+    this.godRaysPass = null;
+    if (this.composer) {
+      try {
+        this.composer.dispose();
+      } catch {
+        // ignore dispose errors during fallback
+      }
+      this.composer = null;
+      this.bloomPass = null;
+    }
+  }
+
+  private activateSafeRenderFallback(reason: string) {
+    if (this.safeModeActive) return;
+    this.safeModeActive = true;
+    console.warn(`GameEngine entering safe render fallback (${reason})`);
+    this.disableComposer();
+    this.csmFailed = true;
+    try {
+      this.disposeCsm();
+    } catch {
+      this.csm = null;
+    }
+    this.renderer.shadowMap.enabled = false;
+    this.sunLight.castShadow = false;
+    this.rimLight.visible = false;
+    this.torchLight.visible = false;
+    this.torchLight.intensity = 0;
+    try {
+      this.vfx.disableLights();
+    } catch {
+      // ignore VFX light cleanup errors
+    }
+    this.scene.environment = null;
+    try {
+      this.libs.disableCustomShaders();
+    } catch {
+      // ignore custom shader disable errors
+    }
+    // Strip any custom onBeforeCompile left on scene materials so built-in PBR shaders compile cleanly
+    try {
+      this.scene.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.onBeforeCompile = () => {};
+            m.customProgramCacheKey = () => 'er_safe_std_v1';
+            m.needsUpdate = true;
+          }
+        }
+      });
+    } catch {
+      // ignore traverse errors during emergency fallback
+    }
+  }
+
   private isPostProcessingActive(): boolean {
     return Boolean(
       this.composer &&
+        !this.composerFailed &&
+        !this.safeModeActive &&
         !this.isSoftwareGl &&
         this.quality !== 'low' &&
         this.effectsQuality !== 'low' &&
@@ -1213,6 +1483,9 @@ export class GameEngine {
     return Boolean(
       this.cinematicEnabled &&
         this.composer &&
+        !this.composerFailed &&
+        !this.csmFailed &&
+        !this.safeModeActive &&
         !this.isSoftwareGl &&
         this.effectsQuality === 'high' &&
         !this.effectsAutoReduced &&
@@ -1253,34 +1526,43 @@ export class GameEngine {
   }
 
   private createCsm() {
-    if (this.csm) return;
+    if (this.csm || this.csmFailed || this.safeModeActive) return;
 
-    this.scene.remove(this.sunLight, this.sunLight.target, this.rimLight);
-    this.csm = new CSM({
-      camera: this.camera,
-      parent: this.scene,
-      cascades: 3,
-      maxFar: Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80),
-      mode: 'practical',
-      shadowMapSize: this.quality === 'ultra' ? 1536 : 1024,
-      lightNear: 2,
-      lightFar: 110,
-      lightDirection: _csmLightDirection
-        .copy(this.sunLight.target.position)
-        .sub(this.sunLight.position)
-        .normalize(),
-      lightIntensity: this.sunLight.intensity,
-    });
-    this.csm.fade = true;
-    this.csm.updateFrustums();
-    for (const light of this.csm.lights) {
-      light.color.copy(this.sunLight.color);
-      light.shadow.bias = -0.0005;
-      light.shadow.normalBias = 0.02;
-      light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
-      light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
+    try {
+      this.scene.remove(this.sunLight, this.sunLight.target, this.rimLight);
+      this.csm = new CSM({
+        camera: this.camera,
+        parent: this.scene,
+        cascades: 3,
+        maxFar: Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80),
+        mode: 'practical',
+        shadowMapSize: this.quality === 'ultra' ? 1536 : 1024,
+        lightNear: 2,
+        lightFar: 110,
+        lightDirection: _csmLightDirection
+          .copy(this.sunLight.target.position)
+          .sub(this.sunLight.position)
+          .normalize(),
+        lightIntensity: this.sunLight.intensity,
+      });
+      this.csm.fade = true;
+      this.csm.updateFrustums();
+      for (const light of this.csm.lights) {
+        light.color.copy(this.sunLight.color);
+        light.shadow.bias = -0.0005;
+        light.shadow.normalBias = 0.02;
+        light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
+        light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
+      }
+      this.registerCsmMaterials(this.scene);
+    } catch (err) {
+      console.warn('CSM disabled; falling back to single directional sun light:', err);
+      this.csmFailed = true;
+      this.csm = null;
+      this.scene.add(this.sunLight, this.sunLight.target, this.rimLight);
+      this.sunLight.visible = true;
+      this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
     }
-    this.registerCsmMaterials(this.scene);
   }
 
   private createSsaoPass() {
@@ -1464,27 +1746,39 @@ export class GameEngine {
       return;
     }
 
-    this.createCsm();
-    this.createSsaoPass();
-    if (this.quality === 'ultra') {
-      this.createSsrPass();
-      this.createGodRaysPass();
-    } else {
+    try {
+      this.createCsm();
+      this.createSsaoPass();
+      if (this.quality === 'ultra') {
+        this.createSsrPass();
+        this.createGodRaysPass();
+      } else {
+        this.disposeCinematicPass(this.ssrPass);
+        this.disposeCinematicPass(this.godRaysPass);
+        this.ssrPass = null;
+        this.godRaysPass = null;
+      }
+
+      if (this.csm) {
+        this.csm.maxFar = Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80);
+        this.csm.shadowMapSize = this.quality === 'ultra' ? 1536 : 1024;
+        for (const light of this.csm.lights) {
+          light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
+          light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
+        }
+        this.csm.updateFrustums();
+        this.registerCsmMaterials(this.scene);
+      }
+    } catch (err) {
+      console.warn('Cinematic rendering pass failed; skipping cinematic effects:', err);
+      this.disposeCinematicPass(this.ssaoPass);
       this.disposeCinematicPass(this.ssrPass);
       this.disposeCinematicPass(this.godRaysPass);
+      this.ssaoPass = null;
       this.ssrPass = null;
       this.godRaysPass = null;
-    }
-
-    if (this.csm) {
-      this.csm.maxFar = Math.min(this.profile.camFar, this.quality === 'ultra' ? 110 : 80);
-      this.csm.shadowMapSize = this.quality === 'ultra' ? 1536 : 1024;
-      for (const light of this.csm.lights) {
-        light.shadow.mapSize.set(this.csm.shadowMapSize, this.csm.shadowMapSize);
-        light.castShadow = this.renderer.shadowMap.enabled && !this.autoShadowsDisabled;
-      }
-      this.csm.updateFrustums();
-      this.registerCsmMaterials(this.scene);
+      this.csmFailed = true;
+      this.disposeCsm();
     }
   }
 
@@ -1496,15 +1790,22 @@ export class GameEngine {
   }
 
   private renderActiveFrame() {
+    if (this.contextLost) return;
     if (this.csm) {
-      this.csm.lightDirection
-        .copy(this.sunLight.target.position)
-        .sub(this.sunLight.position)
-        .normalize();
-      this.csm.update();
-      for (const light of this.csm.lights) {
-        light.color.copy(this.sunLight.color);
-        light.intensity = this.sunLight.intensity;
+      try {
+        this.csm.lightDirection
+          .copy(this.sunLight.target.position)
+          .sub(this.sunLight.position)
+          .normalize();
+        this.csm.update();
+        for (const light of this.csm.lights) {
+          light.color.copy(this.sunLight.color);
+          light.intensity = this.sunLight.intensity;
+        }
+      } catch (err) {
+        console.warn('CSM update failed; reverting to standard sun light:', err);
+        this.csmFailed = true;
+        this.disposeCsm();
       }
     }
     if (this.godRaysPass) {
@@ -1525,12 +1826,27 @@ export class GameEngine {
       this.godRaysPass.uniforms.strength.value = onScreen ? this.daylightFactor * 0.08 : 0;
     }
     if (this.isPostProcessingActive() && this.composer) {
-      if (this.bloomPass) {
-        this.bloomPass.enabled = this.isBloomActive();
+      try {
+        if (this.bloomPass) {
+          this.bloomPass.enabled = this.isBloomActive();
+        }
+        this.composer.render();
+        const gl = this.renderer.getContext();
+        if (gl && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('Incomplete WebGL framebuffer after composer render');
+        }
+        return;
+      } catch (err) {
+        console.warn('Post-processing render failed; falling back to direct render:', err);
+        this.disableComposer();
       }
-      this.composer.render();
-    } else {
+    }
+    try {
+      this.renderer.setRenderTarget(null);
       this.renderer.render(this.scene, this.camera);
+    } catch (err) {
+      console.error('Direct WebGL render failed:', err);
+      this.activateSafeRenderFallback('direct render exception');
     }
   }
 
@@ -1550,6 +1866,7 @@ export class GameEngine {
     this.camDist = this.targetCamDist;
     const forwardLead = this.camDist * 0.085;
     this.camLookAt.set(focusX, focusY + 1.15, focusZ - forwardLead);
+    this.lastCameraFocusPos.set(focusX, focusY, focusZ);
     const dirX = Math.sin(ML_CAM_YAW) * ML_CAM_COS_PITCH;
     const dirY = ML_CAM_SIN_PITCH;
     const dirZ = Math.cos(ML_CAM_YAW) * ML_CAM_COS_PITCH;
@@ -1591,7 +1908,6 @@ export class GameEngine {
         this.previewRig = null;
       }
       if (wasShowcase) {
-        this.lastAutoReduceEligibleAt = performance.now() + 6500;
         this.lowFpsAccumMs = 0;
         const fx = this.selfId ? this.selfPos.x : 0;
         const fz = this.selfId ? this.selfPos.z : 8;
@@ -1615,17 +1931,118 @@ export class GameEngine {
   }
 
   private applyQualityPixelRatio() {
-    const isMobile =
-      typeof window !== 'undefined' &&
-      (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
-        (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches));
-    const maxDprAllowed = isMobile ? Math.min(window.devicePixelRatio || 1, 1.25) : this.profile.maxDpr;
+    // Honor player's manual resolutionScale and overall preset DPR cap with zero auto-reduction.
+    const maxDprAllowed = this.profile.maxDpr;
     const nextPr = this.isSoftwareGl
       ? Math.max(0.5, this.resolutionScale)
       : Math.max(0.5, Math.min(window.devicePixelRatio || 1, maxDprAllowed) * this.resolutionScale);
     this.renderer.setPixelRatio(nextPr);
     if (this.composer) {
       this.composer.setPixelRatio(nextPr);
+    }
+  }
+
+  public getManualGraphicsSettings(): ManualGraphicsSettings {
+    return { ...this.manualGraphics };
+  }
+
+  public getBloodMode(): BloodMode {
+    return this.manualGraphics.bloodMode;
+  }
+
+  public applyManualGraphicsSettings(patch: Partial<ManualGraphicsSettings>) {
+    const prevMonsterStyle = this.manualGraphics.monsterStyle;
+    this.manualGraphics = sanitizeManualGraphicsSettings({ ...this.manualGraphics, ...patch });
+    this.resolutionScale = this.manualGraphics.resolutionScale;
+    this.autoShadowsDisabled = false;
+    this.autoReducedStage = 'none';
+    this.applyQualityPixelRatio();
+
+    const vd = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance];
+    this.camera.far = vd.camFar;
+    this.camera.updateProjectionMatrix();
+
+    const shadowsOn =
+      !this.isSoftwareGl &&
+      !this.safeModeActive &&
+      this.manualGraphics.shadows;
+    this.applyEffectiveShadowState(shadowsOn);
+
+    setGlobalMonsterStyle(this.manualGraphics.monsterStyle);
+    if (this.manualGraphics.monsterStyle !== prevMonsterStyle) {
+      clearMonsterPortraitCache();
+      for (const [mid, entry] of this.monsterRigs.entries()) {
+        const m = entry.data;
+        const pos = entry.rig.group.position.clone();
+        const rotY = entry.rig.group.rotation.y;
+        const wasVisible = entry.rig.group.visible;
+        const lastHp = entry.rig.lastHp;
+        const attackAnim = entry.rig.attackAnim;
+        const hitAnim = entry.rig.hitAnim;
+        const deathAnim = entry.rig.deathAnim;
+        const spawnAnim = entry.rig.spawnAnim ?? 0;
+
+        this.scene.remove(entry.rig.group);
+        this.unregisterCsmMaterials(entry.rig.group);
+        disposeActorRig(entry.rig, this.libs);
+
+        const rebuilt = createMonsterModel(
+          m.templateId,
+          this.libs,
+          m.id,
+          true,
+          this.quality,
+          this.manualGraphics.monsterStyle
+        );
+        applyMonsterLodDistances(rebuilt.lod, this.quality);
+        rebuilt.lastHp = lastHp;
+        rebuilt.attackAnim = attackAnim;
+        rebuilt.hitAnim = hitAnim;
+        rebuilt.deathAnim = deathAnim;
+        rebuilt.spawnAnim = spawnAnim;
+        rebuilt.group.position.copy(pos);
+        rebuilt.group.rotation.y = rotY;
+        rebuilt.group.visible = wasVisible;
+        setRigShadowCasting(rebuilt, shadowsOn);
+        this.scene.add(rebuilt.group);
+        this.registerCsmMaterials(rebuilt.group);
+        this.monsterRigs.set(mid, {
+          ...entry,
+          rig: rebuilt,
+          shadowsActive: shadowsOn,
+        });
+      }
+      for (const batch of this.monsterBatches.values()) {
+        this.scene.remove(batch.inst);
+        batch.inst.dispose();
+      }
+      this.monsterBatches.clear();
+      this.monsterBatchKeys.length = 0;
+      this.resetBackgroundPreload(performance.now());
+    }
+
+    this.vfx.setEnabled(this.manualGraphics.particles);
+
+    const lampsOn = this.manualGraphics.lightingAndLamps;
+    this.torchLight.visible = !this.safeModeActive && this.profile.torchLight && lampsOn;
+    if (this.world.instancedFlames) {
+      this.world.instancedFlames.mesh.visible = lampsOn;
+    }
+    if (this.world.lanternPoolMat && !lampsOn) {
+      this.world.lanternPoolMat.opacity = 0;
+    }
+    if (this.world.caveLampGroups) {
+      for (const grp of Object.values(this.world.caveLampGroups)) {
+        if (grp) grp.visible = lampsOn;
+      }
+    }
+
+    this.syncCinematicRendering();
+    if (this.perfListeners.size > 0) {
+      const snap = this.getPerfSnapshot();
+      for (const listener of this.perfListeners) {
+        listener(snap);
+      }
     }
   }
 
@@ -1656,6 +2073,19 @@ export class GameEngine {
 
   public getLoaderCapabilities() {
     return getAssetLoaderCapabilities();
+  }
+
+  public setOverlayCanvas(canvas: HTMLCanvasElement | null) {
+    this.overlayCanvas = canvas;
+    this.overlayCtx = canvas ? canvas.getContext('2d') : null;
+  }
+
+  public setNameplateSettings(settings: NameplateSettings) {
+    this.nameplateSettings = { ...settings };
+  }
+
+  public setPartyId(partyId: string | null) {
+    this.selfPartyId = partyId || null;
   }
 
   public subscribeOverlay(listener: OverlayFrameListener): () => void {
@@ -1735,24 +2165,15 @@ export class GameEngine {
     };
   }
 
-  public setEffectsQuality(q: EffectsQuality, isAuto = false) {
+  public setEffectsQuality(q: EffectsQuality, _isAuto = false) {
     const prevQ = this.effectsQuality;
     this.effectsQuality = q;
     this.vfx.setQuality(q);
-    if (isAuto) {
-      this.effectsAutoReduced = true;
-    } else if (q === 'high') {
-      this.effectsAutoReduced = false;
-      this.lowFpsAccumMs = 0;
-      this.lastAutoReduceEligibleAt = performance.now() + 15000;
-    } else {
-      this.effectsAutoReduced = false;
-    }
-    if (!isAuto && this.autoReducedStage === 'effects') {
-      this.autoReducedStage = 'none';
-    }
+    this.effectsAutoReduced = false;
+    this.autoReducedStage = 'none';
+    this.lowFpsAccumMs = 0;
     this.syncCinematicRendering();
-    if (prevQ !== q || isAuto) {
+    if (prevQ !== q) {
       for (const listener of this.effectsQualityListeners) {
         listener(this.effectsQuality, this.effectsAutoReduced);
       }
@@ -1824,128 +2245,42 @@ export class GameEngine {
     }
   }
 
-  /** Test & diagnostics hook for verifying ordered 2s FPS escalation: effects -> res -> shadows -> tier */
-  public injectLowFpsSampleForTest(fps: number, durationMs = 2200) {
-    const clampedFps = Math.max(5, Math.min(120, fps));
-    this.frameTimeEmaMs = 1000 / clampedFps;
-    this.lastAutoReduceEligibleAt = 0;
-    this.lastAutoStepAt = 0;
-    this.evaluateAutoReduce(durationMs);
+  /** Legacy test hook kept as a safe no-op: automatic quality reduction is permanently disabled. */
+  public injectLowFpsSampleForTest(_fps: number, _durationMs = 2200) {
+    this.autoReducedStage = 'none';
+    this.effectsAutoReduced = false;
+    this.autoShadowsDisabled = false;
   }
 
-  private evaluateAutoReduce(frameDeltaMs: number) {
-    const now = performance.now();
-    if (now < this.lastAutoReduceEligibleAt || now < this.lastAutoStepAt + 2000) {
-      return;
-    }
-    const targetMinFps = this.fpsCap === 30 ? 27 : 42;
-    const rollingFps = this.frameTimeEmaMs > 0.1 ? 1000 / this.frameTimeEmaMs : 60;
-    if (rollingFps < targetMinFps) {
-      this.lowFpsAccumMs += frameDeltaMs;
-      if (this.lowFpsAccumMs >= 2000) {
-        this.lowFpsAccumMs = 0;
-        this.lastAutoStepAt = now;
-        if (this.effectsQuality === 'high' && this.vfx.isEnabled()) {
-          this.autoReducedStage = 'effects';
-          this.setEffectsQuality('low', true);
-        } else if (this.resolutionScale > 0.9) {
-          this.resolutionScale = 0.85;
-          this.autoReducedStage = 'res85';
-          this.applyQualityPixelRatio();
-          this.notifyAutoQuality();
-        } else if (this.resolutionScale > 0.78) {
-          this.resolutionScale = 0.72;
-          this.autoReducedStage = 'res72';
-          this.applyQualityPixelRatio();
-          this.notifyAutoQuality();
-        } else if (this.renderer.shadowMap.enabled && !this.autoShadowsDisabled) {
-          this.autoShadowsDisabled = true;
-          this.autoReducedStage = 'shadows';
-          this.applyEffectiveShadowState(false);
-          this.notifyAutoQuality();
-        } else if (this.quality !== 'low') {
-          const nextTier: GraphicsQuality =
-            this.quality === 'ultra' ? 'high' : this.quality === 'high' ? 'medium' : 'low';
-          this.autoReducedStage = 'tier';
-          this.setQuality(nextTier, true);
-        }
-        if (this.perfListeners.size > 0) {
-          const snap = this.getPerfSnapshot();
-          for (const listener of this.perfListeners) {
-            listener(snap);
-          }
-        }
-      }
-    } else {
-      this.lowFpsAccumMs = Math.max(0, this.lowFpsAccumMs - frameDeltaMs * 1.5);
-    }
+  private evaluateAutoReduce(_frameDeltaMs: number) {
+    // Permanently disabled: players control all graphics settings manually.
   }
 
-  private evaluateDynamicResolution(frameDeltaMs: number) {
-    if (
-      this.isSoftwareGl ||
-      this.fpsCap === 30 ||
-      this.quality === 'low' ||
-      this.autoReducedStage !== 'none' ||
-      this.effectsAutoReduced
-    ) {
-      this.drsLowFpsAccumMs = 0;
-      this.drsStableFpsAccumMs = 0;
-      return;
-    }
+  private evaluateDynamicResolution(_frameDeltaMs: number) {
+    // Permanently disabled: resolutionScale strictly follows manual Settings.
+  }
 
-    const now = performance.now();
-    const rollingFps = this.frameTimeEmaMs > 0.1 ? 1000 / this.frameTimeEmaMs : 60;
-    if (rollingFps < 55) {
-      this.drsStableFpsAccumMs = 0;
-      this.drsLowFpsAccumMs += frameDeltaMs;
-      if (
-        this.drsLowFpsAccumMs >= 1500 &&
-        now - this.lastResolutionAdjustAt >= 1800 &&
-        this.resolutionScale > 0.65
-      ) {
-        this.resolutionScale = Math.max(0.65, this.resolutionScale - 0.1);
-        this.drsLowFpsAccumMs = 0;
-        this.lastResolutionAdjustAt = now;
-        this.applyQualityPixelRatio();
-        this.notifyAutoQuality();
-      }
-      return;
-    }
-
-    this.drsLowFpsAccumMs = 0;
-    if (rollingFps >= 58) {
-      this.drsStableFpsAccumMs += frameDeltaMs;
-      if (
-        this.drsStableFpsAccumMs >= 8000 &&
-        now - this.lastResolutionAdjustAt >= 1800 &&
-        this.resolutionScale < 1
-      ) {
-        this.resolutionScale = Math.min(1, this.resolutionScale + 0.05);
-        this.drsStableFpsAccumMs = 0;
-        this.lastResolutionAdjustAt = now;
-        this.applyQualityPixelRatio();
-        this.notifyAutoQuality();
-      }
-    } else {
-      this.drsStableFpsAccumMs = 0;
+  public syncSecretPassages(openIds: string[]) {
+    const openSet = new Set(openIds);
+    for (const sp of WORLD_SECRET_PASSAGES) {
+      const isOpen = openSet.has(sp.id);
+      setSecretPassageState(sp.id, isOpen);
+      this.world.setSecretPassageVisual(sp.id, isOpen);
     }
   }
 
   public setQuality(rawQ: GraphicsQuality, isAuto = false) {
     const q = normalizeGraphicsQuality(rawQ);
-    if (!isAuto) {
-      this.resolutionScale = 1.0;
-      this.drsLowFpsAccumMs = 0;
-      this.drsStableFpsAccumMs = 0;
-      this.lastResolutionAdjustAt = 0;
-      this.autoShadowsDisabled = false;
-      this.autoReducedStage = 'none';
-      this.lowFpsAccumMs = 0;
-    }
-    if (this.quality === q && !isAuto) {
+    if (isAuto) return; // Never automatically downgrade quality tier.
+    this.resolutionScale = this.manualGraphics.resolutionScale;
+    this.autoShadowsDisabled = false;
+    this.autoReducedStage = 'none';
+    this.lowFpsAccumMs = 0;
+    if (this.quality === q) {
       this.applyQualityPixelRatio();
-      this.applyEffectiveShadowState(!this.isSoftwareGl && this.profile.shadows && !this.autoShadowsDisabled);
+      this.applyEffectiveShadowState(
+        !this.isSoftwareGl && !this.safeModeActive && this.manualGraphics.shadows
+      );
       this.syncCinematicRendering();
       this.notifyAutoQuality();
       return;
@@ -1956,10 +2291,12 @@ export class GameEngine {
     this.profile = QUALITY_PROFILES[q];
     this.applyQualityPixelRatio();
 
-    this.camera.far = this.profile.camFar;
+    const vd = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance];
+    this.camera.far = vd.camFar;
     this.camera.updateProjectionMatrix();
 
-    const shadowsOn = !this.isSoftwareGl && this.profile.shadows && !this.autoShadowsDisabled;
+    const shadowsOn =
+      !this.isSoftwareGl && !this.safeModeActive && this.manualGraphics.shadows;
     this.renderer.shadowMap.enabled = shadowsOn;
     this.renderer.shadowMap.type = this.profile.shadowType;
     this.renderer.shadowMap.autoUpdate = this.profile.shadowUpdateInterval <= 1;
@@ -1972,8 +2309,9 @@ export class GameEngine {
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.camera.updateProjectionMatrix();
 
-    this.rimLight.visible = this.profile.rimLight;
-    this.torchLight.visible = this.profile.torchLight;
+    this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
+    this.torchLight.visible =
+      !this.safeModeActive && this.profile.torchLight && this.manualGraphics.lightingAndLamps;
     this.forceShadowUpdate = shadowsOn;
 
     // Auto step-down adjusts runtime DPR, cull distances, LOD thresholds, lights, and shadow cadence
@@ -2116,13 +2454,28 @@ export class GameEngine {
     this.ssrPass = null;
     this.scene.remove(this.world.group);
     this.unregisterCsmMaterials(this.world.group);
+    if (this.ambientLife) {
+      this.scene.remove(this.ambientLife.group);
+      this.scene.remove(this.ambientLife.caveGroup);
+      this.ambientLife.dispose();
+      this.ambientLife = null;
+    }
     this.world.dispose();
     this.world = buildFantasyWorld(this.renderer, this.libs, q);
     this.scene.add(this.world.group);
+    try {
+      this.ambientLife = new AmbientWorldLife(q);
+      this.scene.add(this.ambientLife.group);
+      this.scene.add(this.ambientLife.caveGroup);
+    } catch (err) {
+      console.warn('Skipped ambient world life layer:', err);
+      this.ambientLife = null;
+    }
     this.registerCsmMaterials(this.world.group);
     this.syncCinematicRendering();
     this.updateWorldFloorVisibility();
     this.renderer.shadowMap.needsUpdate = shadowsOn;
+    this.resetBackgroundPreload(performance.now());
     this.notifyAutoQuality();
     if (this.perfListeners.size > 0) {
       const snap = this.getPerfSnapshot();
@@ -2132,14 +2485,139 @@ export class GameEngine {
     }
   }
 
+  private clearWarmedShaderHolders() {
+    this.preloadGeneration++;
+    this.shaderWarmInFlight = false;
+    for (let i = 0; i < this.warmedMaterials.length; i++) {
+      const mat = this.warmedMaterials[i];
+      if (this.csmMaterialStates.has(mat)) {
+        const orig = this.csmMaterialStates.get(mat);
+        if (orig) this.restoreCsmMaterial(mat, orig);
+        this.csmMaterialStates.delete(mat);
+      }
+      mat.dispose();
+    }
+    this.warmedMaterials.length = 0;
+    for (let i = 0; i < this.warmedGeometries.length; i++) {
+      this.warmedGeometries[i].dispose();
+    }
+    this.warmedGeometries.length = 0;
+  }
+
+  private resetBackgroundPreload(nowMs: number) {
+    this.clearWarmedShaderHolders();
+    this.preloadScheduler.reset(Object.keys(MONSTER_TEMPLATES), nowMs);
+  }
+
+  private compileWarmGroupAsync(
+    warmGroup: THREE.Group,
+    scratchGeos?: THREE.BufferGeometry[]
+  ): boolean {
+    if (this.disposed || this.contextLost || this.safeModeActive) {
+      if (scratchGeos) scratchGeos.forEach((g) => g.dispose());
+      return false;
+    }
+    if (typeof this.renderer.compileAsync !== 'function') {
+      if (scratchGeos) scratchGeos.forEach((g) => g.dispose());
+      return false;
+    }
+    const gen = this.preloadGeneration;
+    this.shaderWarmInFlight = true;
+    void this.renderer
+      .compileAsync(warmGroup, this.camera, this.scene)
+      .catch(() => {})
+      .finally(() => {
+        if (scratchGeos) {
+          for (let i = 0; i < scratchGeos.length; i++) scratchGeos[i].dispose();
+        }
+        if (gen === this.preloadGeneration) {
+          this.shaderWarmInFlight = false;
+        }
+      });
+    return true;
+  }
+
+  private runPreloadTask = (task: PreloadTask): { asyncStarted?: boolean } | void => {
+    if (this.disposed || this.contextLost) return;
+    if (task.kind === 'world_shaders') {
+      if (this.safeModeActive) return;
+      const warmGroup = new THREE.Group();
+      const boxGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+      const planeGeo = new THREE.PlaneGeometry(0.1, 0.1);
+      const caveMats: THREE.Material[] = [
+        this.libs.caveRockMat,
+        this.libs.frostRockMat,
+        this.libs.magmaRockMat,
+        this.libs.caveCeilingMat,
+        this.libs.caveObsidian,
+        this.libs.stoneStairs,
+        this.libs.ruinSandstone,
+        this.libs.rockMat,
+        this.libs.lanternGlowMat,
+        this.libs.flameGlowMat,
+      ];
+      for (let i = 0; i < caveMats.length; i++) {
+        const inst = new THREE.InstancedMesh(boxGeo, caveMats[i], 1);
+        inst.frustumCulled = false;
+        warmGroup.add(inst);
+        const mesh = new THREE.Mesh(planeGeo, caveMats[i]);
+        mesh.frustumCulled = false;
+        warmGroup.add(mesh);
+      }
+      this.registerCsmMaterials(warmGroup);
+      const asyncStarted = this.compileWarmGroupAsync(warmGroup, [boxGeo, planeGeo]);
+      return { asyncStarted };
+    }
+
+    const { createWarmGroup } = prewarmMonsterPrototype(
+      task.id,
+      this.libs,
+      this.quality,
+      this.manualGraphics.monsterStyle
+    );
+    if (!this.safeModeActive) {
+      const { group, ownedMaterials } = createWarmGroup();
+      for (let i = 0; i < ownedMaterials.length; i++) {
+        this.warmedMaterials.push(ownedMaterials[i]);
+      }
+      this.registerCsmMaterials(group);
+      const asyncStarted = this.compileWarmGroupAsync(group);
+      return { asyncStarted };
+    }
+  };
+
+  private stepBackgroundPreload(nowMs: number, lastFrameMs: number) {
+    if (this.disposed || this.paused || this.contextLost || this.preloadScheduler.isDone()) return;
+    this.preloadScheduler.step(
+      {
+        nowMs,
+        lastFrameMs,
+        hasInFlightAsync: this.shaderWarmInFlight,
+      },
+      this.runPreloadTask,
+      () => performance.now()
+    );
+  }
+
   private updateWorldFloorVisibility() {
+    const activeFloor: FloorId = this.showcaseActive ? 0 : this.selfFloor;
+    if (this.world.ensureFloorBuilt(activeFloor)) {
+      const builtGroup = this.world.floorGroups[activeFloor];
+      if (builtGroup) {
+        this.registerCsmMaterials(builtGroup);
+        if (!this.safeModeActive && typeof this.renderer.compileAsync === 'function') {
+          void this.renderer.compileAsync(builtGroup, this.camera, this.scene).catch(() => {});
+        }
+      }
+    }
     for (let i = 0; i < FLOOR_IDS.length; i++) {
       const fid = FLOOR_IDS[i];
       const fg = this.world.floorGroups[fid];
-      if (fg) fg.visible = fid === this.selfFloor;
+      if (fg) fg.visible = fid === activeFloor;
     }
-    const isSurface = this.showcaseActive || this.selfFloor === 0;
+    const isSurface = activeFloor === 0;
     this.skyDome.mesh.visible = isSurface;
+    this.celestialGroup.visible = isSurface;
     if (isSurface) {
       this.sunLight.intensity = 2.05;
       this.hemiLight.intensity = 0.85;
@@ -2157,10 +2635,14 @@ export class GameEngine {
     if (this.selfFloor === nextFloor) return;
     this.selfFloor = nextFloor;
     this.selfPos.y = groundHeightAt(this.selfPos.x, this.selfPos.z, nextFloor);
-    this.camLookAt.y = this.selfPos.y + 1.15;
+    this.predictedClickPath.length = 0;
+    this.moveState.vx = 0;
+    this.moveState.vz = 0;
+    this.moveState.accumulator = 0;
     this.moveMarkerRing.visible = false;
     this.moveMarkerTimer = 0;
     this.floaters.length = 0;
+    this.pendingMeleeImpacts.length = 0;
     this.updateWorldFloorVisibility();
     this.forceShadowUpdate = true;
   }
@@ -2233,12 +2715,24 @@ export class GameEngine {
   }
 
   public setSelfIdentity(id: string, _vocation: VocationId, x: number, z: number, floor: FloorId = 0) {
+    const wasSameSelf = this.selfId === id;
+    const horizJump = Math.hypot(x - this.selfPos.x, z - this.selfPos.z);
     this.selfId = id;
     this.selfFloor = normalizeFloor(floor);
     const gy = groundHeightAt(x, z, this.selfFloor);
     this.selfPos.set(x, gy, z);
+    this.moveState.x = x;
+    this.moveState.z = z;
+    this.moveState.vx = 0;
+    this.moveState.vz = 0;
+    this.moveState.accumulator = 0;
+    this.predictedClickPath.length = 0;
+    this.selfServerSnapAt = performance.now();
     this.updateWorldFloorVisibility();
-    this.snapGameplayCamera(x, gy, z);
+    // Preserve smooth camera Y glide on stair transitions (<12m horizontal), snap only on login/ship/respawn
+    if (!wasSameSelf || horizJump > 12) {
+      this.snapGameplayCamera(x, gy, z);
+    }
   }
 
   private autoAttackActive = false;
@@ -2259,12 +2753,37 @@ export class GameEngine {
     }
   }
 
-  public showMoveMarker(x: number, z: number) {
+  public startClickMovePrediction(x: number, z: number) {
     const gx = THREE.MathUtils.clamp(x, WORLD_MIN_X + 6, WORLD_MAX_X - 6);
     const gz = THREE.MathUtils.clamp(z, WORLD_MIN_Z + 6, WORLD_MAX_Z - 6);
     this.moveMarkerRing.position.set(gx, groundHeightAt(gx, gz, this.selfFloor) + 0.08, gz);
     this.moveMarkerRing.visible = true;
     this.moveMarkerTimer = 2.4;
+    if (!isWalkableWorld(gx, gz, this.selfFloor)) {
+      return;
+    }
+    const localPath = findPathWorld(this.selfPos.x, this.selfPos.z, gx, gz, 1200, this.selfFloor);
+    if (localPath.length > 0) {
+      this.predictedClickPath = reconcileServerClickPath(this.selfPos.x, this.selfPos.z, localPath);
+    } else if (Math.hypot(gx - this.selfPos.x, gz - this.selfPos.z) > 0.2) {
+      this.predictedClickPath = [{ x: gx, z: gz }];
+    }
+  }
+
+  public setServerClickPath(path: readonly MovementPoint[], rejected?: string) {
+    if (rejected || !path || path.length === 0) {
+      this.predictedClickPath.length = 0;
+      return;
+    }
+    this.predictedClickPath = reconcileServerClickPath(this.selfPos.x, this.selfPos.z, path);
+  }
+
+  public clearPredictedClickPath() {
+    this.predictedClickPath.length = 0;
+  }
+
+  public showMoveMarker(x: number, z: number) {
+    this.startClickMovePrediction(x, z);
   }
 
   public setHasteActive(active: boolean) {
@@ -2359,11 +2878,13 @@ export class GameEngine {
     lootBags?: WorldLootBag[]
   ) {
     const wallNow = Date.now();
+    const snapNow = performance.now();
     _seenPlayers.clear();
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
       _seenPlayers.add(p.id);
       const isSelf = p.id === this.selfId;
+      const pFloor = normalizeFloor(p.floor);
       let entry = this.playerRigs.get(p.id);
       if (!entry || !equipMatches(entry.data, p)) {
         const equipSig = buildEquipSig(p);
@@ -2372,6 +2893,8 @@ export class GameEngine {
         const prevRotY = entry ? entry.rig.group.rotation.y : p.rotY;
         const prevHp = entry ? entry.rig.lastHp : p.hp;
         const prevStepIdx = entry ? entry.lastStepIndex : 0;
+        const prevSnapshots = entry ? entry.snapshots : null;
+        const prevAnimMoving = entry ? entry.animMoving : false;
         if (entry) {
           if (isSelf && prevData) {
             const changedSlot =
@@ -2419,18 +2942,22 @@ export class GameEngine {
         if (prevPos) {
           rig.group.position.copy(prevPos);
         } else {
-          rig.group.position.set(p.x, groundHeightAt(p.x, p.z, normalizeFloor(p.floor)), p.z);
+          rig.group.position.set(p.x, groundHeightAt(p.x, p.z, pFloor), p.z);
         }
         rig.group.rotation.y = prevRotY;
         const shadowsOn = this.renderer.shadowMap.enabled;
         if (!shadowsOn) setRigShadowCasting(rig, false);
         this.scene.add(rig.group);
         this.registerCsmMaterials(rig.group);
+        const snapshots = prevSnapshots ?? new EntitySnapshotBuffer();
+        snapshots.push(snapNow, p.x, p.z, p.rotY, pFloor, Boolean(p.moving));
         entry = {
           rig,
           data: p,
           equipSig,
-          speed: 0,
+          speed: entry ? entry.speed : 0,
+          animMoving: prevAnimMoving,
+          snapshots,
           shadowsActive: shadowsOn,
           animAccumDt: 0,
           animTickOffset: this.entityOffsetSeed++ & 3,
@@ -2447,16 +2974,25 @@ export class GameEngine {
         }
         entry.rig.lastHp = p.hp;
         entry.data = p;
+        if (!isSelf) {
+          entry.snapshots.push(snapNow, p.x, p.z, p.rotY, pFloor, Boolean(p.moving));
+        }
       }
 
       if (isSelf) {
-        const nextFloor = normalizeFloor(p.floor);
-        if (nextFloor !== this.selfFloor) {
-          this.setFloor(nextFloor);
+        this.selfServerSnapAt = snapNow;
+        if (pFloor !== this.selfFloor) {
+          this.setFloor(pFloor);
         }
         const drift = Math.hypot(p.x - this.selfPos.x, p.z - this.selfPos.z);
-        if (drift > 8.5) {
+        if (drift > 10.5) {
           this.selfPos.set(p.x, groundHeightAt(p.x, p.z, this.selfFloor), p.z);
+          this.moveState.x = p.x;
+          this.moveState.z = p.z;
+          this.moveState.vx = 0;
+          this.moveState.vz = 0;
+          this.moveState.rotY = p.rotY;
+          this.predictedClickPath.length = 0;
         }
         this.selfSpeedBonus = p.hasteUntil > wallNow;
         this.selfSlowed = Boolean(p.conditions && p.conditions.length > 0 && p.conditions.some((c) => c.id === 'slow'));
@@ -2496,6 +3032,8 @@ export class GameEngine {
         if (!shadowsOn) setRigShadowCasting(rig, false);
         this.scene.add(rig.group);
         this.registerCsmMaterials(rig.group);
+        const snapshots = new EntitySnapshotBuffer();
+        snapshots.push(snapNow, m.x, m.z, m.rotY, mFloor, m.state === 'chase');
         entry = {
           rig,
           data: m,
@@ -2503,6 +3041,8 @@ export class GameEngine {
           lodKey2: `${m.templateId}__2`,
           deathTimer: m.state === 'dead' ? 2.0 : 0,
           speed: 0,
+          animMoving: false,
+          snapshots,
           shadowsActive: shadowsOn,
           animAccumDt: 0,
           animTickOffset: this.entityOffsetSeed++ & 3,
@@ -2527,19 +3067,35 @@ export class GameEngine {
           this.forceShadowUpdate = true;
           if (mFloor === this.selfFloor) {
             soundEngine.playMonsterDeath(m.templateId, m.x, m.z);
+            this.bloodDecals.spawn(
+              m.templateId,
+              m.x,
+              groundHeightAt(m.x, m.z, mFloor),
+              m.z,
+              mFloor,
+              true,
+              this.getBloodMode()
+            );
           }
         } else if (wasDead && !isDead) {
           // Respawn cleanly
           entry.deathTimer = 0;
           entry.rig.deathAnim = 0;
+          entry.speed = 0;
+          entry.animMoving = false;
           entry.knockbackX = 0;
           entry.knockbackZ = 0;
           entry.hitStopTimer = 0;
           entry.rig.body.rotation.set(0, 0, 0);
           entry.rig.body.position.set(0, 0, 0);
+          entry.rig.body.scale.setScalar(entry.rig.baseScale);
           entry.rig.group.position.set(m.x, groundHeightAt(m.x, m.z, mFloor), m.z);
+          entry.rig.group.rotation.y = m.rotY;
           entry.rig.group.visible = mFloor === this.selfFloor;
+          entry.snapshots.reset(snapNow, m.x, m.z, m.rotY, mFloor, false);
           this.forceShadowUpdate = true;
+        } else if (!isDead) {
+          entry.snapshots.push(snapNow, m.x, m.z, m.rotY, mFloor, m.state === 'chase');
         }
         entry.rig.lastHp = m.hp;
         entry.data = m;
@@ -2721,6 +3277,15 @@ export class GameEngine {
           entry.knockbackZ = nz * kbDist;
           if (heavy) entry.hitStopTimer = 0.054;
           soundEngine.playMonsterHurt(entry.data.templateId, fx.toX, fx.toZ);
+          this.bloodDecals.spawn(
+            entry.data.templateId,
+            entry.rig.group.position.x,
+            groundHeightAt(entry.rig.group.position.x, entry.rig.group.position.z, this.selfFloor),
+            entry.rig.group.position.z,
+            this.selfFloor,
+            false,
+            this.getBloodMode()
+          );
           break;
         }
       }
@@ -2841,16 +3406,44 @@ export class GameEngine {
   };
 
   private triggerAttackerSwing(fx: CombatEffectEvent) {
-    for (const entry of this.playerRigs.values()) {
-      if (Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ) < 1.6) {
-        entry.rig.attackAnim = 1.0;
-        entry.rig.attackVariant = ((entry.rig.attackVariant ?? 0) + 1) & 1;
+    const checkPlayers = fx.combatSource !== 'monster_hit';
+    const checkMonsters = fx.combatSource !== 'player_hit';
+    let bestPlayer: { rig: AnimatedActorRig } | null = null;
+    let bestPlayerDist = 3.2;
+    if (checkPlayers) {
+      for (const entry of this.playerRigs.values()) {
+        if (normalizeFloor(entry.data.floor) !== this.selfFloor || entry.data.hp <= 0) continue;
+        const d = Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ);
+        if (d < bestPlayerDist) {
+          bestPlayerDist = d;
+          bestPlayer = entry;
+        }
+      }
+      if (bestPlayer) {
+        bestPlayer.rig.attackAnim = 1.0;
+        bestPlayer.rig.attackVariant = ((bestPlayer.rig.attackVariant ?? 0) + 1) & 1;
       }
     }
-    for (const entry of this.monsterRigs.values()) {
-      if (Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ) < 1.8) {
-        entry.rig.attackAnim = 1.0;
-        entry.rig.attackVariant = ((entry.rig.attackVariant ?? 0) + 1) & 1;
+    if (checkMonsters) {
+      let bestMonster: { rig: AnimatedActorRig; data: NetworkMonster } | null = null;
+      let bestMonsterDist = 3.4;
+      for (const entry of this.monsterRigs.values()) {
+        if (normalizeFloor(entry.data.floor) !== this.selfFloor || entry.data.state === 'dead') continue;
+        if (fx.attackerTemplateId && entry.data.templateId !== fx.attackerTemplateId) continue;
+        const d = Math.hypot(entry.rig.group.position.x - fx.fromX, entry.rig.group.position.z - fx.fromZ);
+        if (d < bestMonsterDist) {
+          bestMonsterDist = d;
+          bestMonster = entry;
+        }
+      }
+      if (bestMonster) {
+        bestMonster.rig.attackAnim = 1.0;
+        bestMonster.rig.attackVariant = ((bestMonster.rig.attackVariant ?? 0) + 1) & 1;
+        soundEngine.playMonsterAttack(
+          bestMonster.data.templateId,
+          bestMonster.rig.group.position.x,
+          bestMonster.rig.group.position.z
+        );
       }
     }
   }
@@ -2924,12 +3517,16 @@ export class GameEngine {
         this.applyTargetHitReaction(fx, isSelfSource, isSelfTarget);
         this.pushFloatingCombatText(fx, toY);
       } else {
-        // Physical melee / distance basic hit or monster hit
+        // Physical melee swing begins immediately, then impact VFX/SFX/hit-flash fire on the strike apex (~95ms)
         this.triggerAttackerSwing(fx);
-        this.vfx.spawnImpactBurst(fx, toGroundY, toY, aimYaw);
-        soundEngine.playCombatEffect(fx, isSelfSource, isSelfTarget);
-        this.applyTargetHitReaction(fx, isSelfSource, isSelfTarget);
-        this.pushFloatingCombatText(fx, toY);
+        this.pendingMeleeImpacts.push({
+          remainingS: 0.095,
+          floor: fxFloor,
+          fx,
+          toY,
+          toGroundY,
+          aimYaw,
+        });
       }
     }
   }
@@ -2986,8 +3583,7 @@ export class GameEngine {
       const pt = groundHits[0].point;
       const gx = THREE.MathUtils.clamp(pt.x, WORLD_MIN_X + 6, WORLD_MAX_X - 6);
       const gz = THREE.MathUtils.clamp(pt.z, WORLD_MIN_Z + 6, WORLD_MAX_Z - 6);
-      this.moveMarkerRing.position.set(gx, groundHeightAt(gx, gz, this.selfFloor) + 0.08, gz);
-      this.moveMarkerRing.visible = true;
+      this.startClickMovePrediction(gx, gz);
       this.moveMarkerTimer = 1.4;
       this.callbacks.onGroundClick(gx, gz);
     }
@@ -3031,6 +3627,8 @@ export class GameEngine {
   private onContextRestored = () => {
     this.contextLost = false;
     this.timer.reset();
+    this.forceShadowUpdate = !this.safeModeActive && this.renderer.shadowMap.enabled;
+    this.renderActiveFrame();
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -3042,6 +3640,12 @@ export class GameEngine {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code);
+  };
+
+  private onWindowBlur = () => {
+    this.keys.clear();
+    this.joyX = 0;
+    this.joyY = 0;
   };
 
   private onTouchStart = (e: TouchEvent) => {
@@ -3106,17 +3710,75 @@ export class GameEngine {
   };
 
   private onMouseMove = (e: MouseEvent) => {
-    if (this.mouseDownButton === null) return;
-    const dx = e.clientX - this.lastDragX;
-    if (Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY) > 8) {
-      this.dragMoved = true;
+    if (this.mouseDownButton !== null) {
+      const dx = e.clientX - this.lastDragX;
+      if (Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY) > 8) {
+        this.dragMoved = true;
+      }
+      if (this.dragMoved && this.showcaseActive) {
+        this.showcaseAngle -= dx * 0.008;
+      }
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+      return;
     }
-    if (this.dragMoved && this.showcaseActive) {
-      this.showcaseAngle -= dx * 0.008;
+
+    // Lightweight throttled hover detection for "Show on Hover" nameplates
+    if (this.showcaseActive || this.nameplateSettings.mode === 'off') {
+      this.hoveredEntityId = null;
+      return;
     }
-    this.lastDragX = e.clientX;
-    this.lastDragY = e.clientY;
+    const now = performance.now();
+    if (now - this.lastHoverCastAt < 65) return;
+    this.lastHoverCastAt = now;
+    this.hoveredEntityId = this.pickHoveredEntityId(e.clientX, e.clientY);
   };
+
+  private onMouseLeave = () => {
+    this.hoveredEntityId = null;
+  };
+
+  private pickHoveredEntityId(clientX: number, clientY: number): string | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return null;
+    }
+    _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_rayMouse, this.camera);
+    this.raycaster.layers.set(1);
+    const targets = this.rayTargets;
+    targets.length = 0;
+    for (const m of this.monsterRigs.values()) {
+      if (m.data.state !== 'dead' && normalizeFloor(m.data.floor) === this.selfFloor && m.rig.group.visible) {
+        targets.push(m.rig.hitProxy);
+      }
+    }
+    for (const p of this.playerRigs.values()) {
+      if (p.data.id !== this.selfId && normalizeFloor(p.data.floor) === this.selfFloor && p.rig.group.visible) {
+        targets.push(p.rig.hitProxy);
+      }
+    }
+    for (const npc of this.world.npcHitProxies) {
+      const npcFloor = NPC_FLOOR_BY_ID.get(npc.userData.entityId) ?? 0;
+      if (npcFloor === this.selfFloor) {
+        targets.push(npc);
+      }
+    }
+    if (targets.length === 0) return null;
+    const hits = this.raycaster.intersectObjects(targets, false);
+    if (hits.length > 0 && hits[0].object.userData?.entityId) {
+      return String(hits[0].object.userData.entityId);
+    }
+    return null;
+  }
 
   private onMouseUp = (e: MouseEvent) => {
     if (this.mouseDownButton === null) return;
@@ -3144,6 +3806,7 @@ export class GameEngine {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     dom.addEventListener('webglcontextlost', this.onContextLost);
     dom.addEventListener('webglcontextrestored', this.onContextRestored);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -3152,6 +3815,7 @@ export class GameEngine {
     dom.addEventListener('touchmove', this.onTouchMove, { passive: true });
     dom.addEventListener('touchend', this.onTouchEnd, { passive: true });
     dom.addEventListener('mousedown', this.onMouseDown);
+    dom.addEventListener('mouseleave', this.onMouseLeave);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
   }
@@ -3208,24 +3872,136 @@ export class GameEngine {
       }
     }
 
-    // 2. Death Collapse state (natural knee-buckle collapse)
+    // 2. Death Collapse state (per-species distinctive death choreography)
     if (isDead) {
       rig.deathAnim = Math.min(1, rig.deathAnim + dt * 2.2);
       const ease = 1 - Math.pow(1 - rig.deathAnim, 3);
-      rig.body.rotation.x = -ease * 1.42;
-      rig.body.rotation.z = ease * 0.25;
-      rig.body.position.y = -ease * 0.42;
-      if (rig.leftLeg) rig.leftLeg.rotation.x += (-0.35 * ease - rig.leftLeg.rotation.x) * blendDamp;
-      if (rig.rightLeg) rig.rightLeg.rotation.x += (-0.25 * ease - rig.rightLeg.rotation.x) * blendDamp;
-      if (rig.leftKnee) rig.leftKnee.rotation.x += (0.55 * ease - rig.leftKnee.rotation.x) * blendDamp;
-      if (rig.rightKnee) rig.rightKnee.rotation.x += (0.42 * ease - rig.rightKnee.rotation.x) * blendDamp;
-      if (rig.leftArm) rig.leftArm.rotation.x += (-0.8 * ease - rig.leftArm.rotation.x) * blendDamp;
-      if (rig.rightArm) rig.rightArm.rotation.x += (-0.6 * ease - rig.rightArm.rotation.x) * blendDamp;
+      const sp = rig.speciesAnim;
+      if (sp === 'spider') {
+        // Flip & curl legs inward onto carapace back
+        rig.body.rotation.z = ease * 2.85;
+        rig.body.rotation.x = -ease * 0.25;
+        rig.body.position.y = ease * 0.12;
+        if (rig.leftLeg) rig.leftLeg.rotation.z += (-0.75 * ease - rig.leftLeg.rotation.z) * blendDamp;
+        if (rig.rightLeg) rig.rightLeg.rotation.z += (0.75 * ease - rig.rightLeg.rotation.z) * blendDamp;
+        if (rig.leftArm) rig.leftArm.rotation.x += (0.8 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (0.8 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'rat') {
+        // Roll abruptly sideways with tail going slack
+        rig.body.rotation.z = ease * 1.42;
+        rig.body.rotation.x = -ease * 0.35;
+        rig.body.position.y = -ease * 0.24;
+        if (rig.head) rig.head.rotation.x += (0.35 * ease - rig.head.rotation.x) * blendDamp;
+        if (rig.tail) rig.tail.rotation.y += (0.45 * ease - rig.tail.rotation.y) * blendDamp;
+      } else if (sp === 'wolf') {
+        // Collapse sideways onto ribs with tucked tail
+        rig.body.rotation.z = -ease * 1.48;
+        rig.body.rotation.x = -ease * 0.18;
+        rig.body.position.y = -ease * 0.34;
+        if (rig.tail) rig.tail.rotation.x += (-0.42 * ease - rig.tail.rotation.x) * blendDamp;
+      } else if (sp === 'skeleton') {
+        // Scatter into a collapsed bone pile
+        rig.body.rotation.x = -ease * 1.48;
+        rig.body.position.y = -ease * 0.68;
+        if (rig.leftLeg) rig.leftLeg.rotation.z += (0.55 * ease - rig.leftLeg.rotation.z) * blendDamp;
+        if (rig.rightLeg) rig.rightLeg.rotation.z += (-0.55 * ease - rig.rightLeg.rotation.z) * blendDamp;
+        if (rig.leftArm) rig.leftArm.rotation.z += (1.05 * ease - rig.leftArm.rotation.z) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.z += (-1.05 * ease - rig.rightArm.rotation.z) * blendDamp;
+      } else if (sp === 'mummy') {
+        // Stiffly topple straight backward like a wrapped tomb statue
+        rig.body.rotation.x = ease * 1.46;
+        rig.body.rotation.z = ease * 0.12;
+        rig.body.position.y = -ease * 0.36;
+        if (rig.leftArm) rig.leftArm.rotation.x += (-0.35 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.25 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'demon') {
+        // Drop to knees, fold wings inward, slam chest-first
+        rig.body.rotation.x = -ease * 1.38;
+        rig.body.position.y = -ease * 0.48;
+        if (rig.wings) {
+          rig.wings[0].rotation.z += (-1.15 * ease - rig.wings[0].rotation.z) * blendDamp;
+          rig.wings[1].rotation.z += (1.15 * ease - rig.wings[1].rotation.z) * blendDamp;
+        }
+        if (rig.leftArm) rig.leftArm.rotation.x += (-0.9 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.5 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'orc') {
+        // Stagger back briefly before face-planting forward
+        const orcPitch = ease < 0.32 ? (ease / 0.32) * 0.28 : 0.28 - ((ease - 0.32) / 0.68) * 1.72;
+        rig.body.rotation.x = orcPitch;
+        rig.body.rotation.z = ease * 0.34;
+        rig.body.position.y = -Math.max(0, ease - 0.2) * 0.52;
+        if (rig.leftArm) rig.leftArm.rotation.z += (0.55 * ease - rig.leftArm.rotation.z) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.85 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'troll' || sp === 'giant') {
+        // Heavy timber collapse onto belly
+        rig.body.rotation.x = -ease * 1.44;
+        rig.body.position.y = -ease * (sp === 'giant' ? 0.58 : 0.5);
+        if (rig.leftArm) rig.leftArm.rotation.x += (-0.95 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.95 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'crab' || sp === 'beetle' || sp === 'scorpion') {
+        // Flipped armored carapace death with curled legs & slack tail/pincers
+        rig.body.rotation.z = ease * (sp === 'scorpion' ? 2.45 : 2.95);
+        rig.body.rotation.x = -ease * 0.22;
+        rig.body.position.y = ease * 0.14;
+        if (rig.leftLeg) rig.leftLeg.rotation.z += (-0.65 * ease - rig.leftLeg.rotation.z) * blendDamp;
+        if (rig.rightLeg) rig.rightLeg.rotation.z += (0.65 * ease - rig.rightLeg.rotation.z) * blendDamp;
+        if (rig.tail && sp === 'scorpion') rig.tail.rotation.x += (-0.85 * ease - rig.tail.rotation.x) * blendDamp;
+      } else if (sp === 'worm' || sp === 'slime') {
+        // Deflate flat into the mud/sand
+        rig.body.scale.set(
+          rig.baseScale * (1 + ease * 0.42),
+          rig.baseScale * Math.max(0.22, 1 - ease * 0.78),
+          rig.baseScale * (1 + ease * 0.42)
+        );
+        rig.body.position.y = -ease * 0.18;
+      } else if (sp === 'dragon' || sp === 'sphinx') {
+        // Winged beast crashes onto side with splayed neck & wings
+        rig.body.rotation.z = ease * 1.48;
+        rig.body.rotation.x = -ease * 0.18;
+        rig.body.position.y = -ease * 0.42;
+        if (rig.wings) {
+          rig.wings[0].rotation.z += (-0.85 * ease - rig.wings[0].rotation.z) * blendDamp;
+          rig.wings[1].rotation.z += (0.85 * ease - rig.wings[1].rotation.z) * blendDamp;
+        }
+        if (rig.head) rig.head.rotation.x += (0.35 * ease - rig.head.rotation.x) * blendDamp;
+      } else if (sp === 'kraken') {
+        // Mantle sinks flat while tentacles sprawl outward
+        rig.body.position.y = -ease * 0.65;
+        rig.body.rotation.x = ease * 0.55;
+        if (rig.leftArm) rig.leftArm.rotation.z += (-0.85 * ease - rig.leftArm.rotation.z) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.z += (0.85 * ease - rig.rightArm.rotation.z) * blendDamp;
+      } else if (sp === 'wraith' || sp === 'caster' || sp === 'pharaoh') {
+        // Arcane collapse down into robes/shroud
+        rig.body.rotation.x = ease * 1.38;
+        rig.body.rotation.z = ease * 0.24;
+        rig.body.position.y = -ease * 0.52;
+        if (rig.leftArm) rig.leftArm.rotation.x += (-0.55 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.65 * ease - rig.rightArm.rotation.x) * blendDamp;
+      } else if (sp === 'golem' || sp === 'minotaur') {
+        // Shattering / horn-first forward slam
+        rig.body.rotation.x = -ease * 1.48;
+        rig.body.rotation.z = -ease * 0.16;
+        rig.body.position.y = -ease * 0.52;
+        if (rig.leftArm) rig.leftArm.rotation.z += (0.72 * ease - rig.leftArm.rotation.z) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.z += (-0.72 * ease - rig.rightArm.rotation.z) * blendDamp;
+      } else {
+        rig.body.rotation.x = -ease * 1.42;
+        rig.body.rotation.z = ease * 0.25;
+        rig.body.position.y = -ease * 0.42;
+        if (rig.leftLeg) rig.leftLeg.rotation.x += (-0.35 * ease - rig.leftLeg.rotation.x) * blendDamp;
+        if (rig.rightLeg) rig.rightLeg.rotation.x += (-0.25 * ease - rig.rightLeg.rotation.x) * blendDamp;
+        if (rig.leftKnee) rig.leftKnee.rotation.x += (0.55 * ease - rig.leftKnee.rotation.x) * blendDamp;
+        if (rig.rightKnee) rig.rightKnee.rotation.x += (0.42 * ease - rig.rightKnee.rotation.x) * blendDamp;
+        if (rig.leftArm) rig.leftArm.rotation.x += (-0.8 * ease - rig.leftArm.rotation.x) * blendDamp;
+        if (rig.rightArm) rig.rightArm.rotation.x += (-0.6 * ease - rig.rightArm.rotation.x) * blendDamp;
+      }
       return;
     }
 
     if (rig.deathAnim > 0) {
       rig.deathAnim = Math.max(0, rig.deathAnim - dt * 4.0);
+    }
+    if (Math.abs(rig.body.rotation.x) > 0.0005 || Math.abs(rig.body.rotation.z) > 0.0005) {
       rig.body.rotation.x *= 1 - blendDamp;
       rig.body.rotation.z *= 1 - blendDamp;
     }
@@ -3275,6 +4051,8 @@ export class GameEngine {
         ? Math.sin(rig.animPhase + 0.85) * strideAmp
         : isArachnid
         ? Math.sin(rig.animPhase + Math.PI) * strideAmp
+        : rig.speciesAnim === 'mummy'
+        ? -Math.sin(rig.animPhase + 0.45) * strideAmp * 0.58
         : -stride;
       rig.rightLeg.rotation.x += (rightTarget - rig.rightLeg.rotation.x) * blendDamp;
       if (isArachnid) {
@@ -3295,11 +4073,12 @@ export class GameEngine {
       rig.rightKnee.rotation.x += (rKneeTarget - rig.rightKnee.rotation.x) * blendDamp;
     }
 
-    // Torso lean & archetype squash/stretch/sway + attack variant twist
+    // Torso lean & archetype/species squash/stretch/sway + attack variant twist
+    const sp = rig.speciesAnim;
     const atkSin = rig.attackAnim > 0 ? Math.sin(rig.attackAnim * Math.PI) : 0;
     const atkSlash = rig.attackAnim > 0 ? Math.sin((1 - rig.attackAnim) * Math.PI * 1.15) : 0;
     if (rig.torso) {
-      const targetTorsoX = isQuad
+      let targetTorsoX = isQuad
         ? Math.sin(rig.animPhase) * 0.1 * rig.moveBlend - hitRecoil * 0.18 + atkSin * (atkVariant === 1 ? 0.14 : 0.24)
         : isArachnid
         ? Math.sin(rig.animPhase * 2) * 0.05 * rig.moveBlend - hitRecoil * 0.14 + atkSin * 0.28
@@ -3308,7 +4087,7 @@ export class GameEngine {
         : isSlime
         ? rig.moveBlend * 0.18 - hitRecoil * 0.24 + atkSin * 0.32
         : rig.runBlend * 0.15 + rig.moveBlend * 0.04 - hitRecoil * 0.22 + (rig.vocation ? atkSin * 0.11 : atkSin * (atkVariant === 1 ? 0.14 : 0.26));
-      const targetTorsoY = isQuad
+      let targetTorsoY = isQuad
         ? Math.cos(rig.animPhase) * 0.08 * rig.moveBlend + (atkVariant === 1 ? atkSin * 0.28 : 0)
         : isHover
         ? Math.sin(time * 1.6) * 0.08
@@ -3319,8 +4098,61 @@ export class GameEngine {
         : rig.vocation === 'paladin'
         ? -atkSin * 0.38
         : Math.sin(rig.animPhase) * 0.06 * rig.moveBlend + (rig.attackAnim > 0 ? (atkVariant === 1 ? -0.42 : 0.16) * atkSin : 0);
+      let targetTorsoZ = 0;
+
+      if (sp === 'spider' || sp === 'beetle') {
+        // Threatening rear-up windup before slam during attack + stalking weave
+        const rearBack = rig.attackAnim > 0.52 ? -Math.sin(((rig.attackAnim - 0.52) / 0.48) * Math.PI) * 0.46 : atkSlash * 0.34;
+        targetTorsoX = Math.sin(rig.animPhase * 2) * 0.07 * rig.moveBlend - hitRecoil * 0.16 + rearBack;
+        targetTorsoZ = Math.cos(rig.animPhase) * 0.08 * rig.moveBlend;
+      } else if (sp === 'crab') {
+        // Side-to-side armored scuttle roll
+        targetTorsoZ = Math.sin(rig.animPhase) * 0.16 * rig.moveBlend;
+        targetTorsoX = -0.06 + atkSin * 0.24 - hitRecoil * 0.14;
+      } else if (sp === 'scorpion') {
+        // Low coiled desert ambush stance with lunge forward
+        targetTorsoX = -0.04 + rig.moveBlend * 0.08 + atkSin * 0.32 - hitRecoil * 0.16;
+        targetTorsoZ = Math.sin(rig.animPhase) * 0.09 * rig.moveBlend;
+      } else if (sp === 'worm') {
+        // Serpentine burrowing weave
+        targetTorsoY = Math.sin(time * 3.8 + rig.animPhase * 1.4) * (0.14 + rig.moveBlend * 0.22);
+        targetTorsoX = Math.cos(time * 3.8 + rig.animPhase * 1.4) * 0.12 * rig.moveBlend + atkSin * 0.42 - hitRecoil * 0.18;
+      } else if (sp === 'troll' || sp === 'giant') {
+        // Heavy weight shift idle & lumbering ground-shaking roll on walk
+        targetTorsoZ = Math.sin(time * 1.35) * 0.065 * (1 - rig.moveBlend * 0.4) + Math.cos(rig.animPhase) * 0.12 * rig.moveBlend;
+        targetTorsoX = (sp === 'giant' ? 0.04 : 0.08) + rig.moveBlend * 0.12 - hitRecoil * 0.14 + atkSlash * 0.38;
+      } else if (sp === 'golem') {
+        // Rigid heavy piston-like stone rotation
+        targetTorsoZ = Math.cos(rig.animPhase) * 0.075 * rig.moveBlend;
+        targetTorsoY = Math.sin(rig.animPhase) * 0.12 * rig.moveBlend + (rig.attackAnim > 0 ? atkSin * 0.45 : 0);
+      } else if (sp === 'minotaur') {
+        // Bull-headed lowering charge lean
+        targetTorsoX = 0.08 + rig.moveBlend * 0.2 + atkSin * 0.46 - hitRecoil * 0.14;
+        targetTorsoZ = Math.cos(rig.animPhase) * 0.08 * rig.moveBlend;
+      } else if (sp === 'goblin' || sp === 'lizard') {
+        // Crouched darting scavenger hunch
+        targetTorsoX = 0.16 + rig.moveBlend * 0.14 + atkSlash * 0.32 - hitRecoil * 0.18;
+        targetTorsoY = Math.sin(rig.animPhase) * 0.14 * rig.moveBlend;
+      } else if (sp === 'caster' || sp === 'pharaoh' || sp === 'wraith') {
+        // Regally upright spellcasting poise with subtle surge on attack
+        targetTorsoX = -0.04 + rig.moveBlend * 0.1 + atkSin * 0.22 - hitRecoil * 0.14;
+        targetTorsoZ = Math.sin(time * 1.8) * 0.045;
+      } else if (sp === 'orc') {
+        // Heavy rolling battle swagger + torso cleave twist
+        targetTorsoZ = Math.cos(rig.animPhase) * 0.085 * rig.moveBlend;
+        targetTorsoY = Math.sin(rig.animPhase) * 0.09 * rig.moveBlend + (rig.attackAnim > 0 ? (0.45 - rig.attackAnim) * atkSin * -0.75 : 0);
+      } else if (sp === 'mummy') {
+        // Asymmetric limping tomb shamble sway
+        targetTorsoZ = 0.1 * rig.moveBlend + Math.sin(rig.animPhase) * 0.085 * rig.moveBlend + Math.sin(time * 1.5) * 0.045;
+        targetTorsoX = 0.09 + rig.moveBlend * 0.14 - hitRecoil * 0.14 + atkSin * 0.28;
+      } else if (sp === 'demon') {
+        // Upright menacing hover lean & diving cleave pitch
+        targetTorsoX = -0.05 + rig.moveBlend * 0.14 - hitRecoil * 0.14 + atkSlash * 0.36;
+      }
+
       rig.torso.rotation.x += (targetTorsoX - rig.torso.rotation.x) * blendDamp;
       rig.torso.rotation.y += (targetTorsoY - rig.torso.rotation.y) * blendDamp;
+      rig.torso.rotation.z += (targetTorsoZ - rig.torso.rotation.z) * blendDamp;
 
       if (isSlime) {
         const pulse = Math.sin(time * 4.2 + rig.animPhase * 1.35);
@@ -3330,27 +4162,89 @@ export class GameEngine {
       } else if (isKraken) {
         const mantlePulse = Math.sin(time * 2.8);
         rig.torso.scale.set(1 + mantlePulse * 0.045, 1 - mantlePulse * 0.04, 1 + mantlePulse * 0.045);
+      } else if (sp === 'spider' || sp === 'beetle') {
+        const abdPulse = Math.sin(time * 4.6) * 0.04;
+        rig.torso.scale.set(1 + abdPulse, 1 - abdPulse * 0.5, 1 + abdPulse);
+      } else if (!rig.vocation) {
+        const bAmp = isQuad ? 0.028 : 0.022;
+        rig.torso.scale.set(
+          1 + breath * bAmp * 0.72,
+          1 + breath * bAmp,
+          1 + breath * bAmp * 0.85
+        );
       } else {
-        rig.torso.scale.y = 1 + breath * (isQuad ? 0.025 : 0.014);
+        rig.torso.scale.y = 1 + breath * (isQuad ? 0.025 : 0.018);
       }
     }
 
-    // Head subtle alive motion + predator/dragon weave + twitchy rodent sniffing when idle
+    // Head subtle alive motion + species-distinct idle/attack behaviors
     if (rig.head) {
       const idleFactor = 1 - rig.moveBlend;
-      const sniffPitch = isQuad
-        ? (Math.sin(time * 9.5) * 0.045 + Math.sin(time * 2.3) * 0.08) * idleFactor - rig.moveBlend * 0.08 + atkSin * 0.18
-        : isDragon
-        ? Math.sin(time * 2.6) * 0.05 + atkSin * 0.24
-        : breath * 0.018;
-      const sniffYaw = isQuad
-        ? Math.sin(time * 2.1) * 0.18 * idleFactor + Math.sin(time * 6.4) * 0.04 * idleFactor + (atkVariant === 1 ? atkSin * 0.24 : 0)
-        : isDragon
-        ? Math.sin(time * 1.9 + rig.animPhase * 0.25) * 0.14
-        : Math.sin(time * 1.1) * 0.055 * idleFactor;
-      const targetHeadX = -hitRecoil * 0.18 + sniffPitch;
+      let targetHeadX = -hitRecoil * 0.18 + breath * 0.018;
+      let targetHeadY = Math.sin(time * 1.1) * 0.055 * idleFactor;
+      let targetHeadZ = 0;
+
+      if (sp === 'rat' || sp === 'goblin') {
+        // Rapid twitchy nose-sniffing / cunning darts when idle, biting snap on attack
+        targetHeadX = (Math.sin(time * 11.5) * 0.065 + Math.sin(time * 2.7) * 0.09) * idleFactor - rig.moveBlend * 0.12 + atkSin * 0.34 - hitRecoil * 0.15;
+        targetHeadY = Math.sin(time * 2.4) * 0.24 * idleFactor + Math.sin(time * 7.8) * 0.07 * idleFactor;
+      } else if (sp === 'wolf' || sp === 'lizard') {
+        // Alert prowling scan idle + ferocious tear-shake during bite attack
+        targetHeadX = -rig.moveBlend * 0.14 + Math.sin(time * 2.1) * 0.05 * idleFactor + atkSin * 0.28 - hitRecoil * 0.15;
+        targetHeadY = Math.sin(time * 1.8) * 0.26 * idleFactor;
+        targetHeadZ = rig.attackAnim > 0 ? Math.sin(rig.attackAnim * Math.PI * 3) * 0.32 : 0;
+      } else if (sp === 'skeleton') {
+        // Jerky uncanny mechanical skull ticks when idle
+        const tick = Math.round(Math.sin(time * 2.2) * 2) * 0.12 * idleFactor;
+        targetHeadY = tick;
+        targetHeadZ = Math.round(Math.cos(time * 1.7) * 1.5) * 0.05 * idleFactor;
+      } else if (sp === 'spider' || sp === 'crab' || sp === 'beetle' || sp === 'scorpion') {
+        targetHeadX = Math.sin(time * 6.5) * 0.08 * idleFactor + atkSin * 0.38;
+        targetHeadY = Math.cos(time * 3.1) * 0.14 * idleFactor;
+      } else if (sp === 'minotaur') {
+        // Bull snort head nod idle + lowered gore thrust on attack
+        targetHeadX = Math.sin(time * 2.4) * 0.08 * idleFactor + atkSin * 0.45;
+        targetHeadY = Math.sin(time * 1.2) * 0.16 * idleFactor;
+      } else if (sp === 'mummy') {
+        targetHeadZ = -0.14 * (1 - atkSin);
+        targetHeadX = 0.06 + atkSin * 0.26;
+      } else if (sp === 'sphinx') {
+        // Regally calm desert sphinx gaze
+        targetHeadY = Math.sin(time * 0.85) * 0.18 * idleFactor;
+        targetHeadX = breath * 0.02 + atkSin * 0.24;
+      } else if (sp === 'worm') {
+        targetHeadX = Math.sin(time * 4.5) * 0.18 + atkSin * 0.52;
+        targetHeadY = Math.cos(time * 3.4) * 0.22;
+      } else if (isQuad) {
+        targetHeadX = (Math.sin(time * 9.5) * 0.045 + Math.sin(time * 2.3) * 0.08) * idleFactor - rig.moveBlend * 0.08 + atkSin * 0.18 - hitRecoil * 0.18;
+        targetHeadY = Math.sin(time * 2.1) * 0.18 * idleFactor + Math.sin(time * 6.4) * 0.04 * idleFactor + (atkVariant === 1 ? atkSin * 0.24 : 0);
+      } else if (isDragon) {
+        targetHeadX = Math.sin(time * 2.6) * 0.05 + atkSin * 0.28 - hitRecoil * 0.18;
+        targetHeadY = Math.sin(time * 1.9 + rig.animPhase * 0.25) * 0.16;
+      }
+
       rig.head.rotation.x += (targetHeadX - rig.head.rotation.x) * blendDamp;
-      rig.head.rotation.y += (sniffYaw - rig.head.rotation.y) * blendDamp;
+      rig.head.rotation.y += (targetHeadY + (rig.realisticHeadYaw ?? 0) - rig.head.rotation.y) * blendDamp;
+      rig.head.rotation.z += (targetHeadZ - rig.head.rotation.z) * blendDamp;
+    }
+
+    // Secondary motion for realistic boss halos, rotating auras, and swaying cloth banners
+    if (rig.realisticExtras && rig.realisticExtras.length > 0) {
+      for (let ei = 0; ei < rig.realisticExtras.length; ei++) {
+        const ex = rig.realisticExtras[ei];
+        if (ex.name === 'realisticBossAura' || ex.name === 'realisticBossHalo') {
+          const spin = (ex.userData.spinSpeed as number) || 0.5;
+          ex.rotation.z += spin * dt;
+        } else if (ex.name === 'realisticCloth') {
+          if (ex.userData.baseRotX === undefined) {
+            ex.userData.baseRotX = ex.rotation.x;
+          }
+          const baseRotX = ex.userData.baseRotX as number;
+          ex.rotation.x =
+            baseRotX +
+            Math.sin(time * 2.8 + rig.animPhase) * (0.06 + rig.moveBlend * 0.14);
+        }
+      }
     }
 
     // Two-segment flowing cape wave
@@ -3371,20 +4265,46 @@ export class GameEngine {
       rig.cloakLower.rotation.x += (targetLowerCapeX - rig.cloakLower.rotation.x) * blendDamp;
     }
 
-    // Left shoulder + left elbow (two-bone arm swing / hind leg hock on quadrupeds / shield brace)
+    // Left shoulder + left elbow (two-bone arm swing / hind leg hock on quadrupeds / species stances)
     let targetLeftElbowX = isQuad
       ? -rig.moveBlend * Math.max(0, Math.cos(rig.animPhase + 0.3)) * 0.55
       : -0.18 - Math.max(0, -stride) * 0.42;
     let targetLeftHandX = 0;
     if (rig.leftArm) {
-      let targetLeftX = isQuad
-        ? -Math.sin(rig.animPhase + 0.3) * strideAmp
-        : isKraken
-        ? Math.sin(time * 2.4) * 0.18
-        : isHover
-        ? -0.22 + Math.sin(time * 2.4) * 0.08
-        : -stride * (0.64 + rig.runBlend * 0.22) - hitRecoil * 0.25;
+      let targetLeftX =
+        isQuad || isDragon
+          ? -Math.sin(rig.animPhase + 0.3) * strideAmp
+          : isKraken
+          ? Math.sin(time * 2.4) * 0.18
+          : isHover
+          ? -0.22 + Math.sin(time * 2.4) * 0.08
+          : -stride * (0.64 + rig.runBlend * 0.22) - hitRecoil * 0.25;
       let targetLeftZ = rig.vocation ? -0.06 : isKraken ? Math.cos(time * 2.1) * 0.14 : 0;
+
+      if (sp === 'spider' || sp === 'crab' || sp === 'scorpion') {
+        // Snapping pincers/chelicerae idle wave + double-claw snap on attack
+        targetLeftX = Math.sin(time * 5.2) * 0.16 - atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.72 : 0.55);
+        targetLeftZ = -0.14 - atkSin * 0.42;
+      } else if (sp === 'mummy') {
+        // Outstretched mummy curse-arm raised forward
+        targetLeftX = -0.82 + Math.sin(time * 2.2) * 0.1 - stride * 0.28 - atkSin * 0.48;
+        targetLeftZ = -0.08;
+      } else if (sp === 'troll' || sp === 'giant' || sp === 'golem') {
+        // Heavy hanging pendulum arm
+        targetLeftX = -0.12 - stride * 0.72 + Math.sin(time * 1.45) * 0.08;
+        targetLeftZ = -0.14;
+      } else if (sp === 'caster' || sp === 'pharaoh' || sp === 'wraith') {
+        targetLeftX = -0.45 + Math.sin(time * 2.0) * 0.1 - atkSin * 0.95;
+        targetLeftZ = -0.16;
+      } else if (sp === 'skeleton' && rig.attackAnim === 0) {
+        // Raised shield guard posture
+        targetLeftX = -0.58 - stride * 0.32;
+        targetLeftZ = 0.22;
+      } else if ((sp === 'orc' || sp === 'minotaur') && rig.attackAnim === 0) {
+        targetLeftX = -0.45 - stride * 0.38;
+        targetLeftZ = 0.18;
+      }
+
       if (rig.attackAnim > 0) {
         if (rig.vocation === 'paladin') {
           targetLeftX = -1.32 * atkSin;
@@ -3395,10 +4315,18 @@ export class GameEngine {
           targetLeftX = -0.52 * atkSin;
           targetLeftZ = 0.2 * atkSin;
           targetLeftElbowX = -0.92 * atkSin;
+        } else if (sp === 'skeleton') {
+          // Shield bash punch before sword cross-slash
+          targetLeftX = -1.28 * atkSin;
+          targetLeftZ = -0.15 * atkSin;
+          targetLeftElbowX = -0.45 * atkSin;
+        } else if (sp === 'troll') {
+          // Both massive arms haul overhead & smash
+          targetLeftX = rig.attackAnim > 0.48 ? -2.05 * atkSin : -1.85 * atkSlash + 0.55;
         } else if (isKraken) {
           targetLeftX = -0.78 * atkSin;
           targetLeftZ = -0.32 * atkSin;
-        } else if (!rig.vocation && !isQuad) {
+        } else if (!rig.vocation && !isQuad && sp !== 'spider') {
           targetLeftX = atkVariant === 1 ? -0.62 * atkSin : -1.05 * atkSin;
           targetLeftZ = 0.18 * atkSin;
           targetLeftElbowX = -0.78 * atkSin;
@@ -3414,20 +4342,40 @@ export class GameEngine {
       rig.leftHand.rotation.x += (targetLeftHandX - rig.leftHand.rotation.x) * blendDamp;
     }
 
-    // Right shoulder + right elbow (2 attack variants: overhead chop vs horizontal cross-slash)
+    // Right shoulder + right elbow
     let targetRightElbowX = isQuad
       ? -rig.moveBlend * Math.max(0, Math.cos(rig.animPhase + 1.15)) * 0.55
       : -0.22 - Math.max(0, stride) * 0.42;
     let targetRightHandX = 0;
     if (rig.rightArm) {
-      let targetRightX = isQuad
-        ? -Math.sin(rig.animPhase + 1.15) * strideAmp
-        : isKraken
-        ? -Math.sin(time * 2.4 + 1.4) * 0.18
-        : isHover
-        ? -0.28 + Math.cos(time * 2.4) * 0.08
-        : stride * (0.64 + rig.runBlend * 0.22) - hitRecoil * 0.2;
+      let targetRightX =
+        isQuad || isDragon
+          ? -Math.sin(rig.animPhase + 1.15) * strideAmp
+          : isKraken
+          ? -Math.sin(time * 2.4 + 1.4) * 0.18
+          : isHover
+          ? -0.28 + Math.cos(time * 2.4) * 0.08
+          : stride * (0.64 + rig.runBlend * 0.22) - hitRecoil * 0.2;
       let targetRightZ = rig.vocation ? 0.06 : isKraken ? -Math.cos(time * 2.1 + 1.4) * 0.14 : 0;
+
+      if (sp === 'spider' || sp === 'crab' || sp === 'scorpion') {
+        targetRightX = Math.cos(time * 5.2) * 0.16 - atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.76 : 0.55);
+        targetRightZ = 0.14 + atkSin * 0.42;
+      } else if (sp === 'mummy') {
+        targetRightX = -0.58 + Math.cos(time * 2.2) * 0.08 + stride * 0.25;
+        targetRightZ = 0.1;
+      } else if (sp === 'troll' || sp === 'giant' || sp === 'golem') {
+        targetRightX = -0.18 + stride * 0.72 + Math.cos(time * 1.45) * 0.08;
+        targetRightZ = 0.14;
+      } else if (sp === 'caster' || sp === 'pharaoh') {
+        // Raised staff/ankh arcane channel
+        targetRightX = -0.64 + Math.cos(time * 2.0) * 0.08 - atkSin * 1.15;
+        targetRightZ = 0.12;
+      } else if ((sp === 'orc' || sp === 'minotaur' || sp === 'lizard') && rig.attackAnim === 0) {
+        // Restless war-cleaver heft
+        targetRightX = -0.35 + Math.sin(time * 2.8) * 0.06 + stride * 0.55;
+      }
+
       if (rig.attackAnim > 0) {
         if (rig.vocation === 'knight') {
           if (atkVariant === 1) {
@@ -3449,10 +4397,26 @@ export class GameEngine {
           targetRightX = -1.32 * atkSin;
           targetRightZ = -0.12 * atkSin;
           targetRightElbowX = -0.45 * atkSin - 0.28;
+        } else if (sp === 'troll') {
+          // Colossal overhead stone maul windup & smash slam
+          targetRightX = rig.attackAnim > 0.45 ? -2.25 * atkSin : -2.05 * atkSlash + 0.62;
+          targetRightZ = -0.12 * atkSin;
+        } else if (sp === 'mummy') {
+          // Sweeping cursed khopesh cleave
+          targetRightX = -1.35 * atkSin;
+          targetRightZ = (0.75 - 1.55 * atkSlash) * atkSin;
+        } else if (sp === 'demon') {
+          // Overhead fiery runeblade slam
+          targetRightX = -1.95 * atkSlash + 0.35;
+          targetRightZ = -0.22 * atkSin;
+        } else if (sp === 'orc') {
+          targetRightX = -1.85 * atkSlash + 0.25;
+          targetRightZ = (0.55 - 1.15 * atkSlash) * atkSin;
+          targetRightElbowX = -0.52 * atkSin;
         } else if (isKraken) {
           targetRightX = -0.82 * atkSin;
           targetRightZ = 0.34 * atkSin;
-        } else if (!isQuad) {
+        } else if (!isQuad && sp !== 'spider') {
           if (atkVariant === 1) {
             targetRightX = -0.95 * atkSin;
             targetRightZ = (0.55 - 1.2 * atkSlash) * atkSin;
@@ -3487,23 +4451,55 @@ export class GameEngine {
       rig.drawnAmmo.position.z += (targetAmmoZ - rig.drawnAmmo.position.z) * blendDamp;
     }
 
-    // Wings & Tail for fantasy creatures
+    // Wings / Dangling Mummy Bandage Ribbons / Tails / Orc War-Banner
     if (rig.wings) {
-      const flapFreq = (isDragon ? 6.4 : 5.8) + rig.moveBlend * 3.0 + (rig.attackAnim > 0 ? 4.2 : 0);
-      const flap = Math.sin(time * flapFreq) * ((isDragon ? 0.44 : 0.36) + rig.moveBlend * 0.18);
-      rig.wings[0].rotation.z = flap;
-      rig.wings[1].rotation.z = -flap;
+      if (sp === 'mummy') {
+        const drag = 0.18 + rig.moveBlend * 0.42 + atkSin * 0.55;
+        const sway = Math.sin(time * 3.4 + rig.animPhase) * (0.14 + rig.moveBlend * 0.22);
+        rig.wings[0].rotation.x = drag + sway;
+        rig.wings[1].rotation.x = drag - sway;
+        rig.wings[0].rotation.z = 0.08 + sway * 0.4;
+        rig.wings[1].rotation.z = -0.08 - sway * 0.4;
+      } else if (sp === 'demon') {
+        const flapFreq = 5.4 + rig.moveBlend * 3.2 + (rig.attackAnim > 0 ? 5.5 : 0);
+        const flap = Math.sin(time * flapFreq) * (0.34 + rig.moveBlend * 0.22) - atkSin * 0.52;
+        rig.wings[0].rotation.z = flap;
+        rig.wings[1].rotation.z = -flap;
+      } else {
+        const flapFreq = (isDragon ? 6.4 : 5.8) + rig.moveBlend * 3.0 + (rig.attackAnim > 0 ? 4.2 : 0);
+        const flap = Math.sin(time * flapFreq) * ((isDragon ? 0.44 : 0.36) + rig.moveBlend * 0.18);
+        rig.wings[0].rotation.z = flap;
+        rig.wings[1].rotation.z = -flap;
+      }
     }
     if (rig.tail) {
-      const tailFreq = isQuad ? 5.2 + rig.moveBlend * 4.5 : isDragon ? 4.8 + rig.moveBlend * 2.5 : 4.2 + rig.moveBlend * 2.2;
-      const tailAmp = isQuad ? 0.16 + rig.moveBlend * 0.24 : isDragon ? 0.32 : 0.26;
-      rig.tail.rotation.y = Math.sin(time * tailFreq) * tailAmp;
-      if (isQuad || isDragon) {
-        rig.tail.rotation.x = Math.cos(time * tailFreq * 0.5) * (isDragon ? 0.09 : 0.06);
+      if (sp === 'orc') {
+        // War-banner cloth wind & battle whip flutter
+        rig.tail.rotation.x = 0.12 + rig.moveBlend * 0.35 + Math.sin(time * 6.5) * 0.12 + atkSin * 0.42;
+        rig.tail.rotation.z = Math.cos(time * 5.2 + rig.animPhase) * (0.08 + rig.moveBlend * 0.12);
+      } else if (sp === 'scorpion') {
+        // Coiled stinger sway idle & lethal overhead whip strike
+        rig.tail.rotation.x = Math.sin(time * 3.8) * 0.1 + atkSlash * 0.92;
+        rig.tail.rotation.z = Math.cos(time * 2.4) * 0.14;
+      } else if (sp === 'mummy' || sp === 'pharaoh') {
+        rig.tail.rotation.x = 0.1 + rig.moveBlend * 0.38 + Math.sin(time * 4.2) * 0.14;
+        rig.tail.rotation.z = Math.sin(time * 3.1) * 0.12;
+      } else if (sp === 'rat') {
+        rig.tail.rotation.y = Math.sin(time * (7.5 + rig.moveBlend * 5.5)) * (0.28 + rig.moveBlend * 0.24);
+      } else if (sp === 'demon' || sp === 'lizard') {
+        rig.tail.rotation.y = Math.sin(time * (5.2 + rig.moveBlend * 3.2)) * 0.38;
+        rig.tail.rotation.x = Math.cos(time * 3.6) * 0.16 + atkSin * 0.28;
+      } else {
+        const tailFreq = isQuad ? 5.2 + rig.moveBlend * 4.5 : isDragon ? 4.8 + rig.moveBlend * 2.5 : 4.2 + rig.moveBlend * 2.2;
+        const tailAmp = isQuad ? 0.16 + rig.moveBlend * 0.24 : isDragon ? 0.32 : 0.26;
+        rig.tail.rotation.y = Math.sin(time * tailFreq) * tailAmp;
+        if (isQuad || isDragon) {
+          rig.tail.rotation.x = Math.cos(time * tailFreq * 0.5) * (isDragon ? 0.09 : 0.06);
+        }
       }
     }
 
-    // Vertical stride bounce / levitation glide / gelatinous hop + smooth spawn settle
+    // Vertical stride bounce / species leap / settle
     const spawnFactor = rig.spawnAnim ?? 0;
     const spawnScale = 1 - spawnFactor * 0.14;
     rig.body.scale.setScalar(rig.baseScale * spawnScale);
@@ -3512,9 +4508,16 @@ export class GameEngine {
     } else if (isSlime) {
       rig.body.position.y = Math.abs(Math.sin(rig.animPhase)) * (0.14 * rig.moveBlend) + atkSin * 0.18;
     } else {
-      const walkBob = Math.abs(Math.sin(rig.animPhase)) * (isQuad || isArachnid ? 0.055 : 0.065 + rig.runBlend * 0.045) * rig.moveBlend;
+      const speciesLeapY =
+        sp === 'rat' || sp === 'wolf'
+          ? atkSin * 0.24
+          : sp === 'demon'
+          ? atkSin * 0.2 + Math.sin(time * 2.4) * 0.04
+          : 0;
+      const walkBobAmp = sp === 'rat' ? 0.085 : sp === 'troll' ? 0.09 : isQuad || isArachnid ? 0.055 : 0.065 + rig.runBlend * 0.045;
+      const walkBob = Math.abs(Math.sin(rig.animPhase)) * walkBobAmp * rig.moveBlend;
       const idleBob = breath * (isQuad ? 0.015 : 0.018);
-      rig.body.position.y = walkBob + idleBob - spawnFactor * 0.08;
+      rig.body.position.y = walkBob + idleBob + speciesLeapY - spawnFactor * 0.08;
     }
   }
 
@@ -3546,19 +4549,32 @@ export class GameEngine {
 
   private updateShadowCadence(focusX: number, focusY: number, focusZ: number) {
     if (!this.renderer.shadowMap.enabled) return;
-    this.sunLight.position.set(focusX + 26, focusY + 38, focusZ + 20);
-    this.sunLight.target.position.set(focusX, focusY, focusZ);
+    const shadowAnchor = snapShadowAnchor(
+      focusX,
+      focusZ,
+      this.sunLight.shadow.camera.right,
+      this.sunLight.shadow.mapSize.x
+    );
+    this.sunLight.position.set(
+      shadowAnchor.x + this.currentSunOffset.x,
+      focusY + this.currentSunOffset.y,
+      shadowAnchor.z + this.currentSunOffset.z
+    );
+    this.sunLight.target.position.set(shadowAnchor.x, focusY, shadowAnchor.z);
     if (this.renderer.shadowMap.autoUpdate) return;
 
-    const movedDist = Math.hypot(focusX - this.lastShadowPosX, focusZ - this.lastShadowPosZ);
+    const movedDist = Math.hypot(
+      shadowAnchor.x - this.lastShadowPosX,
+      shadowAnchor.z - this.lastShadowPosZ
+    );
     if (
       this.forceShadowUpdate ||
       movedDist >= this.profile.shadowMoveThreshold ||
       this.frameCount - this.lastShadowFrame >= this.profile.shadowUpdateInterval
     ) {
       this.renderer.shadowMap.needsUpdate = true;
-      this.lastShadowPosX = focusX;
-      this.lastShadowPosZ = focusZ;
+      this.lastShadowPosX = shadowAnchor.x;
+      this.lastShadowPosZ = shadowAnchor.z;
       this.lastShadowFrame = this.frameCount;
       this.forceShadowUpdate = false;
     }
@@ -3570,10 +4586,6 @@ export class GameEngine {
         const frameDelta = now - this.lastPerfSampleAt;
         if (frameDelta > 0.5 && frameDelta < 500) {
           this.frameTimeEmaMs += (frameDelta - this.frameTimeEmaMs) * 0.14;
-          if (!this.isSoftwareGl) {
-            this.evaluateDynamicResolution(frameDelta);
-            this.evaluateAutoReduce(frameDelta);
-          }
         }
       }
       this.lastPerfSampleAt = now;
@@ -3594,16 +4606,65 @@ export class GameEngine {
     elapsed: number,
     inShowcase: boolean
   ) {
+    const activeFloor: FloorId = inShowcase ? 0 : this.selfFloor;
+
+    // Distance + frustum cull 36m x 36m terrain/prop chunks on the active floor
+    const floorChunks = this.world.chunksByFloor[activeFloor];
+    if (floorChunks) {
+      const vdCullMult = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].cullMult;
+      const baseDist = (inShowcase ? 64 : this.profile.buildingCullDist) * vdCullMult;
+      const chunkBaseY = activeFloor * -4;
+      for (let i = 0; i < floorChunks.length; i++) {
+        const chunk = floorChunks[i];
+        const dx = chunk.cx - focusX;
+        const dz = chunk.cz - focusZ;
+        const maxDist = baseDist + chunk.radius;
+        if (dx * dx + dz * dz > maxDist * maxDist) {
+          chunk.group.visible = false;
+          continue;
+        }
+        _cullSphere.center.set(chunk.cx, chunkBaseY, chunk.cz);
+        _cullSphere.radius = chunk.radius + 24;
+        chunk.group.visible = _frustum.intersectsSphere(_cullSphere);
+      }
+    }
+
+    // In showcase mode (early return in tick), update distance culling for background courtyard NPCs.
+    // During normal gameplay, tick() performs combined distance + frustum culling & contact shadows in one pass.
+    if (inShowcase) {
+      const npcCullDist = this.profile.actorCullDist + 10;
+      const npcCullSq = npcCullDist * npcCullDist;
+      const npcs = this.world.npcRigs;
+      for (let i = 0; i < npcs.length; i++) {
+        const npc = npcs[i];
+        if (npc.floor !== 0) {
+          npc.group.visible = false;
+          continue;
+        }
+        const dx = npc.x - focusX;
+        const dz = npc.z - focusZ;
+        npc.group.visible = dx * dx + dz * dz <= npcCullSq;
+      }
+    }
+
     if (inShowcase || this.selfFloor === 0) {
       const regions = this.world.regionArchGroups;
       if (regions) {
-        const regReach = this.profile.buildingCullDist + 48;
+        const regReach =
+          this.profile.buildingCullDist * VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].cullMult + 48;
         regions.harbor.visible = focusX <= -65 + regReach;
         regions.static.visible = focusX >= -45 - regReach && focusX <= 95 + regReach;
         regions.far.visible = focusX >= -105 - regReach && focusX <= 105 + regReach;
         regions.solis.visible = focusX >= 100 - regReach && focusX <= 295 + regReach;
         regions.aether.visible = focusX >= 285 - regReach && focusX <= 445 + regReach;
         regions.darkwood.visible = focusX >= 435 - regReach;
+        const egyptVisible = focusZ <= -114 + regReach;
+        regions.egypt.visible = egyptVisible;
+        if (egyptVisible) {
+          regions.egyptSouth.visible = focusZ >= -290 - regReach;
+          regions.egyptMid.visible = focusZ >= -415 - regReach && focusZ <= -290 + regReach;
+          regions.egyptNorth.visible = focusZ <= -415 + regReach;
+        }
       }
 
       const bCullSq = this.profile.buildingCullDist * this.profile.buildingCullDist;
@@ -3625,7 +4686,11 @@ export class GameEngine {
         else this.lodCounts.lod2++;
       }
 
-      if (this.world.instancedFlames && this.frameCount % 3 === 0) {
+      if (
+        this.manualGraphics.lightingAndLamps &&
+        this.world.instancedFlames &&
+        this.frameCount % 3 === 0
+      ) {
         const { mesh, entries } = this.world.instancedFlames;
         for (let i = 0; i < entries.length; i++) {
           const fe = entries[i];
@@ -3666,33 +4731,100 @@ export class GameEngine {
 
     const now = performance.now();
     if (!this.showcaseActive && this.fpsCap !== 'auto') {
-      const targetIntervalMs = 1000 / this.fpsCap - 1.2;
+      const exactIntervalMs = 1000 / this.fpsCap;
+      const targetIntervalMs = exactIntervalMs - 1.2;
       if (this.lastRenderTickAt > 0 && now - this.lastRenderTickAt < targetIntervalMs) {
         this.frameId = requestAnimationFrame(this.tick);
         return;
       }
+      this.lastRenderTickAt = computeNextFrameAnchor(now, this.lastRenderTickAt, exactIntervalMs);
+    } else {
+      this.lastRenderTickAt = now;
     }
-    this.lastRenderTickAt = now;
 
-    this.frameCount++;
-    this.timer.update(timestamp);
-    const dt = Math.min(0.045, this.timer.getDelta());
-    const elapsed = this.timer.getElapsed();
-    this.libs.updateWaterUniforms(elapsed);
-    this.lodCounts.lod0 = 0;
-    this.lodCounts.lod1 = 0;
-    this.lodCounts.lod2 = 0;
-    this.lodCounts.culled = 0;
+    try {
+      this.frameCount++;
+      this.timer.update(timestamp);
+      const rawDt = Math.min(0.045, Math.max(0, this.timer.getDelta() || 0));
+      const dt = rawDt;
+      this.smoothedDt = computeSmoothedDt(rawDt, this.smoothedDt);
+      const elapsed = this.timer.getElapsed();
+      this.libs.updateWaterUniforms(elapsed);
+      this.lodCounts.lod0 = 0;
+      this.lodCounts.lod1 = 0;
+      this.lodCounts.lod2 = 0;
+      this.lodCounts.culled = 0;
 
-    // Animate world crystals, beacons & fountain water ripples without vertical drift
+    // Animate world crystals, beacons, Nile props & fountain water ripples (skip culled & off-floor regions!)
     const animProps = this.world.animatedProps;
+    const isSurfaceActive = this.showcaseActive || this.selfFloor === 0;
+    const egyptVis = isSurfaceActive && (this.world.regionArchGroups?.egypt.visible ?? true);
+    const waterQ = this.manualGraphics.waterQuality;
     for (let i = 0; i < animProps.length; i++) {
       const prop = animProps[i];
-      if (prop.name === 'fountainRipple') {
+      if (!prop.parent?.visible) continue;
+      const pName = prop.name;
+      if (!isSurfaceActive && pName !== 'stairBeacon' && pName !== '' && pName !== 'npcMarker') {
+        continue;
+      }
+      if (pName === 'fountainRipple') {
+        prop.visible = isSurfaceActive && waterQ !== 'low';
+        if (!prop.visible) continue;
         const pulse = ((elapsed * 0.65) % 1);
         const s = 0.72 + pulse * 0.85;
         prop.scale.set(s, s, 1);
-        ((prop as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = (1 - pulse) * 0.45;
+        ((prop as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity =
+          (1 - pulse) * (waterQ === 'high' ? 0.45 : 0.28);
+      } else if (prop.name === 'nileBoat') {
+        if (!egyptVis) continue;
+        const baseX = prop.userData.baseX as number;
+        const baseY = prop.userData.baseY as number;
+        const phase = prop.userData.phase as number;
+        const drift = prop.userData.drift as number;
+        const speed = prop.userData.speed as number;
+        const dx = Math.sin(elapsed * speed + phase) * drift;
+        prop.position.x = baseX + dx;
+        prop.position.y = baseY + Math.sin(elapsed * 1.6 + phase) * 0.11;
+        prop.rotation.z = Math.sin(elapsed * 1.2 + phase) * 0.045;
+        prop.rotation.x = Math.cos(elapsed * 0.9 + phase) * 0.025;
+        prop.rotation.y = Math.cos(elapsed * speed + phase) >= 0 ? 0 : Math.PI;
+      } else if (prop.name === 'nileRipple') {
+        prop.visible = egyptVis && waterQ === 'high';
+        if (!prop.visible) continue;
+        const baseX = prop.userData.baseX as number;
+        const phase = prop.userData.phase as number;
+        prop.position.x = baseX + Math.sin(elapsed * 0.55 + phase) * 2.6;
+        const sc = 0.88 + 0.14 * Math.sin(elapsed * 1.5 + phase);
+        prop.scale.set(sc, 1, sc);
+      } else if (prop.name === 'nileFoam') {
+        prop.visible = egyptVis && waterQ !== 'low';
+        if (!prop.visible) continue;
+        const baseZ = prop.userData.baseZ as number;
+        const phase = prop.userData.phase as number;
+        prop.position.z = baseZ + Math.sin(elapsed * 0.95 + phase) * (waterQ === 'high' ? 0.28 : 0.14);
+        prop.position.x = 146 + Math.sin(elapsed * 0.22 + phase) * (waterQ === 'high' ? 2.2 : 0.9);
+      } else if (prop.name === 'seaFoam') {
+        prop.visible = isSurfaceActive && waterQ !== 'low';
+        if (!prop.visible) continue;
+        const baseX = prop.userData.baseX as number;
+        const phase = prop.userData.phase as number;
+        prop.position.x = baseX + Math.sin(elapsed * 0.85 + phase) * (waterQ === 'high' ? 0.32 : 0.15);
+      } else if (prop.name === 'palmSway') {
+        if (!egyptVis) continue;
+        const phase = prop.userData.phase as number;
+        prop.rotation.z = Math.sin(elapsed * 1.15 + phase) * 0.055;
+        prop.rotation.x = Math.cos(elapsed * 0.9 + phase * 1.2) * 0.032;
+      } else if (prop.name === 'beaconPivot') {
+        if (!egyptVis) continue;
+        prop.rotation.y = elapsed * 0.75;
+      } else if (prop.name === 'stairBeacon' && prop.userData.isRingMarker) {
+        const pulse = 1 + Math.sin(elapsed * 2.4 + i) * 0.065;
+        prop.scale.set(pulse, pulse, 1);
+        const baseY =
+          typeof prop.userData.baseY === 'number'
+            ? (prop.userData.baseY as number)
+            : ((prop.userData.baseY = prop.position.y) as number);
+        prop.position.y = baseY + Math.sin(elapsed * 2.4 + i) * 0.025;
       } else {
         prop.rotation.y = elapsed * 1.4;
         const baseY =
@@ -3755,6 +4887,8 @@ export class GameEngine {
       this.camLookAt.lerp(_camTarget, damp);
       this.camera.lookAt(this.camLookAt);
       this.camera.updateMatrixWorld();
+      _projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+      _frustum.setFromProjectionMatrix(_projScreenMatrix);
       this.updateBuildingLodsAndFlames(heroX, heroZ, elapsed, true);
       this.libs.updateOcclusionUniforms(
         this.camera.position.x,
@@ -3773,18 +4907,14 @@ export class GameEngine {
         this.torchLight.intensity = 2.6 + Math.sin(elapsed * 9.5) * 0.35;
       }
       this.skyDome.mesh.position.copy(this.camera.position);
+      this.ambientLife?.update(heroX, heroZ, elapsed, true, false, 0.25, _daySkyTint);
 
       this.renderActiveFrame();
       this.samplePerf(now);
-      if (this.isSoftwareGl) {
-        this.afterDraw(this.tick);
-      } else {
-        this.frameId = requestAnimationFrame(this.tick);
-      }
       return;
     }
 
-    // 1. Local Player Camera-Relative Movement (Virtual Joystick + PC WASD)
+    // 1. Local Fixed-Timestep Movement (Keyboard, Virtual Joystick, & Predicted Click-to-Walk)
     let inputX = this.joyX;
     let inputY = this.joyY;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputY -= 1;
@@ -3795,50 +4925,73 @@ export class GameEngine {
     const mag = Math.hypot(inputX, inputY);
     const isMoving = mag > 0.08;
     const selfEntry = this.selfId ? this.playerRigs.get(this.selfId) : undefined;
-    let selfAnimMoving = isMoving;
+    let selfAnimMoving = false;
     let selfMoveSpeed = 0;
 
-    if (isMoving && this.selfId) {
-      this.lastManualMoveAt = now;
-      this.moveMarkerRing.visible = false;
-      const nx = inputX / Math.max(1, mag);
-      const ny = inputY / Math.max(1, mag);
-      const sinY = Math.sin(this.camYaw);
-      const cosY = Math.cos(this.camYaw);
-      const moveX = -sinY * (-ny) + cosY * nx;
-      const moveZ = -cosY * (-ny) - sinY * nx;
+    if (this.selfId) {
+      let manualDirX = 0;
+      let manualDirZ = 0;
+      if (isMoving) {
+        this.lastManualMoveAt = now;
+        this.moveMarkerRing.visible = false;
+        const nx = inputX / Math.max(1, mag);
+        const ny = inputY / Math.max(1, mag);
+        const sinY = Math.sin(this.camYaw);
+        const cosY = Math.cos(this.camYaw);
+        manualDirX = -sinY * (-ny) + cosY * nx;
+        manualDirZ = -cosY * (-ny) - sinY * nx;
+      }
 
       const baseSpeed = this.selfSpeedBonus ? 10.6 : 7.8;
-      const speed = baseSpeed * (this.selfSlowed ? 0.7 : 1.0) * Math.min(1, mag);
-      selfMoveSpeed = speed;
-      const candX = THREE.MathUtils.clamp(this.selfPos.x + moveX * speed * dt, WORLD_MIN_X + 6, WORLD_MAX_X - 6);
-      const candZ = THREE.MathUtils.clamp(this.selfPos.z + moveZ * speed * dt, WORLD_MIN_Z + 6, WORLD_MAX_Z - 6);
+      const maxSpeed = baseSpeed * (this.selfSlowed ? 0.7 : 1.0);
+      this.moveState.x = this.selfPos.x;
+      this.moveState.z = this.selfPos.z;
+      this.moveState.rotY = this.selfRotY;
 
-      if (this.canStepLocal(this.selfPos.x, this.selfPos.z, candX, candZ)) {
-        this.selfPos.x = candX;
-        this.selfPos.z = candZ;
-      } else if (this.canStepLocal(this.selfPos.x, this.selfPos.z, candX, this.selfPos.z)) {
-        this.selfPos.x = candX;
-      } else if (this.canStepLocal(this.selfPos.x, this.selfPos.z, this.selfPos.x, candZ)) {
-        this.selfPos.z = candZ;
-      }
+      const stepRes = stepPlayerMovementFrame(
+        this.moveState,
+        {
+          dtSec: dt,
+          nowMs: now,
+          maxSpeed,
+          manualActive: isMoving,
+          manualDirX,
+          manualDirZ,
+          manualMag: Math.min(1, mag),
+          clickPath: this.predictedClickPath,
+          minX: WORLD_MIN_X + 6,
+          maxX: WORLD_MAX_X - 6,
+          minZ: WORLD_MIN_Z + 6,
+          maxZ: WORLD_MAX_Z - 6,
+          serverPos: selfEntry
+            ? {
+                x: selfEntry.data.x,
+                z: selfEntry.data.z,
+                rotY: selfEntry.data.rotY,
+                moving: selfEntry.data.moving,
+                snapshotAtMs: this.selfServerSnapAt,
+              }
+            : undefined,
+        },
+        (fx, fz, tx, tz) => this.canStepLocal(fx, fz, tx, tz)
+      );
 
+      this.selfPos.x = this.moveState.x;
+      this.selfPos.z = this.moveState.z;
       this.selfPos.y = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
-      const targetRot = Math.atan2(moveX, moveZ);
-      this.selfRotY = dampAngle(this.selfRotY, targetRot, 14, dt);
-    } else if (this.selfId && selfEntry) {
-      if (now - this.lastManualMoveAt > 180) {
-        const prevX = this.selfPos.x;
-        const prevZ = this.selfPos.z;
-        const followLerp = 1 - Math.exp(-12 * dt);
-        this.selfPos.x += (selfEntry.data.x - this.selfPos.x) * followLerp;
-        this.selfPos.z += (selfEntry.data.z - this.selfPos.z) * followLerp;
-        this.selfRotY = dampAngle(this.selfRotY, selfEntry.data.rotY, 12, dt);
-        const movedDist = Math.hypot(this.selfPos.x - prevX, this.selfPos.z - prevZ);
-        selfMoveSpeed = dt > 0.0001 ? movedDist / dt : 0;
-        selfAnimMoving = selfEntry.data.moving || movedDist > 0.014;
+      this.selfRotY = this.moveState.rotY;
+      selfMoveSpeed = this.moveState.speed;
+      selfAnimMoving = this.moveState.animMoving;
+
+      const manualJustStarted = isMoving && !this.wasManualMoving;
+      const manualJustStopped = !isMoving && this.wasManualMoving;
+      this.wasManualMoving = isMoving;
+      const flushFinalStopStep =
+        !isMoving && stepRes.movedThisFrame && this.predictedClickPath.length === 0 && now - this.lastMoveSend >= 45;
+      if (manualJustStarted || manualJustStopped || flushFinalStopStep || (isMoving && now - this.lastMoveSend >= 60)) {
+        this.lastMoveSend = now;
+        this.callbacks.onMove(this.selfPos.x, this.selfPos.z, this.selfRotY, isMoving);
       }
-      this.selfPos.y = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
     }
 
     // Animate click-to-move emerald tile marker
@@ -3846,18 +4999,23 @@ export class GameEngine {
       this.moveMarkerTimer = Math.max(0, this.moveMarkerTimer - dt);
       const s = 0.85 + Math.sin(elapsed * 8) * 0.12;
       this.moveMarkerRing.scale.set(s, s, 1);
-      if (this.moveMarkerTimer === 0) {
+      if (this.moveMarkerTimer === 0 && this.predictedClickPath.length === 0) {
         this.moveMarkerRing.visible = false;
       }
+    } else if (this.predictedClickPath.length > 0 && this.moveMarkerRing.visible) {
+      const s = 0.85 + Math.sin(elapsed * 8) * 0.12;
+      this.moveMarkerRing.scale.set(s, s, 1);
     }
 
-    const manualJustStarted = isMoving && !this.wasManualMoving;
-    this.wasManualMoving = isMoving;
-    if (this.selfId && (manualJustStarted || now - this.lastMoveSend > 80)) {
-      this.lastMoveSend = now;
-      this.callbacks.onMove(this.selfPos.x, this.selfPos.z, this.selfRotY, isMoving);
+    if (
+      !Number.isFinite(this.selfPos.x) ||
+      !Number.isFinite(this.selfPos.y) ||
+      !Number.isFinite(this.selfPos.z)
+    ) {
+      this.selfPos.set(0, groundHeightAt(0, 8, this.selfFloor), 8);
+      this.moveState.x = this.selfPos.x;
+      this.moveState.z = this.selfPos.z;
     }
-
     // 2. Fixed Mobile Legends-Style Elevated Top-Down Camera + Selective Occlusion Visibility
     const focusX = this.selfId ? this.selfPos.x : 0;
     const focusZ = this.selfId ? this.selfPos.z : 8;
@@ -3872,14 +5030,12 @@ export class GameEngine {
     const forwardLead = this.camDist * 0.085;
     _camTarget.set(focusX, focusY + 1.15, focusZ - forwardLead);
 
-    // Rigidly lock X/Z to player (zero trailing lag, zero swing, zero shake) while smoothing elevation steps
+    // Rigidly lock X/Z to player while smoothly easing Y across stairs, ramps & floor drops
+    const horizCamJump = Math.hypot(focusX - this.lastCameraFocusPos.x, focusZ - this.lastCameraFocusPos.z);
+    this.lastCameraFocusPos.set(focusX, focusY, focusZ);
     this.camLookAt.x = _camTarget.x;
     this.camLookAt.z = _camTarget.z;
-    if (Math.abs(_camTarget.y - this.camLookAt.y) > 4.0) {
-      this.camLookAt.y = _camTarget.y;
-    } else {
-      this.camLookAt.y += (_camTarget.y - this.camLookAt.y) * (1 - Math.exp(-16 * dt));
-    }
+    this.camLookAt.y = stepCameraElevationY(this.camLookAt.y, _camTarget.y, horizCamJump, dt);
 
     const dirX = Math.sin(ML_CAM_YAW) * ML_CAM_COS_PITCH;
     const dirY = ML_CAM_SIN_PITCH;
@@ -3914,7 +5070,7 @@ export class GameEngine {
 
     // Scan nearest torch every 6 frames or on floor change, while smoothly interpolating & flickering every frame
     const floorTorches = this.world.torchPositionsByFloor[this.selfFloor] ?? this.world.torchPositions;
-    if (floorTorches.length > 0) {
+    if (this.torchLight.visible && floorTorches.length > 0) {
       if (this.selfFloor !== this.lastTorchScanFloor || this.frameCount - this.lastTorchScanFrame >= 6) {
         this.lastTorchScanFloor = this.selfFloor;
         this.lastTorchScanFrame = this.frameCount;
@@ -3963,9 +5119,19 @@ export class GameEngine {
       !inDarkwood &&
       ((focusX >= 30 && focusZ >= 30) || focusZ >= 40);
     const inRuins = !inUnderground && !inFrostpeak && !inCaldera && focusX <= -36 && Math.abs(focusZ) <= 44;
+    const inDesert = !inUnderground && focusZ <= -114;
 
+    const inEgyptTomb = inUnderground && focusZ <= -114;
     const desiredFog = inUnderground
-      ? _undergroundFog
+      ? inEgyptTomb
+        ? _ugEgyptFog
+        : this.selfFloor <= -3
+        ? _ugF3Fog
+        : this.selfFloor === -2
+        ? _ugF2Fog
+        : _undergroundFog
+      : inDesert
+      ? _desertFog
       : inDarkwood
       ? _darkwoodFog
       : inAetherport
@@ -3983,7 +5149,13 @@ export class GameEngine {
       : _dayFog;
 
     const baseDensity = inUnderground
-      ? 0.0145
+      ? inEgyptTomb
+        ? 0.0124
+        : this.selfFloor <= -3
+        ? 0.016
+        : this.selfFloor === -2
+        ? 0.0148
+        : 0.0132
       : inDarkwood
       ? 0.0114
       : inCaldera
@@ -3999,10 +5171,20 @@ export class GameEngine {
       : 0.0062;
 
     const desiredDensity =
-      baseDensity * (this.quality === 'low' ? 1.55 : this.quality === 'medium' ? 1.18 : 1.0);
+      baseDensity *
+      (this.quality === 'low' ? 1.55 : this.quality === 'medium' ? 1.18 : 1.0) *
+      VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].fogMult;
 
     const desiredTint = inUnderground
-      ? _caveSkyTint
+      ? inEgyptTomb
+        ? _ugEgyptSkyTint
+        : this.selfFloor <= -3
+        ? _ugF3SkyTint
+        : this.selfFloor === -2
+        ? _ugF2SkyTint
+        : _caveSkyTint
+      : inDesert
+      ? _desertSkyTint
       : inDarkwood
       ? _darkwoodSkyTint
       : inAetherport
@@ -4019,6 +5201,8 @@ export class GameEngine {
 
     const desiredSun = inUnderground
       ? _ugSunCol
+      : inDesert
+      ? _desertSunCol
       : inDarkwood
       ? _darkwoodSunCol
       : inAetherport
@@ -4037,6 +5221,8 @@ export class GameEngine {
 
     const desiredHemiSky = inUnderground
       ? _ugHemiSky
+      : inDesert
+      ? _desertHemiSky
       : inDarkwood
       ? _darkwoodHemiSky
       : inAetherport
@@ -4052,7 +5238,11 @@ export class GameEngine {
       : _eldoriaHemiSky;
 
     const desiredHemiGnd = inUnderground
-      ? _ugHemiGnd
+      ? inEgyptTomb
+        ? _ugEgyptHemiGnd
+        : _ugHemiGnd
+      : inDesert
+      ? _desertHemiGnd
       : inDarkwood
       ? _darkwoodHemiGnd
       : inAetherport
@@ -4065,7 +5255,9 @@ export class GameEngine {
       ? _calderaHemiGnd
       : _eldoriaHemiGnd;
 
-    const desiredRim = inDarkwood
+    const desiredRim = inDesert
+      ? _desertRimCol
+      : inDarkwood
       ? _darkwoodRimCol
       : inAetherport
       ? _aetherRimCol
@@ -4095,22 +5287,92 @@ export class GameEngine {
     this.hemiLight.groundColor.copy(_curHemiGnd);
     this.rimLight.color.copy(_curRimCol);
 
-    const surfaceDaylight =
-      this.selfFloor === 0
-        ? 0.18 + 0.82 * (0.5 + 0.5 * Math.sin((elapsed / 240) * Math.PI * 2 - Math.PI / 2))
-        : 1;
-    this.daylightFactor = this.selfFloor === 0 ? surfaceDaylight : 0;
-    const nightMix = 1 - surfaceDaylight;
-    const sunsetMix = 1 - Math.abs(2 * surfaceDaylight - 1);
+    const dn = computeDayNightState(elapsed, {
+      isSurface: this.selfFloor === 0,
+      lampsEnabled: this.manualGraphics.lightingAndLamps,
+    });
+    this.currentSunOffset = dn.sunOffset;
+    this.daylightFactor = this.selfFloor === 0 ? dn.daylight : 0;
+    const nightMix = dn.nightMix;
+    const sunsetMix = dn.twilightMix;
+
     this.sunLight.color
-      .lerp(_nightSun, nightMix * 0.52)
-      .lerp(_dawnSun, sunsetMix * 0.18);
-    this.sunLight.intensity = 2.2 * (0.32 + surfaceDaylight * 0.68);
-    this.hemiLight.color.lerp(_nightHemiSky, nightMix * 0.42);
-    this.hemiLight.intensity = 0.72 * (1 - nightMix * 0.34);
-    this.fog.color.lerp(_nightFog, nightMix * 0.2);
-    this.skyDome.mat.color.lerp(_nightFog, nightMix * 0.16);
-    this.rimLight.intensity = 0.55 * (1 - nightMix * 0.3);
+      .lerp(_nightSun, nightMix * 0.56)
+      .lerp(_dawnSun, sunsetMix * (inDesert ? 0.36 : 0.24));
+    this.sunLight.intensity =
+      (inDesert ? 2.38 : 2.24) * (0.28 + dn.daylight * 0.72) + sunsetMix * 0.12;
+    this.hemiLight.color.lerp(_nightHemiSky, nightMix * 0.46);
+    this.hemiLight.intensity = (inDesert ? 0.82 : 0.74) * (1 - nightMix * 0.38);
+    this.fog.color.lerp(_nightFog, nightMix * 0.24).lerp(_dawnSun, sunsetMix * 0.08);
+    this.skyDome.mat.color.lerp(_nightFog, nightMix * 0.22).lerp(_dawnSun, sunsetMix * 0.12);
+
+    // Position visible sun, moon, and twinkling stars around focus point on surface
+    if (this.selfFloor === 0) {
+      this.celestialGroup.visible = true;
+      this.celestialGroup.position.set(focusX, 0, focusZ);
+      this.sunDisc.position.set(dn.sunOffset.x * 3.8, Math.max(-18, (dn.daylight - 0.32) * 145), -130);
+      this.sunDisc.visible = dn.daylight > 0.22;
+      this.sunDisc.lookAt(this.camera.position);
+      this.moonDisc.position.set(dn.moonOffset.x, dn.moonOffset.y, dn.moonOffset.z);
+      this.moonDisc.visible = dn.moonOffset.y > -6;
+      this.moonDisc.lookAt(this.camera.position);
+      this.starMat.opacity = dn.starOpacity * (0.86 + Math.sin(elapsed * 2.1) * 0.14);
+      this.starField.visible = dn.starOpacity > 0.02;
+    } else {
+      this.celestialGroup.visible = false;
+    }
+
+    // Drive shared emissive materials for windows, street lamps, braziers & torches
+    this.libs.litWindowMat.emissiveIntensity = dn.windowGlow;
+    this.libs.lanternGlowMat.emissiveIntensity = dn.lanternGlow;
+    this.libs.flameGlowMat.emissiveIntensity = dn.flameGlow;
+    if (this.world.lanternPoolMat) {
+      this.world.lanternPoolMat.opacity = dn.lampPoolOpacity;
+    }
+    if (this.world.instancedFlames) {
+      this.world.instancedFlames.mesh.visible = this.manualGraphics.lightingAndLamps;
+    }
+    if (this.world.caveLampGroups) {
+      const grp = this.world.caveLampGroups[this.selfFloor];
+      if (grp) grp.visible = this.manualGraphics.lightingAndLamps;
+    }
+    const regionMood: AmbientRegionMood = inDesert
+      ? 'desert'
+      : inDarkwood
+      ? 'darkwood'
+      : inAetherport
+      ? 'aetherport'
+      : inPortSolisCoast
+      ? 'solis'
+      : inFrostpeak
+      ? 'frostpeak'
+      : inVenomMarsh
+      ? 'marsh'
+      : inCaldera
+      ? 'caldera'
+      : inRuins
+      ? 'ruins'
+      : 'eldoria';
+    this.ambientLife?.update(
+      focusX,
+      focusZ,
+      elapsed,
+      this.selfFloor === 0,
+      inDesert,
+      nightMix,
+      _curSkyTint,
+      regionMood,
+      this.selfFloor,
+      {
+        ambientLife: this.manualGraphics.ambientLife,
+        weather: this.manualGraphics.weather,
+      },
+      this.smoothedDt
+    );
+    this.bloodDecals.update(dt, this.selfFloor, this.getBloodMode());
+    // Stronger rim light underground so menacing monsters pop sharply against dark cave stone
+    this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
+    this.rimLight.intensity = this.selfFloor < 0 ? 1.18 : 0.55 * (1 - nightMix * 0.3);
 
     // 3. Smoothly update all player rigs with floor filter, distance/frustum culling, shared contact shadows & shadow gating
     const lerpFactor = 1 - Math.exp(-15 * dt);
@@ -4208,24 +5470,29 @@ export class GameEngine {
           }
           continue;
         }
-        const dx = entry.data.x - focusX;
-        const dz = entry.data.z - focusZ;
+        const interpSample = sampleInterpolatedEntity(entry.snapshots, now);
+        const targetX = interpSample ? interpSample.x : entry.data.x;
+        const targetZ = interpSample ? interpSample.z : entry.data.z;
+        const targetRotY = interpSample ? interpSample.rotY : entry.data.rotY;
+        const dx = targetX - focusX;
+        const dz = targetZ - focusZ;
         const distSq = dx * dx + dz * dz;
 
         if (distSq > cullDistSq) {
-          g.position.set(entry.data.x, groundHeightAt(entry.data.x, entry.data.z, pFloor), entry.data.z);
+          g.position.set(targetX, groundHeightAt(targetX, targetZ, pFloor), targetZ);
           g.visible = false;
           this.lodCounts.culled++;
           continue;
         }
 
-        const prevX = g.position.x;
-        const prevZ = g.position.z;
-        const ty = groundHeightAt(entry.data.x, entry.data.z, pFloor);
-        g.position.x += (entry.data.x - prevX) * lerpFactor;
-        g.position.z += (entry.data.z - prevZ) * lerpFactor;
-        g.position.y = ty;
-        g.rotation.y = dampAngle(g.rotation.y, entry.data.rotY, 12, dt);
+        const ty = groundHeightAt(targetX, targetZ, pFloor);
+        if (interpSample?.snapped) {
+          g.position.set(targetX, ty, targetZ);
+          g.rotation.y = targetRotY;
+        } else {
+          g.position.set(targetX, ty, targetZ);
+          g.rotation.y = dampAngle(g.rotation.y, targetRotY, 16, dt);
+        }
 
         _cullSphere.center.set(g.position.x, g.position.y + 1.3, g.position.z);
         _cullSphere.radius = 2.6;
@@ -4246,8 +5513,15 @@ export class GameEngine {
           entry.shadowsActive = nextShadowsActive;
         }
 
-        const stepSpeed = dt > 0.0001 ? Math.hypot(g.position.x - prevX, g.position.z - prevZ) / dt : 0;
-        entry.speed += (stepSpeed - entry.speed) * lerpFactor;
+        const animMotion = stepEntityAnimMotion(
+          entry.speed,
+          entry.animMoving,
+          interpSample ? interpSample.speed : 0,
+          interpSample ? interpSample.moving : Boolean(entry.data.moving),
+          dt
+        );
+        entry.speed = animMotion.speed;
+        entry.animMoving = animMotion.moving;
         if (entry.hitStopTimer > 0) {
           entry.hitStopTimer = Math.max(0, entry.hitStopTimer - dt);
         }
@@ -4255,12 +5529,12 @@ export class GameEngine {
         if (!urgentAnim && distSq > animLodSq) {
           entry.animAccumDt += dt;
           if (((this.frameCount + entry.animTickOffset) & 1) === 0) {
-            this.animateRig(entry.rig, entry.data.moving || entry.speed > 0.6, entry.speed, isDead, elapsed, entry.animAccumDt, entry.hitFlashColor);
+            this.animateRig(entry.rig, entry.animMoving, entry.speed, isDead, elapsed, entry.animAccumDt, entry.hitFlashColor);
             entry.animAccumDt = 0;
           }
         } else {
           const animDt = entry.hitStopTimer > 0 ? 0 : dt + entry.animAccumDt;
-          this.animateRig(entry.rig, entry.data.moving || entry.speed > 0.6, entry.speed, isDead, elapsed, animDt, entry.hitFlashColor);
+          this.animateRig(entry.rig, entry.animMoving, entry.speed, isDead, elapsed, animDt, entry.hitFlashColor);
           entry.animAccumDt = 0;
         }
         if (!isDead && (Math.abs(entry.knockbackX) > 0.002 || Math.abs(entry.knockbackZ) > 0.002)) {
@@ -4279,10 +5553,19 @@ export class GameEngine {
         }
       }
 
-      // Sync persistent Haste, Mana Shield, Iron Bastion & Sacred Sanctuary buff auras
-      const conds = entry.data.conditions || [];
-      const hasIronBastion = !isDead && conds.some((c) => c.id === 'iron_stance' && c.expiresAt > wallNow);
-      const hasSacredWard = !isDead && conds.some((c) => c.id === 'sacred_ward' && c.expiresAt > wallNow);
+      // Sync persistent Haste, Mana Shield, Iron Bastion & Sacred Sanctuary buff auras (zero per-frame closures)
+      let hasIronBastion = false;
+      let hasSacredWard = false;
+      const conds = entry.data.conditions;
+      if (!isDead && conds && conds.length > 0) {
+        for (let ci = 0; ci < conds.length; ci++) {
+          const c = conds[ci];
+          if (c.expiresAt > wallNow) {
+            if (c.id === 'iron_stance') hasIronBastion = true;
+            else if (c.id === 'sacred_ward') hasSacredWard = true;
+          }
+        }
+      }
       const hasHaste = !isDead && (entry.data.hasteUntil > wallNow || entry.data.bootsId === 'boots_of_haste' || hasSacredWard);
       const hasShield = !isDead && (entry.data.manaShieldUntil > wallNow || hasIronBastion);
       let aura = this.buffAuras.get(id);
@@ -4374,8 +5657,12 @@ export class GameEngine {
         continue;
       }
 
-      const dx = entry.data.x - focusX;
-      const dz = entry.data.z - focusZ;
+      const interpSample = sampleInterpolatedEntity(entry.snapshots, now);
+      const targetX = interpSample ? interpSample.x : entry.data.x;
+      const targetZ = interpSample ? interpSample.z : entry.data.z;
+      const targetRotY = interpSample ? interpSample.rotY : entry.data.rotY;
+      const dx = targetX - focusX;
+      const dz = targetZ - focusZ;
       const distSq = dx * dx + dz * dz;
       const isSelected = id === this.selectedTargetId;
 
@@ -4404,18 +5691,20 @@ export class GameEngine {
       }
 
       if (distSq > cullDistSq && !isSelected) {
-        g.position.set(entry.data.x, groundHeightAt(entry.data.x, entry.data.z, mFloor), entry.data.z);
+        g.position.set(targetX, groundHeightAt(targetX, targetZ, mFloor), targetZ);
         g.visible = false;
         this.lodCounts.culled++;
         continue;
       }
 
-      const prevX = g.position.x;
-      const prevZ = g.position.z;
-      g.position.x += (entry.data.x - prevX) * lerpFactor;
-      g.position.z += (entry.data.z - prevZ) * lerpFactor;
-      g.position.y = groundHeightAt(g.position.x, g.position.z, mFloor);
-      g.rotation.y = dampAngle(g.rotation.y, entry.data.rotY, 10, dt);
+      const targetGroundY = groundHeightAt(targetX, targetZ, mFloor);
+      if (interpSample?.snapped) {
+        g.position.set(targetX, targetGroundY, targetZ);
+        g.rotation.y = targetRotY;
+      } else {
+        g.position.set(targetX, targetGroundY, targetZ);
+        g.rotation.y = dampAngle(g.rotation.y, targetRotY, 14, dt);
+      }
 
       _cullSphere.center.set(g.position.x, g.position.y + 1.2 * entry.rig.baseScale, g.position.z);
       _cullSphere.radius = 2.8 * entry.rig.baseScale;
@@ -4484,13 +5773,37 @@ export class GameEngine {
         continue;
       }
 
-      const stepSpeed = dt > 0.0001 ? Math.hypot(g.position.x - prevX, g.position.z - prevZ) / dt : 0;
-      entry.speed += (stepSpeed - entry.speed) * lerpFactor;
-      const moved = entry.speed > 0.4 || entry.data.state === 'chase';
+      const animMotion = stepEntityAnimMotion(
+        entry.speed,
+        entry.animMoving,
+        interpSample ? interpSample.speed : 0,
+        interpSample ? interpSample.moving : entry.data.state === 'chase',
+        dt
+      );
+      entry.speed = animMotion.speed;
+      entry.animMoving = animMotion.moving;
+      const moved = entry.animMoving;
       if (entry.hitStopTimer > 0) {
         entry.hitStopTimer = Math.max(0, entry.hitStopTimer - dt);
       }
       const urgentAnim = isSelected || entry.rig.attackAnim > 0 || entry.rig.hitAnim > 0 || entry.hitStopTimer > 0;
+
+      // Subtle predator head-tracking toward player when close, alive, and not mid-attack
+      if (this.selfId && entry.data.hp > 0 && entry.rig.head) {
+        let targetYaw = 0;
+        if (distSq < 324 && entry.rig.attackAnim <= 0.01) {
+          const desiredWorldYaw = Math.atan2(
+            this.selfPos.x - g.position.x,
+            this.selfPos.z - g.position.z
+          );
+          let relYaw = desiredWorldYaw - g.rotation.y;
+          while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+          while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+          targetYaw = Math.max(-0.52, Math.min(0.52, relYaw));
+        }
+        const curYaw = entry.rig.realisticHeadYaw ?? 0;
+        entry.rig.realisticHeadYaw = curYaw + (targetYaw - curYaw) * (1 - Math.exp(-7 * dt));
+      }
 
       if (monsterLodLevel > 0 && !urgentAnim) {
         if (entry.rig.hitAnim > 0) entry.rig.hitAnim = Math.max(0, entry.rig.hitAnim - dt * 4.5);
@@ -4527,6 +5840,15 @@ export class GameEngine {
         entry.knockbackZ = 0;
         entry.rig.body.position.x = 0;
         entry.rig.body.position.z = 0;
+      }
+
+      // Pulse lightweight boss/elite aura ring (zero per-frame allocations)
+      const auraObj = g.userData.bossAura as THREE.Mesh | undefined;
+      if (auraObj && auraObj.visible) {
+        const baseScale = (auraObj.userData.baseScale as number) || 1.15;
+        const pulse = baseScale * (0.94 + Math.sin(elapsed * 3.8 + entry.animTickOffset) * 0.08);
+        auraObj.scale.set(pulse, pulse, 1);
+        auraObj.rotation.z = elapsed * 0.85;
       }
 
       // Boss footsteps & sparse ambient creature vocalization
@@ -4567,7 +5889,10 @@ export class GameEngine {
     // Distance/Frustum cull World NPCs on active floor + push pooled contact shadow
     for (let i = 0; i < this.world.npcRigs.length; i++) {
       const npc = this.world.npcRigs[i];
-      if (npc.floor !== this.selfFloor) continue;
+      if (npc.floor !== this.selfFloor) {
+        npc.group.visible = false;
+        continue;
+      }
       const dx = npc.x - focusX;
       const dz = npc.z - focusZ;
       const distSq = dx * dx + dz * dz;
@@ -4584,6 +5909,12 @@ export class GameEngine {
         continue;
       }
       npc.group.visible = true;
+      if (this.selfId && distSq <= 30.25) {
+        const desiredNpcYaw = Math.atan2(focusX - npc.x, focusZ - npc.z);
+        npc.group.rotation.y = dampAngle(npc.group.rotation.y, desiredNpcYaw, 6, dt);
+      } else if (Math.abs(wrapAngleRad(npc.group.rotation.y - npc.baseRotY)) > 0.003) {
+        npc.group.rotation.y = dampAngle(npc.group.rotation.y, npc.baseRotY, 4.5, dt);
+      }
       this.lodCounts.lod0++;
       shadowIdx = this.pushPooledContactShadow(shadowIdx, npc.x, npc.group.position.y, npc.z, 0.78);
     }
@@ -4635,22 +5966,38 @@ export class GameEngine {
       nearestTorchDistSq
     );
 
-    // 5. Update Red Target Selection Ring
+    // 5. Update Multi-Layer Target Selection Ring (color-coded for monsters, bosses, players)
     let targetPos: THREE.Vector3 | null = null;
+    let targetScale = 1.0;
+    let outerColor = 0xef4444;
+    let innerColor = 0xf87171;
     if (this.selectedTargetId) {
       const tm = this.monsterRigs.get(this.selectedTargetId);
       if (tm && tm.data.state !== 'dead' && tm.rig.group.visible) {
         targetPos = tm.rig.group.position;
+        targetScale = Math.max(0.85, Math.min(2.1, tm.rig.baseScale));
+        const isBoss = Boolean(tm.data.isBoss || MONSTER_TEMPLATES[tm.data.templateId]?.isBoss);
+        if (isBoss) {
+          outerColor = 0xfbbf24;
+          innerColor = 0xfde047;
+        }
       } else {
         const tp = this.playerRigs.get(this.selectedTargetId);
-        if (tp && tp.rig.group.visible) targetPos = tp.rig.group.position;
+        if (tp && tp.rig.group.visible) {
+          targetPos = tp.rig.group.position;
+          outerColor = 0xf43f5e;
+          innerColor = 0xfb7185;
+        }
       }
     }
     if (targetPos) {
       this.targetRing.visible = true;
-      this.targetRing.position.set(targetPos.x, targetPos.y + 0.09, targetPos.z);
-      const pulse = 1 + Math.sin(elapsed * 6) * 0.07;
-      this.targetRing.scale.set(pulse, pulse, 1);
+      this.targetRing.position.set(targetPos.x, targetPos.y + 0.08, targetPos.z);
+      const pulse = (1 + Math.sin(elapsed * 5.8) * 0.065) * targetScale;
+      this.targetRing.scale.set(pulse, 1, pulse);
+      this.targetOuterMat.color.setHex(outerColor);
+      this.targetInnerMat.color.setHex(innerColor);
+      this.targetInnerMat.opacity = 0.28 + Math.sin(elapsed * 5.8) * 0.1;
     } else {
       this.targetRing.visible = false;
     }
@@ -4700,11 +6047,49 @@ export class GameEngine {
       this.questBeaconGroup.visible = false;
     }
 
-    // 7. Update Pooled Combat VFX System (Instanced Particles, Projectiles, Shockwaves, Cast Glows & Lights)
-    this.vfx.update(dt, this.handleVfxImpact);
+    // Flush strike-timed melee impacts in sync with attacker swing apex
+    if (this.pendingMeleeImpacts.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.pendingMeleeImpacts.length; i++) {
+        const item = this.pendingMeleeImpacts[i];
+        item.remainingS -= dt;
+        if (item.remainingS <= 0) {
+          if (item.floor === this.selfFloor) {
+            const { isSelfSource, isSelfTarget } = this.getSelfRelation(item.fx);
+            this.vfx.spawnImpactBurst(item.fx, item.toGroundY, item.toY, item.aimYaw);
+            soundEngine.playCombatEffect(item.fx, isSelfSource, isSelfTarget);
+            this.applyTargetHitReaction(item.fx, isSelfSource, isSelfTarget);
+            this.pushFloatingCombatText(item.fx, item.toY);
+          }
+        } else {
+          this.pendingMeleeImpacts[writeIdx++] = item;
+        }
+      }
+      this.pendingMeleeImpacts.length = writeIdx;
+    }
 
-    // 8. Project Overhead Bars & Floating Combat Text to decoupled overlay layer
-    if (
+    // 7. Update Pooled Combat VFX System (Instanced Particles, Projectiles, Shockwaves, Cast Glows & Lights)
+    try {
+      this.vfx.update(dt, this.handleVfxImpact);
+    } catch (err) {
+      if (now - this.lastTickErrorAt > 3000) {
+        this.lastTickErrorAt = now;
+        console.warn('VFX update skipped this frame:', err);
+      }
+    }
+
+    // 8. Render Shared HiDPI Canvas2D Nameplates, Health Bars & Floating Combat Text (zero React re-renders)
+    this.renderActiveFrame();
+    if (this.overlayCtx && this.overlayCanvas && !this.showcaseActive) {
+      try {
+        this.renderOverlayCanvas(dt, elapsed);
+      } catch (err) {
+        if (now - this.lastTickErrorAt > 3000) {
+          this.lastTickErrorAt = now;
+          console.warn('Overlay render skipped this frame:', err);
+        }
+      }
+    } else if (
       (this.overlayListeners.size > 0 || this.callbacks.onOverlayFrame) &&
       now - this.lastOverlayEmit >= this.profile.overlayIntervalMs
     ) {
@@ -4712,16 +6097,370 @@ export class GameEngine {
       this.lastOverlayEmit = now;
       this.emitProjectedOverlays(stepSec);
     }
-
-    this.renderActiveFrame();
     this.samplePerf(now);
-
-    if (this.isSoftwareGl) {
-      this.afterDraw(this.tick);
-    } else {
-      this.frameId = requestAnimationFrame(this.tick);
+    this.stepBackgroundPreload(now, this.lastTickCpuMs);
+    this.lastTickCpuMs = performance.now() - now;
+    } catch (err) {
+      if (now - this.lastTickErrorAt > 2000) {
+        this.lastTickErrorAt = now;
+        console.error('Render loop frame error caught (skipping frame safely):', err);
+      }
+      this.renderActiveFrame();
+    } finally {
+      if (!this.disposed && !this.paused && !this.contextLost) {
+        if (this.isSoftwareGl) {
+          this.afterDraw(this.tick);
+        } else {
+          this.frameId = requestAnimationFrame(this.tick);
+        }
+      }
     }
   };
+
+  private acquireNameplateSlot(idx: number): NameplateItem {
+    let slot = this.overlayNameplatePool[idx];
+    if (!slot) {
+      slot = {
+        id: '',
+        kind: 'monster',
+        name: '',
+        hpRatio: 1,
+        displayHpRatio: 1,
+        hitFlash: 0,
+        isTarget: false,
+        isHovered: false,
+        screenX: 0,
+        screenY: 0,
+        camDist: 20,
+        priority: 0,
+        scale: 1,
+        drawX: 0,
+        drawY: 0,
+        barW: 44,
+        barH: 5,
+        fontSize: 11,
+        alpha: 1,
+        showName: true,
+        showLevel: false,
+        showBar: true,
+      };
+      this.overlayNameplatePool.push(slot);
+    }
+    return slot;
+  }
+
+  private renderOverlayCanvas(dt: number, elapsed: number) {
+    const canvas = this.overlayCanvas;
+    const ctx = this.overlayCtx;
+    if (!canvas || !ctx) return;
+
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
+    const maxOverlayDpr =
+      this.quality === 'low' ? 1 : this.isMobileDevice ? 1.25 : this.profile.maxDpr;
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, maxOverlayDpr));
+    const targetBufW = Math.round(w * dpr);
+    const targetBufH = Math.round(h * dpr);
+    if (canvas.width !== targetBufW || canvas.height !== targetBufH) {
+      canvas.width = targetBufW;
+      canvas.height = targetBufH;
+    }
+
+    const mode = this.nameplateSettings.mode;
+    const largeMobile = this.nameplateSettings.largeMobile;
+    const labelDistSq = this.profile.labelDist * this.profile.labelDist;
+    const bossDistSq = (this.profile.labelDist * 1.45) * (this.profile.labelDist * 1.45);
+    const nowMs = Date.now();
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const refDist = Math.max(12, this.cameraSettings.cameraDistance || 22);
+
+    const activeItems = this.overlayNameplateActive;
+    activeItems.length = 0;
+    let poolIdx = 0;
+
+    if (mode !== 'off') {
+      // Monsters
+      for (const [id, entry] of this.monsterRigs) {
+        if (entry.data.state === 'dead' || !entry.rig.group.visible) continue;
+        const gx = entry.rig.group.position.x;
+        const gy = entry.rig.group.position.y;
+        const gz = entry.rig.group.position.z;
+        const isTarget = id === this.selectedTargetId;
+        const isHovered = id === this.hoveredEntityId;
+        const tpl = MONSTER_TEMPLATES[entry.data.templateId];
+        const isBoss = Boolean(entry.data.isBoss || tpl?.isBoss);
+        const dx = gx - this.selfPos.x;
+        const dz = gz - this.selfPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (!isTarget && !isHovered && dSq > (isBoss ? bossDistSq : labelDistSq)) continue;
+
+        const hpRatio = entry.data.maxHp > 0 ? Math.max(0, Math.min(1, entry.data.hp / entry.data.maxHp)) : 0;
+        const kind: NameplateEntityKind = isBoss ? 'boss' : 'monster';
+        if (!shouldIncludeNameplate(mode, { kind, isTarget, isHovered, hpRatio })) continue;
+
+        _projVec.set(gx, gy + 2.55 * entry.rig.baseScale, gz);
+        _projVec.project(this.camera);
+        if (_projVec.z > 1 || _projVec.z < -1) continue;
+
+        const drain = this.hpDrainTracker.update(id, hpRatio, dt, nowMs);
+        const slot = this.acquireNameplateSlot(poolIdx++);
+        slot.id = id;
+        slot.kind = kind;
+        slot.name = entry.data.name;
+        slot.guildTag = undefined;
+        slot.sub = undefined;
+        slot.level = entry.data.level;
+        slot.hpRatio = hpRatio;
+        slot.displayHpRatio = drain.displayRatio;
+        slot.hitFlash = drain.hitFlash;
+        slot.isElite = !isBoss && (entry.data.level >= 75 || entry.data.templateId.includes('elite'));
+        slot.isTarget = isTarget;
+        slot.isHovered = isHovered;
+        slot.isPartyMember = false;
+        slot.skull = 'none';
+        slot.respawnProtected = false;
+        slot.disconnected = false;
+        slot.screenX = ((_projVec.x + 1) * 0.5) * w;
+        slot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+        slot.camDist = Math.hypot(gx - camX, gy - camY, gz - camZ);
+        activeItems.push(slot);
+      }
+
+      // Players (including self, with distinct highlight!)
+      for (const [id, entry] of this.playerRigs) {
+        if (!entry.rig.group.visible) continue;
+        const isSelf = id === this.selfId;
+        const gx = entry.rig.group.position.x;
+        const gy = entry.rig.group.position.y;
+        const gz = entry.rig.group.position.z;
+        const isTarget = id === this.selectedTargetId;
+        const isHovered = id === this.hoveredEntityId;
+        if (!isSelf && !isTarget && !isHovered) {
+          const dx = gx - this.selfPos.x;
+          const dz = gz - this.selfPos.z;
+          if (dx * dx + dz * dz > labelDistSq * 1.25) continue;
+        }
+        const hpRatio = entry.data.maxHp > 0 ? Math.max(0, Math.min(1, entry.data.hp / entry.data.maxHp)) : 1;
+        const kind: NameplateEntityKind = isSelf ? 'self' : 'player';
+        if (!shouldIncludeNameplate(mode, { kind, isTarget, isHovered, hpRatio })) continue;
+
+        _projVec.set(gx, gy + 2.68, gz);
+        _projVec.project(this.camera);
+        if (_projVec.z > 1 || _projVec.z < -1) continue;
+
+        const drain = this.hpDrainTracker.update(id, hpRatio, dt, nowMs);
+        const slot = this.acquireNameplateSlot(poolIdx++);
+        slot.id = id;
+        slot.kind = kind;
+        slot.name = entry.data.name;
+        slot.guildTag = entry.data.guildTag || undefined;
+        slot.sub = undefined;
+        slot.level = entry.data.level;
+        slot.hpRatio = hpRatio;
+        slot.displayHpRatio = drain.displayRatio;
+        slot.hitFlash = drain.hitFlash;
+        slot.isElite = false;
+        slot.isTarget = isTarget;
+        slot.isHovered = isHovered;
+        slot.isPartyMember = Boolean(
+          !isSelf && this.selfPartyId && entry.data.partyId && entry.data.partyId === this.selfPartyId
+        );
+        slot.skull = entry.data.skull || 'none';
+        slot.respawnProtected = Boolean(
+          entry.data.respawnProtectedUntil && entry.data.respawnProtectedUntil > nowMs
+        );
+        slot.disconnected = Boolean(entry.data.disconnected);
+        slot.screenX = ((_projVec.x + 1) * 0.5) * w;
+        slot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+        slot.camDist = Math.hypot(gx - camX, gy - camY, gz - camZ);
+        activeItems.push(slot);
+      }
+
+      // NPCs (cyan name + sleek thin cyan bar)
+      for (let i = 0; i < WORLD_NPC_LABELS.length; i++) {
+        const npc = WORLD_NPC_LABELS[i];
+        if (npc.floor !== this.selfFloor) continue;
+        const isHovered = npc.id === this.hoveredEntityId;
+        const dx = npc.x - this.selfPos.x;
+        const dz = npc.z - this.selfPos.z;
+        if (!isHovered && dx * dx + dz * dz > labelDistSq) continue;
+        if (!shouldIncludeNameplate(mode, { kind: 'npc', isTarget: false, isHovered, hpRatio: 1 })) continue;
+
+        _projVec.set(npc.x, npc.y, npc.z);
+        _projVec.project(this.camera);
+        if (_projVec.z > 1 || _projVec.z < -1) continue;
+
+        const slot = this.acquireNameplateSlot(poolIdx++);
+        slot.id = npc.id;
+        slot.kind = 'npc';
+        slot.name = npc.name;
+        slot.guildTag = undefined;
+        slot.sub = npc.sub;
+        slot.level = undefined;
+        slot.hpRatio = 1;
+        slot.displayHpRatio = 1;
+        slot.hitFlash = 0;
+        slot.isElite = false;
+        slot.isTarget = false;
+        slot.isHovered = isHovered;
+        slot.isPartyMember = false;
+        slot.skull = 'none';
+        slot.respawnProtected = false;
+        slot.disconnected = false;
+        slot.screenX = ((_projVec.x + 1) * 0.5) * w;
+        slot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+        slot.camDist = Math.hypot(npc.x - camX, npc.y - camY, npc.z - camZ);
+        activeItems.push(slot);
+      }
+
+      solveNameplateLayout(activeItems, w, h, refDist, largeMobile);
+      if ((this.frameCount & 15) === 0) {
+        this.hpDrainTracker.prune(nowMs);
+      }
+    }
+
+    // Floating Damage & Heal Numbers (always active when showDamageNumbers is on, even if bars are 'off')
+    const activeFloaters = this.overlayFloaterActive;
+    activeFloaters.length = 0;
+    let fPoolIdx = 0;
+    const floaterBaseScale = largeMobile ? 1.18 : 1.0;
+    for (let i = this.floaters.length - 1; i >= 0; i--) {
+      const f = this.floaters[i];
+      f.age += dt;
+      if (f.age >= f.duration) {
+        this.floaters.splice(i, 1);
+        continue;
+      }
+      const rise = f.age * 1.65;
+      _projVec.set(f.worldX, f.worldY + rise, f.worldZ);
+      _projVec.project(this.camera);
+      if (_projVec.z <= 1 && _projVec.z >= -1) {
+        let fSlot = this.overlayFloaterPool[fPoolIdx++];
+        if (!fSlot) {
+          fSlot = {
+            text: '',
+            color: '#fff',
+            variant: 'normal',
+            screenX: 0,
+            screenY: 0,
+            age: 0,
+            duration: 1,
+            scale: 1,
+          };
+          this.overlayFloaterPool.push(fSlot);
+        }
+        fSlot.text = f.text;
+        fSlot.color = f.color;
+        fSlot.variant = f.variant;
+        fSlot.screenX = ((_projVec.x + 1) * 0.5) * w;
+        fSlot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+        fSlot.age = f.age;
+        fSlot.duration = f.duration;
+        fSlot.scale = floaterBaseScale;
+        activeFloaters.push(fSlot);
+      }
+    }
+
+    // Speech Bubbles
+    const activeSpeech = this.overlaySpeechActive;
+    activeSpeech.length = 0;
+    let sPoolIdx = 0;
+    for (let i = this.speechBubbles.length - 1; i >= 0; i--) {
+      const b = this.speechBubbles[i];
+      b.age += dt;
+      if (b.age >= b.duration) {
+        this.speechBubbles.splice(i, 1);
+        continue;
+      }
+      const pEntry = this.playerRigs.get(b.entityId);
+      if (!pEntry || !pEntry.rig.group.visible) continue;
+      _projVec.set(
+        pEntry.rig.group.position.x,
+        pEntry.rig.group.position.y + 3.25,
+        pEntry.rig.group.position.z
+      );
+      _projVec.project(this.camera);
+      if (_projVec.z <= 1 && _projVec.z >= -1) {
+        let sSlot = this.overlaySpeechPool[sPoolIdx++];
+        if (!sSlot) {
+          sSlot = { text: '', isSpellWords: false, screenX: 0, screenY: 0, alpha: 1 };
+          this.overlaySpeechPool.push(sSlot);
+        }
+        sSlot.text = b.text;
+        sSlot.isSpellWords = b.isSpellWords;
+        sSlot.screenX = ((_projVec.x + 1) * 0.5) * w;
+        sSlot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+        sSlot.alpha = Math.min(1, Math.max(0, (b.duration - b.age) * 1.4));
+        activeSpeech.push(sSlot);
+      }
+    }
+
+    // Quest Guide Badge & Edge Arrow
+    let questGuide: OverlayQuestDraw | null = null;
+    if (this.questGuideTarget && this.selfId) {
+      const qtx = this.questGuideTarget.x;
+      const qtz = this.questGuideTarget.z;
+      const qFloor = normalizeFloor(this.questGuideTarget.floor);
+      const qDist = Math.hypot(qtx - this.selfPos.x, qtz - this.selfPos.z);
+      const distMeters = Math.round(qDist);
+      const nearTarget = qFloor === this.selfFloor && qDist <= 3.2;
+
+      let arrowLabelPos: { screenX: number; screenY: number } | null = null;
+      if (!nearTarget && this.questArrowGroup.visible) {
+        _projVec.set(
+          this.questArrowGroup.position.x,
+          this.questArrowGroup.position.y + 0.62,
+          this.questArrowGroup.position.z
+        );
+        _projVec.project(this.camera);
+        if (_projVec.z <= 1 && _projVec.z >= -1) {
+          arrowLabelPos = {
+            screenX: ((_projVec.x + 1) * 0.5) * w,
+            screenY: ((-_projVec.y + 1) * 0.5) * h,
+          };
+        }
+      }
+
+      let edgeArrow: OverlayQuestDraw['edgeArrow'] = null;
+      if (!nearTarget) {
+        const qty = groundHeightAt(qtx, qtz, qFloor) + 1.5;
+        _projVec.set(qtx, qty, qtz);
+        _projVec.project(this.camera);
+        const behind = _projVec.z > 1;
+        const ndcX = behind ? -_projVec.x : _projVec.x;
+        const ndcY = behind ? -_projVec.y : _projVec.y;
+        const offScreen = behind || Math.abs(ndcX) > 0.88 || Math.abs(ndcY) > 0.88;
+        if (offScreen) {
+          const cx = w * 0.5;
+          const cy = h * 0.5;
+          const vx = ndcX;
+          const vy = -ndcY;
+          const len = Math.hypot(vx, vy) || 1;
+          const ux = vx / len;
+          const uy = vy / len;
+          const maxLeft = cx - 34;
+          const maxRight = w - 34 - cx;
+          const maxTop = cy - 78;
+          const maxBottom = h - 118 - cy;
+          const txScale = ux > 0.0001 ? maxRight / ux : ux < -0.0001 ? maxLeft / -ux : 1e9;
+          const tyScale = uy > 0.0001 ? maxBottom / uy : uy < -0.0001 ? maxTop / -uy : 1e9;
+          const tEdge = Math.max(0, Math.min(txScale, tyScale));
+          edgeArrow = {
+            screenX: cx + ux * tEdge,
+            screenY: cy + uy * tEdge,
+            angleDeg: (Math.atan2(uy, ux) * 180) / Math.PI,
+            distMeters,
+          };
+        }
+      }
+      questGuide = { distMeters, nearTarget, arrowLabelPos, edgeArrow };
+    }
+
+    drawNameplateOverlay(ctx, w, h, dpr, activeItems, activeFloaters, activeSpeech, questGuide, elapsed);
+  }
 
   private emitProjectedOverlays(dtStep: number) {
     const w = this.container.clientWidth || window.innerWidth;
@@ -4939,6 +6678,7 @@ export class GameEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -4947,6 +6687,7 @@ export class GameEngine {
     dom.removeEventListener('touchmove', this.onTouchMove);
     dom.removeEventListener('touchend', this.onTouchEnd);
     dom.removeEventListener('mousedown', this.onMouseDown);
+    dom.removeEventListener('mouseleave', this.onMouseLeave);
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
 
@@ -5012,14 +6753,34 @@ export class GameEngine {
     disposeGroupMeshes(this.questBeaconGroup);
     this.scene.remove(this.contactShadowInst);
     this.contactShadowGeo.dispose();
+    this.scene.remove(this.bloodDecals.mesh);
+    this.bloodDecals.dispose();
     this.skyDome.mesh.geometry.dispose();
     this.skyDome.mat.dispose();
     this.skyDome.tex.dispose();
-    this.targetRing.geometry.dispose();
-    (this.targetRing.material as THREE.Material).dispose();
+    this.scene.remove(this.celestialGroup);
+    this.sunDisc.geometry.dispose();
+    (this.sunDisc.material as THREE.Material).dispose();
+    this.moonDisc.geometry.dispose();
+    (this.moonDisc.material as THREE.Material).dispose();
+    this.starField.geometry.dispose();
+    this.starMat.dispose();
+    disposeGroupMeshes(this.targetRing);
+    this.overlayCanvas = null;
+    this.overlayCtx = null;
+    this.hpDrainTracker.clear();
     this.moveMarkerRing.geometry.dispose();
     (this.moveMarkerRing.material as THREE.Material).dispose();
+    this.clearWarmedShaderHolders();
     this.world.dispose();
+    if (this.ambientLife) {
+      this.scene.remove(this.ambientLife.group);
+      this.scene.remove(this.ambientLife.caveGroup);
+      this.ambientLife.dispose();
+      this.ambientLife = null;
+    }
+    disposeRealisticMonsterMaterialPack(this.libs);
+    disposeMonsterPixelTextureSet(this.libs);
     this.libs.dispose();
     if (this.composer) {
       this.composer.dispose();

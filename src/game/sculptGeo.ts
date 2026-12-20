@@ -1,9 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 export interface LoftRing {
   pos: [number, number, number];
@@ -1357,10 +1354,21 @@ export function mergeStaticChildrenByMaterial(
   return createdGeos;
 }
 
-// Optional GLTF/GLB Asset Pipeline (supports Draco, Meshopt, KTX2/Basis drop-in models without 404 console noise)
-const gltfLoader = new GLTFLoader();
-let dracoLoader: DRACOLoader | null = null;
-let ktx2Loader: KTX2Loader | null = null;
+// Optional GLTF/GLB Asset Pipeline (lazy dynamic-imported so decoders are only fetched if an optional GLTF asset is loaded)
+type GltfLoaderLike = {
+  load: (
+    url: string,
+    onLoad: (gltf: GLTF) => void,
+    onProgress?: undefined,
+    onError?: (err: unknown) => void
+  ) => void;
+};
+
+let pendingRenderer: THREE.WebGLRenderer | null = null;
+let gltfLoaderPromise: Promise<GltfLoaderLike | null> | null = null;
+let dracoLoader: { dispose: () => void } | null = null;
+let ktx2Loader: { dispose: () => void } | null = null;
+let hasMeshopt = false;
 let pipelineConfigured = false;
 const gltfCache = new Map<string, Promise<GLTF | null>>();
 
@@ -1372,47 +1380,67 @@ export interface AssetLoaderCapabilities {
 }
 
 export function configureGltfAssetPipeline(renderer: THREE.WebGLRenderer): AssetLoaderCapabilities {
-  if (!pipelineConfigured) {
-    pipelineConfigured = true;
-    try {
-      dracoLoader = new DRACOLoader();
-      dracoLoader.setDecoderPath('/decoders/draco/');
-      gltfLoader.setDRACOLoader(dracoLoader);
-    } catch {
-      dracoLoader = null;
-    }
-
-    try {
-      if (MeshoptDecoder) {
-        gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-      }
-    } catch {
-      // ignore meshopt init fallback
-    }
-
-    try {
-      ktx2Loader = new KTX2Loader();
-      ktx2Loader.setTranscoderPath('/decoders/basis/');
-      ktx2Loader.detectSupport(renderer);
-      gltfLoader.setKTX2Loader(ktx2Loader);
-    } catch {
-      ktx2Loader = null;
-    }
-  } else if (ktx2Loader) {
-    try {
-      ktx2Loader.detectSupport(renderer);
-    } catch {
-      // ignore repeated support check errors
-    }
-  }
+  pendingRenderer = renderer;
   return getAssetLoaderCapabilities();
+}
+
+async function ensureGltfLoader(): Promise<GltfLoaderLike | null> {
+  if (gltfLoaderPromise) return gltfLoaderPromise;
+  gltfLoaderPromise = (async () => {
+    try {
+      const [
+        { GLTFLoader },
+        { DRACOLoader },
+        { KTX2Loader },
+        { MeshoptDecoder },
+      ] = await Promise.all([
+        import('three/examples/jsm/loaders/GLTFLoader.js'),
+        import('three/examples/jsm/loaders/DRACOLoader.js'),
+        import('three/examples/jsm/loaders/KTX2Loader.js'),
+        import('three/examples/jsm/libs/meshopt_decoder.module.js'),
+      ]);
+      const loader = new GLTFLoader();
+      pipelineConfigured = true;
+      try {
+        const draco = new DRACOLoader();
+        draco.setDecoderPath('/decoders/draco/');
+        loader.setDRACOLoader(draco);
+        dracoLoader = draco;
+      } catch {
+        dracoLoader = null;
+      }
+      try {
+        if (MeshoptDecoder) {
+          loader.setMeshoptDecoder(MeshoptDecoder);
+          hasMeshopt = true;
+        }
+      } catch {
+        hasMeshopt = false;
+      }
+      if (pendingRenderer) {
+        try {
+          const ktx2 = new KTX2Loader();
+          ktx2.setTranscoderPath('/decoders/basis/');
+          ktx2.detectSupport(pendingRenderer);
+          loader.setKTX2Loader(ktx2);
+          ktx2Loader = ktx2;
+        } catch {
+          ktx2Loader = null;
+        }
+      }
+      return loader;
+    } catch {
+      return null;
+    }
+  })();
+  return gltfLoaderPromise;
 }
 
 export function getAssetLoaderCapabilities(): AssetLoaderCapabilities {
   return {
     configured: pipelineConfigured,
     draco: Boolean(dracoLoader),
-    meshopt: Boolean(MeshoptDecoder),
+    meshopt: hasMeshopt,
     ktx2: Boolean(ktx2Loader),
   };
 }
@@ -1426,13 +1454,16 @@ export function loadOptionalGltfAsset(url: string): Promise<GLTF | null> {
   if (!url) return Promise.resolve(null);
   const cached = gltfCache.get(url);
   if (cached) return cached;
-  const promise = new Promise<GLTF | null>((resolve) => {
-    gltfLoader.load(
-      url,
-      (gltf) => resolve(gltf),
-      undefined,
-      () => resolve(null)
-    );
+  const promise = ensureGltfLoader().then((loader) => {
+    if (!loader) return null;
+    return new Promise<GLTF | null>((resolve) => {
+      loader.load(
+        url,
+        (gltf) => resolve(gltf),
+        undefined,
+        () => resolve(null)
+      );
+    });
   });
   gltfCache.set(url, promise);
   return promise;

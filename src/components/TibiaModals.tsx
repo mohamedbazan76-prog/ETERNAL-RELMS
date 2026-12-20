@@ -588,7 +588,11 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
         <div className="flex flex-wrap gap-2">
           {(dialogue.npcId === 'npc-quest' ||
             dialogue.npcId === 'npc-solis-quest' ||
-            dialogue.npcId === 'npc-aether-quest') && (
+            dialogue.npcId === 'npc-aether-quest' ||
+            dialogue.npcId === 'npc-egypt-quest' ||
+            dialogue.npcId === 'npc-nile-isis' ||
+            dialogue.npcId === 'npc-nile-anubis' ||
+            dialogue.npcId === 'npc-road-healer') && (
             <>
               <button
                 type="button"
@@ -599,6 +603,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                 <Heart className="h-3.5 w-3.5" />
                 <span>Heal &amp; Cleanse</span>
               </button>
+              {dialogue.npcId !== 'npc-road-healer' && (
               <button
                 type="button"
                 data-testid="npc-buy-blessing"
@@ -616,13 +621,19 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                     : `Bless (${dialogue.blessingCost || 150} gp)`}
                 </span>
               </button>
+              )}
             </>
           )}
 
           {(dialogue.actionHint === 'open_shop' ||
             dialogue.npcId === 'npc-merchant' ||
             dialogue.npcId === 'npc-solis-merchant' ||
-            dialogue.npcId === 'npc-aether-merchant') && (
+            dialogue.npcId === 'npc-aether-merchant' ||
+            dialogue.npcId === 'npc-egypt-merchant' ||
+            dialogue.npcId === 'npc-egypt-magic' ||
+            dialogue.npcId === 'npc-egypt-food' ||
+            dialogue.npcId === 'npc-nile-bazaar' ||
+            dialogue.npcId === 'npc-road-trader') && (
             <button
               type="button"
               onClick={() => {
@@ -637,7 +648,17 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                   ? 'Open Coastal Bazaar'
                   : dialogue.npcId === 'npc-aether-merchant'
                     ? 'Open Grand Market'
-                    : 'Open Armory Shop'}
+                    : dialogue.npcId === 'npc-nile-bazaar'
+                      ? 'Open Grand Bazaar'
+                      : dialogue.npcId === 'npc-road-trader'
+                        ? 'Open Caravan Supplies'
+                        : dialogue.npcId === 'npc-egypt-magic'
+                          ? 'Open Magic Shop'
+                          : dialogue.npcId === 'npc-egypt-food'
+                            ? 'Open Bakery Shop'
+                            : dialogue.npcId === 'npc-egypt-merchant'
+                              ? 'Open Egypt Armory'
+                              : 'Open Armory Shop'}
               </span>
             </button>
           )}
@@ -649,7 +670,9 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
             dialogue.npcId === 'npc-solis-banker' ||
             dialogue.npcId === 'npc-solis-depot' ||
             dialogue.npcId === 'npc-aether-banker' ||
-            dialogue.npcId === 'npc-aether-depot') && (
+            dialogue.npcId === 'npc-aether-depot' ||
+            dialogue.npcId === 'npc-egypt-banker' ||
+            dialogue.npcId === 'npc-egypt-depot') && (
             <button
               type="button"
               onClick={() => {
@@ -661,7 +684,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
               {dialogue.actionHint === 'open_bank' ||
               dialogue.npcId === 'npc-banker' ||
               dialogue.npcId === 'npc-solis-banker' ||
-              dialogue.npcId === 'npc-aether-banker' ? (
+              dialogue.npcId === 'npc-aether-banker' ||
+              dialogue.npcId === 'npc-egypt-banker' ? (
                 <Landmark className="h-4 w-4" />
               ) : (
                 <Vault className="h-4 w-4" />
@@ -670,7 +694,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                 {dialogue.actionHint === 'open_bank' ||
                 dialogue.npcId === 'npc-banker' ||
                 dialogue.npcId === 'npc-solis-banker' ||
-                dialogue.npcId === 'npc-aether-banker'
+                dialogue.npcId === 'npc-aether-banker' ||
+                dialogue.npcId === 'npc-egypt-banker'
                   ? 'Open Bank'
                   : 'Open Depot Vault'}
               </span>

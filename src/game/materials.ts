@@ -26,8 +26,17 @@ export function applyDamageWeatherShader(
   };
 
   mat.onBeforeCompile = function (shader, rendererRef) {
-    if (prevCompile) prevCompile.call(this, shader, rendererRef);
-    shader.uniforms.uDamageWeather = uniformRef;
+    try {
+      if (prevCompile) prevCompile.call(this, shader, rendererRef);
+      if (
+        !shader.vertexShader.includes('#include <common>') ||
+        !shader.vertexShader.includes('#include <begin_vertex>') ||
+        !shader.fragmentShader.includes('#include <common>') ||
+        !shader.fragmentShader.includes('#include <color_fragment>')
+      ) {
+        return;
+      }
+      shader.uniforms.uDamageWeather = uniformRef;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -73,6 +82,9 @@ if (uDamageWeather.z > 0.01 || uDamageWeather.x > 0.05) {
   roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), wetBoost);
 }`
       );
+    } catch (err) {
+      console.warn('Skipped damage/weather shader patch:', err);
+    }
   };
 
   mat.userData = { ...mat.userData, damageWeatherUniform: uniformRef };
@@ -150,6 +162,7 @@ export interface ProceduralMaterialLibrary {
   getQuality: () => GraphicsQuality;
   applyQualityMapToMaterial: (mat: THREE.MeshStandardMaterial) => void;
   applyQuality: (quality: GraphicsQuality) => void;
+  disableCustomShaders: () => void;
   dispose: () => void;
 }
 
@@ -651,59 +664,99 @@ function createForgedMetalTextures(maxAniso: number) {
   const [c, ctx] = makeCanvas(size, size);
   const [b, bctx] = makeCanvas(size, size);
 
-  // Neutral forged metallic albedo (cleanly tinted by material.color for steel, gold, and dark iron)
-  ctx.fillStyle = '#d3d8df';
+  // Neutral forged metallic albedo (cleanly tinted by material.color for steel, silver, gold, bronze, crimson, dark iron)
+  const baseGrad = ctx.createLinearGradient(0, 0, size, size);
+  baseGrad.addColorStop(0, '#dde2e8');
+  baseGrad.addColorStop(0.5, '#cdd3dc');
+  baseGrad.addColorStop(1, '#dce1e7');
+  ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, size, size);
 
-  // Hammered dimple patina & heat-treat tonal variation
-  for (let i = 0; i < 220; i++) {
+  // Hand-hammered planishing dimples & subtle heat-treat patina variation
+  for (let i = 0; i < 280; i++) {
     const x = hash2(i, 2) * size;
     const y = hash2(i, 5) * size;
-    const rad = 10 + hash2(i, 8) * 26;
+    const rad = 8 + hash2(i, 8) * 24;
     const light = i % 2 === 0;
     const grad = ctx.createRadialGradient(x, y, 1, x, y, rad);
-    grad.addColorStop(0, light ? 'rgba(250, 252, 255, 0.14)' : 'rgba(84, 90, 102, 0.18)');
+    grad.addColorStop(0, light ? 'rgba(255, 255, 255, 0.2)' : 'rgba(62, 68, 80, 0.26)');
+    grad.addColorStop(0.7, light ? 'rgba(220, 226, 235, 0.08)' : 'rgba(92, 98, 112, 0.1)');
     grad.addColorStop(1, 'rgba(180, 184, 190, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fill();
 
-    const bv = light ? 156 : 98;
-    const bGrad = bctx.createRadialGradient(x, y, 1, x, y, rad * 0.8);
-    bGrad.addColorStop(0, `rgba(${bv}, ${bv}, ${bv}, 0.34)`);
+    const bv = light ? 168 : 88;
+    const bGrad = bctx.createRadialGradient(x, y, 1, x, y, rad * 0.85);
+    bGrad.addColorStop(0, `rgba(${bv}, ${bv}, ${bv}, 0.42)`);
     bGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
     bctx.fillStyle = bGrad;
     bctx.beginPath();
-    bctx.arc(x, y, rad * 0.8, 0, Math.PI * 2);
+    bctx.arc(x, y, rad * 0.85, 0, Math.PI * 2);
     bctx.fill();
   }
 
-  // Fine brushed steel grain & combat micro-scratches
-  for (let i = 0; i < 820; i++) {
-    const x = hash2(i * 3, 11) * size;
-    const y = hash2(i * 7, 13) * size;
-    const len = 14 + hash2(i, 17) * 44;
-    const dy = (hash2(i, 19) - 0.5) * 4.5;
-    const bright = hash2(i, 23) > 0.45;
-    ctx.strokeStyle = bright ? 'rgba(255, 255, 255, 0.13)' : 'rgba(48, 52, 60, 0.16)';
-    ctx.lineWidth = 0.8 + hash2(i, 29) * 1.1;
+  // Anisotropic brushed-steel grain (fine parallel polish streaks)
+  for (let i = 0; i < 640; i++) {
+    const y = hash2(i * 5, 3) * size;
+    const x = hash2(i * 3, 7) * size;
+    const len = 36 + hash2(i, 12) * 110;
+    const bright = hash2(i, 15) > 0.44;
+    ctx.strokeStyle = bright ? 'rgba(255,255,255,0.12)' : 'rgba(54,60,72,0.12)';
+    ctx.lineWidth = 0.7 + hash2(i, 18) * 0.9;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + len, y + dy);
+    ctx.lineTo(x + len, y + (hash2(i, 21) - 0.5) * 1.4);
     ctx.stroke();
 
-    bctx.strokeStyle = bright ? 'rgba(176,176,176,0.55)' : 'rgba(88,88,88,0.55)';
-    bctx.lineWidth = 1.0;
+    bctx.strokeStyle = bright ? 'rgba(164,164,164,0.35)' : 'rgba(96,96,96,0.35)';
+    bctx.lineWidth = 0.8;
     bctx.beginPath();
     bctx.moveTo(x, y);
-    bctx.lineTo(x + len, y + dy);
+    bctx.lineTo(x + len, y + (hash2(i, 21) - 0.5) * 1.4);
     bctx.stroke();
   }
 
-  const pbr = createNormalAndRoughnessFromHeight(b, 2.2, 0.78, 0.44, maxAniso, 1.5, 1.5);
+  // Authentic combat micro-scratches & bright edge gouges
+  for (let i = 0; i < 720; i++) {
+    const x = hash2(i * 3, 11) * size;
+    const y = hash2(i * 7, 13) * size;
+    const len = 12 + hash2(i, 17) * 42;
+    const angle = (hash2(i, 19) - 0.5) * 0.9;
+    const ex = x + Math.cos(angle) * len;
+    const ey = y + Math.sin(angle) * len;
+    const bright = hash2(i, 23) > 0.42;
+    ctx.strokeStyle = bright ? 'rgba(255, 255, 255, 0.22)' : 'rgba(38, 42, 50, 0.26)';
+    ctx.lineWidth = 0.65 + hash2(i, 29) * 1.05;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+
+    bctx.strokeStyle = bright ? 'rgba(196,196,196,0.62)' : 'rgba(72,72,72,0.62)';
+    bctx.lineWidth = 1.05;
+    bctx.beginPath();
+    bctx.moveTo(x, y);
+    bctx.lineTo(ex, ey);
+    bctx.stroke();
+  }
+
+  // Tiny forged micro-pits & carbon slag specks
+  for (let i = 0; i < 480; i++) {
+    const x = hash2(i * 7, 31) * size;
+    const y = hash2(i * 11, 37) * size;
+    const r = 0.7 + hash2(i, 41) * 1.6;
+    ctx.fillStyle = 'rgba(36, 40, 48, 0.22)';
+    ctx.fillRect(x, y, r, r);
+    bctx.fillStyle = 'rgba(64, 64, 64, 0.6)';
+    bctx.fillRect(x, y, r, r);
+  }
+
+  // Tighter roughness range so specular reflections gleam realistically off forged plates
+  const pbr = createNormalAndRoughnessFromHeight(b, 2.55, 0.58, 0.24, maxAniso, 1.5, 1.5);
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
     bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 1.5, 1.5),
@@ -959,13 +1012,17 @@ function createLeatherTextures(maxAniso: number) {
     bctx.stroke();
   }
 
-  ctx.strokeStyle = 'rgba(186, 146, 98, 0.4)';
-  ctx.setLineDash([7, 6]);
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(196, 152, 98, 0.52)';
+  ctx.setLineDash([7, 5]);
+  ctx.lineWidth = 2.2;
   ctx.strokeRect(18, 18, size - 36, size - 36);
   ctx.setLineDash([]);
+  // Subtle inner waxed double-stitch border
+  ctx.strokeStyle = 'rgba(30, 18, 9, 0.42)';
+  ctx.lineWidth = 1.4;
+  ctx.strokeRect(12, 12, size - 24, size - 24);
 
-  const pbr = createNormalAndRoughnessFromHeight(b, 2.0, 0.78, 0.34, maxAniso, 1.5, 1.5);
+  const pbr = createNormalAndRoughnessFromHeight(b, 2.25, 0.72, 0.3, maxAniso, 1.5, 1.5);
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
     bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 1.5, 1.5),
@@ -978,9 +1035,10 @@ function createChainmailTextures(maxAniso: number) {
   const [c, ctx] = makeCanvas(256, 256);
   const [b, bctx] = makeCanvas(256, 256);
 
-  ctx.fillStyle = '#242a33';
+  // Deep darkened backing between riveted rings so mail pops sharply from distance
+  ctx.fillStyle = '#151920';
   ctx.fillRect(0, 0, 256, 256);
-  bctx.fillStyle = '#181818';
+  bctx.fillStyle = '#101010';
   bctx.fillRect(0, 0, 256, 256);
 
   const step = 16;
@@ -988,27 +1046,33 @@ function createChainmailTextures(maxAniso: number) {
     const row = Math.round(y / (step * 0.65));
     const xOff = (row % 2) * (step * 0.5);
     for (let x = -step; x < 256 + step; x += step) {
-      ctx.strokeStyle = '#9aa8b8';
-      ctx.lineWidth = 2.8;
+      // Base forged iron ring
+      ctx.strokeStyle = '#8b99aa';
+      ctx.lineWidth = 3.1;
       ctx.beginPath();
       ctx.arc(x + xOff, y, 6.2, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#d8e2ee';
-      ctx.lineWidth = 1.1;
+      // Burnished upper specular glint on each interlocking link
+      ctx.strokeStyle = '#eef4fc';
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.arc(x + xOff, y - 0.8, 5.8, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.arc(x + xOff, y - 0.9, 5.9, Math.PI * 1.08, Math.PI * 1.92);
       ctx.stroke();
 
-      bctx.strokeStyle = '#dcdcdc';
-      bctx.lineWidth = 3.0;
+      // Tiny rivet stud dot
+      ctx.fillStyle = '#dce6f2';
+      ctx.fillRect(x + xOff - 0.8, y + 5.2, 1.6, 1.6);
+
+      bctx.strokeStyle = '#e6e6e6';
+      bctx.lineWidth = 3.2;
       bctx.beginPath();
       bctx.arc(x + xOff, y, 6.2, 0, Math.PI * 2);
       bctx.stroke();
     }
   }
 
-  const pbr = createNormalAndRoughnessFromHeight(b, 2.8, 0.72, 0.45, maxAniso, 2.5, 2.5);
+  const pbr = createNormalAndRoughnessFromHeight(b, 3.2, 0.64, 0.28, maxAniso, 2.5, 2.5);
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 2.5, 2.5),
     bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 2.5, 2.5),
@@ -1230,52 +1294,71 @@ function createBladeDamascusTextures(maxAniso: number) {
   const [c, ctx] = makeCanvas(size, size);
   const [b, bctx] = makeCanvas(size, size);
 
-  ctx.fillStyle = '#c8d0da';
+  ctx.fillStyle = '#c4cdd8';
   ctx.fillRect(0, 0, size, size);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, size, size);
 
-  // Subtle folded Damascus bands along weapon length + edge polish contrast
-  for (let i = 0; i < 64; i++) {
-    const y = (i / 64) * size;
-    const wave = Math.sin(i * 0.45) * 12;
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(242, 246, 252, 0.16)' : 'rgba(88, 96, 110, 0.18)';
-    ctx.lineWidth = 2.6;
+  // Contrasting acid-etched folded Damascus steel bands
+  for (let i = 0; i < 72; i++) {
+    const y = (i / 72) * size;
+    const wave = Math.sin(i * 0.48) * 14;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(248, 251, 255, 0.28)' : 'rgba(54, 62, 76, 0.34)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.bezierCurveTo(size * 0.33, y + wave, size * 0.66, y - wave, size, y);
     ctx.stroke();
 
-    bctx.strokeStyle = i % 2 === 0 ? 'rgba(154,154,154,0.45)' : 'rgba(104,104,104,0.45)';
-    bctx.lineWidth = 2.4;
+    bctx.strokeStyle = i % 2 === 0 ? 'rgba(170,170,170,0.52)' : 'rgba(86,86,86,0.52)';
+    bctx.lineWidth = 2.2;
     bctx.beginPath();
     bctx.moveTo(0, y);
     bctx.bezierCurveTo(size * 0.33, y + wave, size * 0.66, y - wave, size, y);
     bctx.stroke();
   }
 
-  // Fine sharpening striations & battle nicks
-  for (let i = 0; i < 420; i++) {
+  // Mirror-honed bright cutting edges along left & right borders + subtle fuller depth down center
+  const leftEdge = ctx.createLinearGradient(0, 0, size * 0.22, 0);
+  leftEdge.addColorStop(0, 'rgba(255,255,255,0.42)');
+  leftEdge.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = leftEdge;
+  ctx.fillRect(0, 0, size * 0.22, size);
+  const rightEdge = ctx.createLinearGradient(size * 0.78, 0, size, 0);
+  rightEdge.addColorStop(0, 'rgba(255,255,255,0)');
+  rightEdge.addColorStop(1, 'rgba(255,255,255,0.42)');
+  ctx.fillStyle = rightEdge;
+  ctx.fillRect(size * 0.78, 0, size * 0.22, size);
+
+  const fullerGrad = ctx.createLinearGradient(size * 0.36, 0, size * 0.64, 0);
+  fullerGrad.addColorStop(0, 'rgba(40,48,60,0)');
+  fullerGrad.addColorStop(0.5, 'rgba(40,48,60,0.22)');
+  fullerGrad.addColorStop(1, 'rgba(40,48,60,0)');
+  ctx.fillStyle = fullerGrad;
+  ctx.fillRect(size * 0.36, 0, size * 0.28, size);
+
+  // Fine whetstone striations & combat battle nicks
+  for (let i = 0; i < 480; i++) {
     const x = hash2(i * 3, 7) * size;
     const y = hash2(i * 5, 11) * size;
-    const len = 10 + hash2(i, 13) * 28;
-    const bright = hash2(i, 17) > 0.45;
-    ctx.strokeStyle = bright ? 'rgba(255,255,255,0.16)' : 'rgba(54,60,72,0.16)';
-    ctx.lineWidth = 0.8;
+    const len = 12 + hash2(i, 13) * 32;
+    const bright = hash2(i, 17) > 0.44;
+    ctx.strokeStyle = bright ? 'rgba(255,255,255,0.24)' : 'rgba(38,44,56,0.24)';
+    ctx.lineWidth = 0.85;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 6);
+    ctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 5);
     ctx.stroke();
 
-    bctx.strokeStyle = bright ? 'rgba(180,180,180,0.5)' : 'rgba(84,84,84,0.5)';
-    bctx.lineWidth = 0.9;
+    bctx.strokeStyle = bright ? 'rgba(196,196,196,0.58)' : 'rgba(74,74,74,0.58)';
+    bctx.lineWidth = 0.95;
     bctx.beginPath();
     bctx.moveTo(x, y);
-    bctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 6);
+    bctx.lineTo(x + len, y + (hash2(i, 19) - 0.5) * 5);
     bctx.stroke();
   }
 
-  const pbr = createNormalAndRoughnessFromHeight(b, 1.9, 0.32, 0.38, maxAniso, 1.5, 1.5);
+  const pbr = createNormalAndRoughnessFromHeight(b, 2.15, 0.24, 0.2, maxAniso, 1.5, 1.5);
   return {
     map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
     normalMap: pbr.normalMap,
@@ -1934,8 +2017,15 @@ export function createMaterialLibrary(
   });
   water.customProgramCacheKey = () => 'er_water_ripple_v3';
   water.onBeforeCompile = (shader) => {
-    shader.uniforms.uWaterTime = waterUniforms.uWaterTime;
-    shader.uniforms.uWaterDetail = waterUniforms.uWaterDetail;
+    try {
+      if (
+        !shader.vertexShader.includes('#include <begin_vertex>') ||
+        !shader.fragmentShader.includes('#include <color_fragment>')
+      ) {
+        return;
+      }
+      shader.uniforms.uWaterTime = waterUniforms.uWaterTime;
+      shader.uniforms.uWaterDetail = waterUniforms.uWaterDetail;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -2007,6 +2097,9 @@ if (uWaterDetail > 0.05) {
   normal = normalize(normal + vec3(nx * uWaterDetail, 0.0, nz * uWaterDetail));
 }`
       );
+    } catch (err) {
+      console.warn('Skipped custom water shader patch:', err);
+    }
   };
 
   const shadowTex = createContactShadowTexture();
@@ -2031,39 +2124,42 @@ if (uWaterDetail > 0.05) {
   );
 
   const goldMetal = new THREE.MeshStandardMaterial({
-    color: 0xc99c4a,
+    color: 0xd4a448,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.035,
+    bumpScale: 0.036,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
+    normalScale: new THREE.Vector2(0.82, 0.82),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.34,
-    metalness: 0.9,
+    roughness: 0.24,
+    metalness: 0.95,
+    envMapIntensity: 1.25,
   });
 
   const steelMetal = new THREE.MeshStandardMaterial({
-    color: 0x9aa6b5,
+    color: 0xa4b0bf,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.045,
-    normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.38,
-    metalness: 0.88,
-  });
-
-  const darkIron = new THREE.MeshStandardMaterial({
-    color: 0x3b424c,
-    map: forgedMetalTex.map,
-    bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.055,
+    bumpScale: 0.048,
     normalMap: forgedMetalTex.normalMap,
     normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.5,
-    metalness: 0.82,
+    roughness: 0.29,
+    metalness: 0.92,
+    envMapIntensity: 1.22,
+  });
+
+  const darkIron = new THREE.MeshStandardMaterial({
+    color: 0x383f4a,
+    map: forgedMetalTex.map,
+    bumpMap: forgedMetalTex.bumpMap,
+    bumpScale: 0.06,
+    normalMap: forgedMetalTex.normalMap,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: forgedMetalTex.roughnessMap,
+    roughness: 0.44,
+    metalness: 0.86,
+    envMapIntensity: 1.05,
   });
 
   const furTex = createFurTextures(maxAniso);
@@ -2151,12 +2247,13 @@ if (uWaterDetail > 0.05) {
   const chainmailMat = new THREE.MeshStandardMaterial({
     map: chainTex.map,
     bumpMap: chainTex.bumpMap,
-    bumpScale: 0.14,
+    bumpScale: 0.16,
     normalMap: chainTex.normalMap,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(1.2, 1.2),
     roughnessMap: chainTex.roughnessMap,
-    roughness: 0.44,
-    metalness: 0.84,
+    roughness: 0.36,
+    metalness: 0.89,
+    envMapIntensity: 1.18,
   });
 
   const clothTex = createClothTextures(maxAniso);
@@ -2326,63 +2423,68 @@ if (uWaterDetail > 0.05) {
   });
 
   const bronzeMetal = new THREE.MeshStandardMaterial({
-    color: 0xa6743d,
+    color: 0xb17c3f,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.04,
+    bumpScale: 0.044,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.8, 0.8),
+    normalScale: new THREE.Vector2(0.88, 0.88),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.38,
-    metalness: 0.86,
+    roughness: 0.3,
+    metalness: 0.9,
+    envMapIntensity: 1.18,
   });
 
   const crimsonSteel = new THREE.MeshStandardMaterial({
-    color: 0x7f1d1d,
+    color: 0x861e1e,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.045,
+    bumpScale: 0.048,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.8, 0.8),
+    normalScale: new THREE.Vector2(0.88, 0.88),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.34,
-    metalness: 0.8,
+    roughness: 0.26,
+    metalness: 0.86,
+    envMapIntensity: 1.2,
   });
 
   const emeraldScaleMat = new THREE.MeshStandardMaterial({
-    color: 0x1b5e38,
+    color: 0x19653a,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.06,
+    bumpScale: 0.065,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.36,
-    metalness: 0.68,
+    roughness: 0.28,
+    metalness: 0.76,
+    envMapIntensity: 1.15,
   });
 
   const silverSteel = new THREE.MeshStandardMaterial({
-    color: 0xd1dbe6,
+    color: 0xd9e3ee,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.035,
+    bumpScale: 0.036,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.78, 0.78),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.24,
-    metalness: 0.92,
+    roughness: 0.17,
+    metalness: 0.96,
+    envMapIntensity: 1.32,
   });
 
   const obsidianSteel = new THREE.MeshStandardMaterial({
-    color: 0x262c36,
+    color: 0x222833,
     map: forgedMetalTex.map,
     bumpMap: forgedMetalTex.bumpMap,
-    bumpScale: 0.05,
+    bumpScale: 0.055,
     normalMap: forgedMetalTex.normalMap,
-    normalScale: new THREE.Vector2(0.9, 0.9),
+    normalScale: new THREE.Vector2(0.98, 0.98),
     roughnessMap: forgedMetalTex.roughnessMap,
-    roughness: 0.35,
-    metalness: 0.88,
+    roughness: 0.25,
+    metalness: 0.92,
+    envMapIntensity: 1.24,
   });
 
   const darkLeatherMat = new THREE.MeshStandardMaterial({
@@ -2422,13 +2524,14 @@ if (uWaterDetail > 0.05) {
   const bladeDamascusTex = createBladeDamascusTextures(maxAniso);
   textures.push(bladeDamascusTex.map, bladeDamascusTex.normalMap, bladeDamascusTex.roughnessMap);
   const bladeDamascusMat = new THREE.MeshStandardMaterial({
-    color: 0xc2ccd6,
+    color: 0xc9d3de,
     map: bladeDamascusTex.map,
     normalMap: bladeDamascusTex.normalMap,
-    normalScale: new THREE.Vector2(0.82, 0.82),
+    normalScale: new THREE.Vector2(0.94, 0.94),
     roughnessMap: bladeDamascusTex.roughnessMap,
-    roughness: 0.26,
-    metalness: 0.92,
+    roughness: 0.19,
+    metalness: 0.96,
+    envMapIntensity: 1.32,
   });
 
   const ratSkinTex = createRatSkinTextures(maxAniso);
@@ -2558,15 +2661,26 @@ if (uWaterDetail > 0.05) {
     uOcclUnderground: { value: 0.0 },
   };
 
+  const occlusionPatchedMaterials: THREE.MeshStandardMaterial[] = [];
+  let customShadersDisabled = false;
   const attachOcclusionFade = (mat: THREE.MeshStandardMaterial, isCeiling = false) => {
+    occlusionPatchedMaterials.push(mat);
     const prevOnBeforeCompile = mat.onBeforeCompile;
     mat.customProgramCacheKey = () => (isCeiling ? 'er_occl_ceil_v1' : 'er_occl_wall_v1');
     mat.onBeforeCompile = (shader, rendererRef) => {
-      if (prevOnBeforeCompile) prevOnBeforeCompile(shader, rendererRef);
-      shader.uniforms.uOcclCamPos = occlusionUniforms.uOcclCamPos;
-      shader.uniforms.uOcclPlayerPos = occlusionUniforms.uOcclPlayerPos;
-      shader.uniforms.uOcclEnabled = occlusionUniforms.uOcclEnabled;
-      shader.uniforms.uOcclUnderground = occlusionUniforms.uOcclUnderground;
+      try {
+        if (customShadersDisabled) return;
+        if (prevOnBeforeCompile) prevOnBeforeCompile(shader, rendererRef);
+        if (
+          !shader.vertexShader.includes('#include <worldpos_vertex>') ||
+          !shader.fragmentShader.includes('#include <clipping_planes_fragment>')
+        ) {
+          return;
+        }
+        shader.uniforms.uOcclCamPos = occlusionUniforms.uOcclCamPos;
+        shader.uniforms.uOcclPlayerPos = occlusionUniforms.uOcclPlayerPos;
+        shader.uniforms.uOcclEnabled = occlusionUniforms.uOcclEnabled;
+        shader.uniforms.uOcclUnderground = occlusionUniforms.uOcclUnderground;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -2631,6 +2745,9 @@ if (uOcclEnabled > 0.5) {
   }
 }`
         );
+      } catch (err) {
+        console.warn('Skipped occlusion fade shader patch:', err);
+      }
     };
     mat.needsUpdate = true;
   };
@@ -2827,7 +2944,7 @@ if (uOcclEnabled > 0.5) {
   const applyQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
     const aniso = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, maxAniso) : maxAniso;
-    const maxTexSize = quality === 'low' ? 256 : quality === 'medium' ? 512 : 1024;
+    const maxTexSize = quality === 'low' ? 128 : quality === 'medium' ? 256 : 512;
     for (let i = 0; i < textures.length; i++) {
       applyTextureMaxSize(textures[i], maxTexSize);
       if (textures[i].anisotropy !== aniso) {
@@ -2840,11 +2957,36 @@ if (uOcclEnabled > 0.5) {
         applyQualityToSingleMat(m, quality);
       }
     }
-    const targetClearcoat = quality === 'high' || quality === 'ultra' ? 1.0 : quality === 'medium' ? 0.35 : 0.0;
-    waterUniforms.uWaterDetail.value = quality === 'low' ? 0.0 : quality === 'medium' ? 0.6 : 1.0;
+    const targetClearcoat =
+      customShadersDisabled
+        ? 0.0
+        : quality === 'high' || quality === 'ultra'
+        ? 1.0
+        : quality === 'medium'
+        ? 0.35
+        : 0.0;
+    waterUniforms.uWaterDetail.value =
+      customShadersDisabled || quality === 'low' ? 0.0 : quality === 'medium' ? 0.6 : 1.0;
     if (water.clearcoat !== targetClearcoat) {
       water.clearcoat = targetClearcoat;
       water.needsUpdate = true;
+    }
+  };
+
+  const disableCustomShaders = () => {
+    if (customShadersDisabled) return;
+    customShadersDisabled = true;
+    occlusionUniforms.uOcclEnabled.value = 0.0;
+    waterUniforms.uWaterDetail.value = 0.0;
+    water.clearcoat = 0.0;
+    water.onBeforeCompile = () => {};
+    water.customProgramCacheKey = () => 'er_water_safe';
+    water.needsUpdate = true;
+    for (let i = 0; i < occlusionPatchedMaterials.length; i++) {
+      const m = occlusionPatchedMaterials[i];
+      m.onBeforeCompile = () => {};
+      m.customProgramCacheKey = () => 'er_occl_safe';
+      m.needsUpdate = true;
     }
   };
 
@@ -2925,6 +3067,7 @@ if (uOcclEnabled > 0.5) {
     getQuality: () => currentQuality,
     applyQualityMapToMaterial,
     applyQuality,
+    disableCustomShaders,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());

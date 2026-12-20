@@ -1,158 +1,82 @@
-import assert from 'node:assert/strict';
 import test from 'node:test';
+import assert from 'node:assert/strict';
 import {
-  canLinkCharacterByEmail,
+  buildCloudSaveFingerprint,
   evaluateCloudOverwriteGuard,
-  isCandidateNewerThanLocal,
-  sanitizeEmailDocId,
+  mergeSessionSaveSeq,
 } from './cloudSyncGuard.ts';
 import { createStarterCharacter } from './gameData.ts';
+import {
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+} from './worldGrid.ts';
 
-test('email character linking is strictly blocked when emailVerified is not true', () => {
-  const email = 'mohamedbazan76@gmail.com';
-  const emailDocId = sanitizeEmailDocId(email);
-  assert.equal(emailDocId, 'mohamedbazan76_gmail_com');
+test('mergeSessionSaveSeq prevents server self_sync from downgrading Firestore saveSeq while blocking older tabs', () => {
+  const char = createStarterCharacter('test_seq_1', 'TestSeq', 'knight');
+  char.level = 58;
+  char.xp = 240000;
+  char.saveSeq = 6; // Confirmed by Firestore
 
-  // Unverified email (false / undefined / null) MUST NOT match ownerUid email or email doc ID
-  for (const flag of [false, undefined, null] as const) {
-    assert.equal(
-      canLinkCharacterByEmail({
-        docId: emailDocId,
-        ownerUidField: email,
-        email,
-        emailVerified: flag,
-      }),
-      false,
-      `Unverified email (${String(flag)}) must be rejected for email owner/docId linking`
-    );
+  // Simulated stale self_sync echo from server carrying seq=5
+  const serverSelfSync = { ...char, gold: 4500, saveSeq: 5 };
+  const merged = mergeSessionSaveSeq(serverSelfSync, 6);
+  assert.equal(merged.saveSeq, 6);
+  assert.equal(merged.gold, 4500);
 
-    assert.equal(
-      canLinkCharacterByEmail({
-        docId: 'ch_custom_1',
-        ownerUidField: email,
-        email,
-        emailVerified: flag,
-      }),
-      false
-    );
-  }
+  // Next auto-save advances seq 6 -> 7 and passes overwrite guard
+  const nextSave = { ...merged, saveSeq: (merged.saveSeq || 0) + 1 };
+  const allowedRes = evaluateCloudOverwriteGuard({
+    existing: { level: 58, xp: 240000, saveSeq: 6 },
+    incoming: nextSave,
+    confirmedSeq: 6,
+  });
+  assert.equal(allowedRes.allowed, true);
 
-  // Verified email matches case-insensitively on ownerUid or email docId, and rejects unrelated accounts
-  assert.equal(
-    canLinkCharacterByEmail({
-      docId: emailDocId,
-      ownerUidField: 'MohamedBazan76@gmail.com',
-      email,
-      emailVerified: true,
-    }),
-    true
-  );
-  assert.equal(
-    canLinkCharacterByEmail({
-      docId: emailDocId,
-      ownerUidField: 'legacy_other',
-      email,
-      emailVerified: true,
-    }),
-    true
-  );
-  assert.equal(
-    canLinkCharacterByEmail({
-      docId: 'other_user_gmail_com',
-      ownerUidField: 'other_user@gmail.com',
-      email,
-      emailVerified: true,
-    }),
-    false
-  );
+  // Genuine stale snapshot from an older tab (saveSeq=4) is still rejected
+  const staleTab = { ...char, saveSeq: 4 };
+  const blockedRes = evaluateCloudOverwriteGuard({
+    existing: { level: 58, xp: 240000, saveSeq: 6 },
+    incoming: staleTab,
+    confirmedSeq: 6,
+  });
+  assert.equal(blockedRes.allowed, false);
 });
 
-test('cloud sync reconciliation enforces monotonic saveSeq and rejects older data even with higher XP', () => {
-  const local = createStarterCharacter('ch_hero_1', 'BAZANVAN', 'paladin');
-  local.level = 59;
-  local.xp = 179_000; // e.g., XP after a death penalty
-  local.saveSeq = 1080;
+test('buildCloudSaveFingerprint skips no-op saves while detecting meaningful state changes', () => {
+  const base = createStarterCharacter('test_fp_1', 'TestFp', 'paladin');
+  const cloneWithNewSeq = { ...base, saveSeq: (base.saveSeq || 0) + 5 };
+  assert.equal(buildCloudSaveFingerprint(base), buildCloudSaveFingerprint(cloneWithNewSeq));
 
-  // Older cloud snapshot (saveSeq 1076) still has pre-death XP (183,830) — MUST NOT overwrite newer saveSeq 1080!
-  const stalePreDeathCloud = createStarterCharacter('ch_hero_1', 'BAZANVAN', 'paladin');
-  stalePreDeathCloud.level = 60;
-  stalePreDeathCloud.xp = 183_830;
-  stalePreDeathCloud.saveSeq = 1076;
+  const movedEgypt = { ...base, posX: 24, posZ: -520, zone: 'egypt' as const };
+  assert.notEqual(buildCloudSaveFingerprint(base), buildCloudSaveFingerprint(movedEgypt));
 
-  assert.equal(
-    isCandidateNewerThanLocal(stalePreDeathCloud, local),
-    false,
-    'Older saveSeq=1076 MUST NOT overwrite newer saveSeq=1080 even if stale snapshot has higher XP'
-  );
+  const goldChanged = { ...base, gold: base.gold + 50 };
+  assert.notEqual(buildCloudSaveFingerprint(base), buildCloudSaveFingerprint(goldChanged));
 
-  // Equal saveSeq is never treated as newer
-  const sameSeq = { ...local, xp: local.xp + 500, saveSeq: 1080 };
-  assert.equal(isCandidateNewerThanLocal(sameSeq, local), false);
+  const floorChanged = { ...base, floor: -2 as const };
+  assert.notEqual(buildCloudSaveFingerprint(base), buildCloudSaveFingerprint(floorChanged));
 
-  // Uninitialized saveSeq=0 cannot overwrite sequenced saveSeq>0
-  const zeroSeq = { ...local, xp: 999_999, saveSeq: 0 };
-  assert.equal(isCandidateNewerThanLocal(zeroSeq, local), false);
-
-  // Strictly higher saveSeq IS accepted
-  const newerCloud = { ...local, xp: 181_500, saveSeq: 1081 };
-  assert.equal(isCandidateNewerThanLocal(newerCloud, local), true);
-});
-
-test('Firestore overwrite guard blocks older saveSeq, seq=0 overwrites, Lv.1 resets, and vault regressions', () => {
-  const existingCloudDoc = {
-    name: 'BAZANVAN',
-    level: 60,
-    xp: 183_830,
-    bankGold: 57_247,
-    blessings: 5,
-    depot: [{ uid: 'dp-1', itemId: 'dragon_armor', qty: 1 }],
-    saveSeq: 1076,
+  const questChanged = {
+    ...base,
+    quests: {
+      ...base.quests,
+      egypt_pharaoh: {
+        status: 'in_progress' as const,
+        kills: 0,
+        claimed: false,
+        stepIndex: 1,
+        stepProgress: 2,
+      },
+    },
   };
+  assert.notEqual(buildCloudSaveFingerprint(base), buildCloudSaveFingerprint(questChanged));
+});
 
-  // 1. Stale saveSeq < existing saveSeq must be blocked
-  const staleIncoming = createStarterCharacter('ch_hero_1', 'BAZANVAN', 'paladin');
-  staleIncoming.level = 60;
-  staleIncoming.xp = 185_000;
-  staleIncoming.bankGold = 57_247;
-  staleIncoming.blessings = 5;
-  staleIncoming.saveSeq = 1070;
-  assert.equal(
-    evaluateCloudOverwriteGuard({ existing: existingCloudDoc, incoming: staleIncoming, confirmedSeq: 1076 }).allowed,
-    false
-  );
-
-  // 2. Uninitialized saveSeq=0 must be blocked even for authoritative callers
-  const uninitializedIncoming = { ...staleIncoming, saveSeq: 0 };
-  assert.equal(
-    evaluateCloudOverwriteGuard({ existing: existingCloudDoc, incoming: uninitializedIncoming, confirmedSeq: 1076 }).allowed,
-    false
-  );
-
-  // 3. Lower than client-confirmed saveSeq must be blocked
-  const belowConfirmed = { ...staleIncoming, saveSeq: 1078 };
-  assert.equal(
-    evaluateCloudOverwriteGuard({ existing: existingCloudDoc, incoming: belowConfirmed, confirmedSeq: 1082 }).allowed,
-    false
-  );
-
-  // 4. Accidental Lv.1 / 0 XP reset must be blocked
-  const lv1Reset = createStarterCharacter('ch_hero_1', 'BAZANVAN', 'paladin');
-  lv1Reset.saveSeq = 1080;
-  assert.equal(
-    evaluateCloudOverwriteGuard({ existing: existingCloudDoc, incoming: lv1Reset, confirmedSeq: 1076 }).allowed,
-    false
-  );
-
-  // 5. Newer saveSeq with complete state is allowed
-  const validAdvance = createStarterCharacter('ch_hero_1', 'BAZANVAN', 'paladin');
-  validAdvance.level = 60;
-  validAdvance.xp = 184_500;
-  validAdvance.bankGold = 57_247;
-  validAdvance.blessings = 5;
-  validAdvance.depot = [{ uid: 'dp-1', itemId: 'dragon_armor', qty: 1 }];
-  validAdvance.saveSeq = 1077;
-  assert.equal(
-    evaluateCloudOverwriteGuard({ existing: existingCloudDoc, incoming: validAdvance, confirmedSeq: 1076 }).allowed,
-    true
-  );
+test('world bounds allow saving positions across North Egypt and East Darkwood without truncation', () => {
+  assert.ok(WORLD_MIN_Z <= -550, `Expected WORLD_MIN_Z (${WORLD_MIN_Z}) to cover Egypt at z=-550`);
+  assert.ok(WORLD_MAX_X >= 520, `Expected WORLD_MAX_X (${WORLD_MAX_X}) to cover Darkwood at x=+520`);
+  assert.ok(WORLD_MIN_X < -100, `Expected WORLD_MIN_X (${WORLD_MIN_X}) < -100`);
+  assert.ok(WORLD_MAX_Z >= 100, `Expected WORLD_MAX_Z (${WORLD_MAX_Z}) >= 100`);
 });

@@ -352,11 +352,12 @@ export function sanitizeCharacterOnJoin(params: {
       }
       const itemId = typeof entry.itemId === 'string' ? entry.itemId.trim() : '';
       const def = ITEMS[itemId];
-      if (!def) {
+      const isLegacy = LEGACY_MIGRATED_IDS.has(itemId);
+      if (!def && !isLegacy) {
         findings.push(`removed unknown item '${itemId}' from ${label}[${i}]`);
         continue;
       }
-      const maxStack = getItemMaxStack(def);
+      const maxStack = def ? getItemMaxStack(def) : 100;
       const rawQty = Number(entry.qty);
       if (!Number.isFinite(rawQty) || rawQty < 1) {
         findings.push(`removed ${label}[${i}] '${itemId}' with invalid qty=${String(entry.qty)}`);

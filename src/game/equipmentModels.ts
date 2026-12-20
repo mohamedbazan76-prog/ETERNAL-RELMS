@@ -119,8 +119,8 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
       new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x0284c7,
-        emissiveIntensity: 1.35,
-        roughness: 0.12,
+        emissiveIntensity: 1.15,
+        roughness: 0.08,
         metalness: 0.25,
       })
     ),
@@ -128,8 +128,8 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
       new THREE.MeshStandardMaterial({
         color: 0xef4444,
         emissive: 0xb91c1c,
-        emissiveIntensity: 1.15,
-        roughness: 0.14,
+        emissiveIntensity: 1.05,
+        roughness: 0.08,
         metalness: 0.25,
       })
     ),
@@ -137,26 +137,26 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
       new THREE.MeshStandardMaterial({
         color: 0x10b981,
         emissive: 0x059669,
-        emissiveIntensity: 1.25,
-        roughness: 0.14,
-        metalness: 0.25,
+        emissiveIntensity: 1.1,
+        roughness: 0.09,
+        metalness: 0.24,
       })
     ),
     amethystGem: markSharedMat(
       new THREE.MeshStandardMaterial({
         color: 0xc084fc,
         emissive: 0x7e22ce,
-        emissiveIntensity: 1.25,
-        roughness: 0.16,
-        metalness: 0.25,
+        emissiveIntensity: 1.1,
+        roughness: 0.1,
+        metalness: 0.24,
       })
     ),
     infernoGem: markSharedMat(
       new THREE.MeshStandardMaterial({
         color: 0xf97316,
         emissive: 0xea580c,
-        emissiveIntensity: 1.65,
-        roughness: 0.12,
+        emissiveIntensity: 1.45,
+        roughness: 0.08,
         metalness: 0.28,
       })
     ),
@@ -164,8 +164,8 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
       new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x0284c7,
-        emissiveIntensity: 1.65,
-        roughness: 0.12,
+        emissiveIntensity: 1.45,
+        roughness: 0.08,
         metalness: 0.28,
       })
     ),
@@ -207,11 +207,11 @@ function getAccentMats(libs: ProceduralMaterialLibrary): EquipmentAccentMats {
     ),
     glassVial: markSharedMat(
       new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        roughness: 0.12,
-        metalness: 0.1,
+        color: 0xf1f5f9,
+        roughness: 0.08,
+        metalness: 0.12,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.52,
       })
     ),
     scrollParchment: markSharedMat(
@@ -1389,6 +1389,18 @@ export function buildWeaponMeshGroup(
     guardMat
   );
 
+  // Forged quillon finial studs on crossguard tips for realistic blacksmith silhouette
+  if (!lowDetail && !isCutlass) {
+    const capGeo = cachedGeo('sword_quillon_cap_v3', () => new THREE.SphereGeometry(0.018, 7, 6));
+    const endTipZ = swordTier >= 4 ? 0.135 : swordTier >= 3 ? 0.105 : swordTier === 2 ? 0.072 : 0.046;
+    for (const s of [-1, 1]) {
+      const cap = new THREE.Mesh(capGeo, guardMat);
+      cap.scale.setScalar(swordTier >= 4 ? 1.18 : 0.92);
+      cap.position.set(s * guardSpan, 0, endTipZ);
+      g.add(cap);
+    }
+  }
+
   // Sculpted beveled rain-guard / hilt chape seating blade cleanly into guard
   const rainGuard = new THREE.Mesh(
     cachedGeo(`sword_rainguard_v3_${swordTier >= 3 ? 'arched' : 'std'}`, () =>
@@ -1618,6 +1630,28 @@ export function buildShieldMeshGroup(
   const acc = getAccentMats(libs);
   const g = new THREE.Group();
 
+  const addShieldRivetsAndStrap = (
+    parent: THREE.Group,
+    rivetMat: THREE.Material,
+    pts: [number, number, number][],
+    withStrap = true
+  ) => {
+    const rivetGeo = cachedGeo('shield_rivet_v3', () => new THREE.SphereGeometry(0.012, 6, 5));
+    for (const [rx, ry, rz] of pts) {
+      const r = new THREE.Mesh(rivetGeo, rivetMat);
+      r.position.set(rx, ry, rz);
+      parent.add(r);
+    }
+    if (withStrap) {
+      const strap = new THREE.Mesh(
+        cachedGeo('shield_strap_v2', () => new THREE.BoxGeometry(0.032, 0.18, 0.065)),
+        libs.darkLeatherMat
+      );
+      strap.position.set(0.03, 0.02, 0);
+      parent.add(strap);
+    }
+  };
+
   if (shieldId === 'wooden_shield') {
     const buckler = new THREE.Mesh(
       cachedGeo('shield_wood_disc_v2', () => new THREE.CylinderGeometry(0.27, 0.27, 0.042, 18)),
@@ -1655,6 +1689,17 @@ export function buildShieldMeshGroup(
     );
     strap.position.set(0.028, 0, 0);
     g.add(buckler, rim, crossBand, boss, strap);
+    addShieldRivetsAndStrap(
+      g,
+      libs.steelMetal,
+      [
+        [-0.024, 0.24, 0],
+        [-0.024, -0.24, 0],
+        [-0.024, 0, 0.24],
+        [-0.024, 0, -0.24],
+      ],
+      false
+    );
     return g;
   }
 
@@ -1676,6 +1721,14 @@ export function buildShieldMeshGroup(
     boss.scale.set(0.45, 1.0, 1.0);
     boss.position.set(-0.048, 0.06, 0);
     g.add(frame, face, boss);
+    addShieldRivetsAndStrap(g, libs.silverSteel, [
+      [-0.034, 0.23, 0.15],
+      [-0.034, 0.23, -0.15],
+      [-0.034, 0.06, 0.165],
+      [-0.034, 0.06, -0.165],
+      [-0.034, -0.12, 0.105],
+      [-0.034, -0.12, -0.105],
+    ]);
     return g;
   }
 
@@ -1696,6 +1749,14 @@ export function buildShieldMeshGroup(
     );
     chevron.position.set(-0.038, 0.02, 0);
     g.add(frame, face, chevron);
+    addShieldRivetsAndStrap(g, libs.goldMetal, [
+      [-0.034, 0.26, 0.16],
+      [-0.034, 0.26, -0.16],
+      [-0.034, 0.07, 0.175],
+      [-0.034, 0.07, -0.175],
+      [-0.034, -0.14, 0.11],
+      [-0.034, -0.14, -0.11],
+    ]);
     return g;
   }
 
@@ -1717,6 +1778,14 @@ export function buildShieldMeshGroup(
     crest.scale.set(0.42, 1.35, 0.9);
     crest.position.set(-0.045, 0.06, 0);
     g.add(frame, face, crest);
+    addShieldRivetsAndStrap(g, libs.goldMetal, [
+      [-0.034, 0.23, 0.15],
+      [-0.034, 0.23, -0.15],
+      [-0.034, 0.06, 0.165],
+      [-0.034, 0.06, -0.165],
+      [-0.034, -0.12, 0.105],
+      [-0.034, -0.12, -0.105],
+    ]);
     return g;
   }
 
@@ -1738,6 +1807,14 @@ export function buildShieldMeshGroup(
     boss.scale.set(0.45, 1.35, 0.9);
     boss.position.set(-0.054, 0.04, 0);
     g.add(frame, face, boss);
+    addShieldRivetsAndStrap(g, libs.goldMetal, [
+      [-0.038, 0.27, 0.17],
+      [-0.038, 0.27, -0.17],
+      [-0.038, 0.08, 0.185],
+      [-0.038, 0.08, -0.185],
+      [-0.038, -0.14, 0.115],
+      [-0.038, -0.14, -0.115],
+    ]);
     return g;
   }
 
@@ -1780,6 +1857,14 @@ export function buildShieldMeshGroup(
       tridentBar.position.set(-0.045, 0.16, 0);
       g.add(tridentShaft, tridentBar);
     }
+    addShieldRivetsAndStrap(g, libs.goldMetal, [
+      [-0.04, 0.3, 0.19],
+      [-0.04, 0.3, -0.19],
+      [-0.04, 0.1, 0.2],
+      [-0.04, 0.1, -0.2],
+      [-0.04, -0.14, 0.16],
+      [-0.04, -0.14, -0.16],
+    ]);
     return g;
   }
 

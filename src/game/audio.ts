@@ -79,20 +79,20 @@ const DEFAULT_MONSTER_PROFILE: MonsterAudioProfile = {
 };
 
 export const MONSTER_AUDIO_PROFILES: Record<string, MonsterAudioProfile> = {
-  rat: DEFAULT_MONSTER_PROFILE,
+  rat: { stepKey: 'step_dirt', idleKey: 'monster_growl_beast', attackKey: 'monster_hit', hurtKey: 'impact_flesh', deathKey: 'monster_death' },
   rotworm: DEFAULT_MONSTER_PROFILE,
-  cave_troll: DEFAULT_MONSTER_PROFILE,
-  forest_wolf: DEFAULT_MONSTER_PROFILE,
+  cave_troll: { stepKey: 'boss_stomp', idleKey: 'monster_growl_beast', attackKey: 'monster_growl_beast', hurtKey: 'impact_flesh', deathKey: 'monster_death' },
+  forest_wolf: { stepKey: 'step_dirt', idleKey: 'monster_growl_beast', attackKey: 'monster_growl_beast', hurtKey: 'impact_flesh', deathKey: 'monster_death' },
   goblin_raider: DEFAULT_MONSTER_PROFILE,
-  orc_warrior: DEFAULT_MONSTER_PROFILE,
-  giant_spider: DEFAULT_MONSTER_PROFILE,
-  skeleton_warrior: { ...DEFAULT_MONSTER_PROFILE, hurtKey: 'impact_armor' },
-  mummy_guardian: DEFAULT_MONSTER_PROFILE,
-  cyclops_titan: { ...DEFAULT_MONSTER_PROFILE, hurtKey: 'impact_armor' },
-  shadow_demon: DEFAULT_MONSTER_PROFILE,
-  dragon_hatchling: DEFAULT_MONSTER_PROFILE,
-  necropolis_lich: DEFAULT_MONSTER_PROFILE,
-  elder_wyrm: DEFAULT_MONSTER_PROFILE,
+  orc_warrior: { stepKey: 'boss_stomp', idleKey: 'monster_growl_beast', attackKey: 'monster_growl_beast', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  giant_spider: { stepKey: 'step_dirt', idleKey: 'monster_growl_undead', attackKey: 'monster_growl_undead', hurtKey: 'impact_flesh', deathKey: 'monster_death' },
+  skeleton_warrior: { stepKey: 'step_stone', idleKey: 'monster_growl_undead', attackKey: 'monster_growl_undead', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  mummy_guardian: { stepKey: 'step_dirt', idleKey: 'monster_growl_undead', attackKey: 'monster_growl_undead', hurtKey: 'impact_flesh', deathKey: 'monster_death' },
+  cyclops_titan: { stepKey: 'boss_stomp', idleKey: 'monster_growl_demon', attackKey: 'monster_growl_demon', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  shadow_demon: { stepKey: 'boss_stomp', idleKey: 'monster_growl_demon', attackKey: 'monster_growl_demon', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  dragon_hatchling: { stepKey: 'boss_stomp', idleKey: 'monster_growl_demon', attackKey: 'monster_growl_demon', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  necropolis_lich: { stepKey: 'boss_stomp', idleKey: 'monster_growl_undead', attackKey: 'monster_growl_undead', hurtKey: 'impact_armor', deathKey: 'monster_death' },
+  elder_wyrm: { stepKey: 'boss_stomp', idleKey: 'monster_growl_demon', attackKey: 'monster_growl_demon', hurtKey: 'impact_armor', deathKey: 'monster_death' },
   default: DEFAULT_MONSTER_PROFILE,
 };
 
@@ -843,75 +843,178 @@ class SoundEngine {
 
   // ==================== MONSTER AUDIO (SPATIAL, COOLDOWN-GATED) ====================
 
+  private isBossOrEliteMonster(templateId: string): boolean {
+    const id = templateId.toLowerCase();
+    return (
+      id.includes('boss') ||
+      id.includes('elite') ||
+      id.includes('pharaoh') ||
+      id.includes('titan') ||
+      id.includes('elder_wyrm') ||
+      id.includes('lich') ||
+      id.includes('sphinx') ||
+      id.includes('crusher') ||
+      id.includes('colossus') ||
+      id.includes('warlord') ||
+      id.includes('matriarch') ||
+      id === 'shadow_demon'
+    );
+  }
+
+  private resolveMonsterVocal(templateId: string): { key: string; pitchMin: number; pitchMax: number; gainScale: number } {
+    const id = templateId.toLowerCase();
+    if (id.includes('rat')) {
+      return { key: 'monster_growl_beast', pitchMin: 1.55, pitchMax: 1.82, gainScale: 0.72 };
+    }
+    if (id.includes('spider') || id.includes('scarab') || id.includes('scorpion') || id.includes('viper') || id.includes('cobra')) {
+      return { key: 'monster_growl_undead', pitchMin: 1.32, pitchMax: 1.62, gainScale: 0.88 };
+    }
+    if (id.includes('wolf') || id.includes('jackal') || id.includes('hyena') || id.includes('croc') || id.includes('hound')) {
+      return { key: 'monster_growl_beast', pitchMin: 1.04, pitchMax: 1.24, gainScale: 0.98 };
+    }
+    if (id.includes('djinn') || id.includes('wraith') || id.includes('spirit') || id.includes('ghost') || id.includes('mirage')) {
+      return { key: 'monster_growl_undead', pitchMin: 1.16, pitchMax: 1.38, gainScale: 0.92 };
+    }
+    if (id.includes('troll') || id.includes('cyclops') || id.includes('colossus') || id.includes('crusher') || id.includes('golem')) {
+      return { key: 'monster_growl_demon', pitchMin: 0.72, pitchMax: 0.88, gainScale: 1.18 };
+    }
+    if (id.includes('orc') || id.includes('minotaur') || id.includes('raider') || id.includes('nomad') || id.includes('bandit') || id.includes('stalker')) {
+      return { key: 'monster_growl_beast', pitchMin: 0.78, pitchMax: 0.94, gainScale: 1.05 };
+    }
+    if (id.includes('skeleton') || id.includes('mummy') || id.includes('lich') || id.includes('pharaoh') || id.includes('bone')) {
+      return {
+        key: 'monster_growl_undead',
+        pitchMin: id.includes('pharaoh') || id.includes('lich') ? 0.68 : 0.9,
+        pitchMax: id.includes('pharaoh') || id.includes('lich') ? 0.82 : 1.08,
+        gainScale: id.includes('pharaoh') || id.includes('lich') ? 1.22 : 1.0,
+      };
+    }
+    if (id.includes('demon') || id.includes('wyrm') || id.includes('dragon') || id.includes('sphinx') || id.includes('hydra')) {
+      return { key: 'monster_growl_demon', pitchMin: 0.64, pitchMax: 0.82, gainScale: 1.24 };
+    }
+    return { key: 'monster_growl_beast', pitchMin: 0.92, pitchMax: 1.08, gainScale: 0.9 };
+  }
+
   public playMonsterStep(templateId: string, x: number, z: number) {
-    const isHeavy =
-      templateId === 'cyclops_titan' ||
-      templateId === 'shadow_demon' ||
-      templateId === 'dragon_hatchling' ||
-      templateId === 'necropolis_lich' ||
-      templateId === 'elder_wyrm';
-    if (!isHeavy || !this.canTrigger('boss_step', 620)) return;
-    const spatial = this.computeSpatial(x, z, 18);
+    const id = templateId.toLowerCase();
+    const isBossOrColossal =
+      this.isBossOrEliteMonster(id) ||
+      id === 'dragon_hatchling' ||
+      id === 'khepri_tar_crusher';
+    const isHeavy = isBossOrColossal || id === 'cave_troll' || id === 'orc_warrior' || id === 'mummy_guardian' || id.includes('golem');
+    const isSkitter = id === 'giant_spider' || id === 'rat' || id.includes('scarab') || id.includes('scorpion');
+
+    if (!isHeavy && !isSkitter) return;
+    if (!this.canTrigger(isSkitter ? 'skitter_step' : 'boss_step', isSkitter ? 480 : 580)) return;
+    const spatial = this.computeSpatial(x, z, isBossOrColossal ? 22 : 14);
     if (!spatial || spatial.gain < 0.08) return;
+
+    if (isSkitter) {
+      this.playBuffer('step_dirt', {
+        gain: 0.14 * spatial.gain,
+        pan: spatial.pan,
+        pitchMin: id === 'rat' ? 1.45 : 1.18,
+        pitchMax: id === 'rat' ? 1.7 : 1.38,
+        priority: SoundPriority.LOW,
+      });
+      return;
+    }
+
     this.playBuffer('boss_stomp', {
-      gain: 0.28 * spatial.gain,
+      gain: (isBossOrColossal ? 0.34 : 0.2) * spatial.gain,
       pan: spatial.pan,
-      pitchMin: 0.9,
-      pitchMax: 1.06,
+      pitchMin: isBossOrColossal ? 0.72 : 0.94,
+      pitchMax: isBossOrColossal ? 0.92 : 1.14,
       priority: SoundPriority.LOW,
     });
   }
 
   public playMonsterIdle(monsterId: string, templateId: string, x: number, z: number) {
     if (this.activeVoices >= 3) return;
-    if (!this.canTrigger(`m_idle_${monsterId}`, 9500) || !this.canTrigger('m_idle_global', 3200)) return;
-    const spatial = this.computeSpatial(x, z, 13);
-    if (!spatial || spatial.gain < 0.14) return;
-    const key =
-      templateId.includes('skeleton') || templateId.includes('mummy') || templateId.includes('lich')
-        ? 'monster_growl_undead'
-        : templateId.includes('demon') || templateId.includes('wyrm') || templateId.includes('dragon')
-        ? 'monster_growl_demon'
-        : 'monster_growl_beast';
-    this.playBuffer(key, {
-      gain: 0.18 * spatial.gain,
+    if (!this.canTrigger(`m_idle_${monsterId}`, 9000) || !this.canTrigger('m_idle_global', 2900)) return;
+    const spatial = this.computeSpatial(x, z, 14);
+    if (!spatial || spatial.gain < 0.12) return;
+    const vocal = this.resolveMonsterVocal(templateId);
+    this.playBuffer(vocal.key, {
+      gain: 0.19 * vocal.gainScale * spatial.gain,
       pan: spatial.pan,
+      pitchMin: vocal.pitchMin,
+      pitchMax: vocal.pitchMax,
       priority: SoundPriority.LOW,
     });
   }
 
-  public playMonsterAttack(_templateId: string, _x: number, _z: number) {
-    // Handled cleanly as a single physical impact in playCombatEffect
+  public playMonsterAttack(templateId: string, x: number, z: number) {
+    if (this.activeVoices >= 4) return;
+    if (!this.canTrigger('m_attack_roar', 640)) return;
+    const isBoss = this.isBossOrEliteMonster(templateId);
+    const spatial = this.computeSpatial(x, z, isBoss ? 22 : 16);
+    if (!spatial || spatial.gain < 0.1) return;
+    const vocal = this.resolveMonsterVocal(templateId);
+    this.playBuffer(vocal.key, {
+      gain: (isBoss ? 0.32 : 0.24) * vocal.gainScale * spatial.gain,
+      pan: spatial.pan,
+      pitchMin: Math.max(0.58, vocal.pitchMin - (isBoss ? 0.12 : 0.06)),
+      pitchMax: vocal.pitchMax + 0.04,
+      priority: isBoss ? SoundPriority.HIGH : SoundPriority.NORMAL,
+    });
   }
 
   public playMonsterHurt(templateId: string, x: number, z: number) {
-    if (!this.canTrigger('m_hurt', 450)) return;
-    const spatial = this.computeSpatial(x, z, 14);
+    if (!this.canTrigger('m_hurt', 380)) return;
+    const spatial = this.computeSpatial(x, z, 15);
     if (!spatial || spatial.gain < 0.12) return;
-    const key =
-      templateId.includes('skeleton') || templateId.includes('mummy') || templateId.includes('lich')
-        ? 'monster_growl_undead'
-        : templateId.includes('demon') || templateId.includes('wyrm') || templateId.includes('dragon')
-        ? 'monster_growl_demon'
-        : 'monster_hit';
-    this.playBuffer(key, {
-      gain: 0.2 * spatial.gain,
+    const vocal = this.resolveMonsterVocal(templateId);
+    this.playBuffer(vocal.key, {
+      gain: 0.23 * vocal.gainScale * spatial.gain,
       pan: spatial.pan,
-      pitchMin: 1.04,
-      pitchMax: 1.18,
+      pitchMin: vocal.pitchMin + 0.06,
+      pitchMax: vocal.pitchMax + 0.2,
       priority: SoundPriority.LOW,
     });
   }
 
-  public playMonsterDeath(_templateId: string, x: number, z: number) {
-    if (!this.canTrigger('m_death', 380)) return;
-    const spatial = this.computeSpatial(x, z, 14);
-    if (!spatial || spatial.gain < 0.12) return;
+  public playMonsterDeath(templateId: string, x: number, z: number) {
+    if (!this.canTrigger('m_death', 340)) return;
+    const isBoss = this.isBossOrEliteMonster(templateId);
+    const spatial = this.computeSpatial(x, z, isBoss ? 26 : 16);
+    if (!spatial || spatial.gain < 0.1) return;
+    const vocal = this.resolveMonsterVocal(templateId);
+
+    // Primary species-pitched death cue
     this.playBuffer('monster_death', {
-      gain: 0.36 * spatial.gain,
+      gain: (isBoss ? 0.48 : 0.36) * spatial.gain,
       pan: spatial.pan,
-      priority: SoundPriority.LOW,
+      pitchMin: Math.max(0.56, vocal.pitchMin * (isBoss ? 0.78 : 0.94)),
+      pitchMax: Math.max(0.68, vocal.pitchMax * (isBoss ? 0.88 : 1.04)),
+      priority: isBoss ? SoundPriority.HIGH : SoundPriority.NORMAL,
     });
+
+    // Layered deep roar & heavy collapse thud for bosses, elites, and heavy creatures
+    if (isBoss) {
+      this.playBuffer(vocal.key, {
+        gain: 0.34 * spatial.gain,
+        pan: spatial.pan,
+        pitchMin: 0.54,
+        pitchMax: 0.68,
+        priority: SoundPriority.HIGH,
+      });
+      this.playBuffer('boss_stomp', {
+        gain: 0.32 * spatial.gain,
+        pan: spatial.pan,
+        pitchMin: 0.65,
+        pitchMax: 0.78,
+        priority: SoundPriority.NORMAL,
+      });
+    } else if (templateId.toLowerCase().includes('skeleton') || templateId.toLowerCase().includes('golem')) {
+      this.playBuffer('impact_flesh', {
+        gain: 0.24 * spatial.gain,
+        pan: spatial.pan,
+        pitchMin: 1.25,
+        pitchMax: 1.5,
+        priority: SoundPriority.LOW,
+      });
+    }
   }
 
   // ==================== INTERACTIONS, ITEMS & UI (SOFT & MINIMAL) ====================

@@ -44,10 +44,17 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = React.memo(
         role="slider"
         aria-label="Movement joystick"
         aria-valuenow={Math.round(Math.hypot(knob.x, knob.y))}
+        onTouchStart={(e) => {
+          e.stopPropagation();
+        }}
         onPointerDown={(e) => {
           if (disabled) return;
           e.stopPropagation();
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore synthetic pointer events
+          }
           pointerIdRef.current = e.pointerId;
           updateFromClient(e.clientX, e.clientY);
         }}
@@ -59,10 +66,20 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = React.memo(
         onPointerUp={(e) => {
           if (pointerIdRef.current !== e.pointerId) return;
           e.stopPropagation();
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           reset();
         }}
         onPointerCancel={(e) => {
           if (pointerIdRef.current !== e.pointerId) return;
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           reset();
         }}
         className={`relative flex items-center justify-center rounded-full border transition-colors touch-none select-none shadow-[0_6px_18px_rgba(0,0,0,0.65)] ${

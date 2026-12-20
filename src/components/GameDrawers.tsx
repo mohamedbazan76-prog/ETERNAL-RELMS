@@ -40,9 +40,20 @@ import {
   Filter,
   Heart,
   Utensils,
+  Wifi,
   Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import type { TransportMode } from '../shared/reconnectPolicy';
+import type { NameplateMode, NameplateSettings } from '../game/nameplateRenderer';
+import type {
+  BloodMode,
+  ManualGraphicsSettings,
+  MonsterStyle,
+  ResolutionScaleOption,
+  ViewDistanceOption,
+  WaterQuality,
+} from '../game/graphicsSettings';
 import { canSellInventoryItem, isUnsellableOrJunkItem } from '../server/joinSanitizer.ts';
 import {
   CAMERA_ZOOM_DEFAULT_DIST,
@@ -160,6 +171,8 @@ interface GameDrawersProps {
   effectsAutoReduced?: boolean;
   fpsCap: FpsCapOption;
   autoScaleStage?: string;
+  manualGraphics?: ManualGraphicsSettings;
+  onUpdateManualGraphics?: (patch: Partial<ManualGraphicsSettings>) => void;
   showPerfMonitor: boolean;
   cameraSettings: CameraSettings;
   soundEnabled: boolean;
@@ -167,6 +180,11 @@ interface GameDrawersProps {
   chaseMode: 'follow' | 'stand';
   autoTargetNext: boolean;
   showDamageNumbers: boolean;
+  autoPotionEnabled?: boolean;
+  autoPotionHpPct?: number;
+  autoPotionMpEnabled?: boolean;
+  autoPotionMpPct?: number;
+  nameplateSettings: NameplateSettings;
   hasPortalAccount?: boolean;
   saveStatus: string;
   trackedQuestId: string | null;
@@ -213,10 +231,22 @@ interface GameDrawersProps {
   onToggleChaseMode: () => void;
   onToggleAutoTargetNext: () => void;
   onToggleDamageNumbers: () => void;
+  onUpdateAutoPotionPrefs?: (patch: {
+    autoPotionEnabled?: boolean;
+    autoPotionHpPct?: number;
+    autoPotionMpEnabled?: boolean;
+    autoPotionMpPct?: number;
+  }) => void;
+  onUpdateNameplateSettings: (patch: Partial<NameplateSettings>) => void;
   onManualSave: () => Promise<void>;
   onGoogleSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSwitchHero: () => void;
+  onOpenConnectionTest?: () => void;
+  onEnableLowGraphics?: () => void;
+  rtMode?: TransportMode;
+  rtPingMs?: number;
+  rtKbPerSec?: number;
 }
 
 const CLASSIC_EQUIP_COLUMNS: {
@@ -351,6 +381,8 @@ const SHOP_STOCK = [
   'silver_bolts',
   'adamant_bolts',
   'fishing_rod',
+  'shovel',
+  'rope',
   // Backpacks
   'leather_backpack',
   'expedition_backpack',
@@ -783,7 +815,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   const maxCap = getMaxCapacity(character.vocation, character.level);
   const isOnSurface = normalizeFloor(props.playerFloor) === 0;
   const bankNpcs = WORLD_NPCS.filter(
-    (n) => n.id === 'npc-banker' || n.id === 'npc-solis-banker' || n.id === 'npc-aether-banker'
+    (n) =>
+      n.id === 'npc-banker' ||
+      n.id === 'npc-solis-banker' ||
+      n.id === 'npc-aether-banker' ||
+      n.id === 'npc-egypt-banker'
   );
   const closestBankNpc = bankNpcs.reduce((best, n) =>
     Math.hypot(n.x - props.playerX, n.z - props.playerZ) <
@@ -792,7 +828,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       : best
   );
   const depotNpcs = WORLD_NPCS.filter(
-    (n) => n.id === 'npc-depot' || n.id === 'npc-solis-depot' || n.id === 'npc-aether-depot'
+    (n) =>
+      n.id === 'npc-depot' ||
+      n.id === 'npc-solis-depot' ||
+      n.id === 'npc-aether-depot' ||
+      n.id === 'npc-egypt-depot'
   );
   const closestDepotNpc = depotNpcs.reduce((best, n) =>
     Math.hypot(n.x - props.playerX, n.z - props.playerZ) <
@@ -1994,7 +2034,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             const visibleShopIds = SHOP_STOCK.filter((itemId) => {
               const def = ITEMS[itemId];
               if (!def) return false;
-              if (isNonCombatExcludedItem(def)) return false;
+              const isAllowedShopTool =
+                itemId === 'fishing_rod' || itemId === 'shovel' || itemId === 'rope';
+              if (isNonCombatExcludedItem(def) && !isAllowedShopTool) return false;
               if (shopCategory === 'all') return true;
               if (shopCategory === 'weapons') return def.category === 'weapon';
               if (shopCategory === 'armor') {
@@ -3449,16 +3491,17 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           </div>
 
           <div>
-            <h2 className="font-display text-base font-bold text-[#f6d365]">
-              Mobile Graphics & Controls
-            </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Scales pixel ratio, dynamic shadows, draw distance, and foliage (Recommended:{' '}
-                  <span className="capitalize text-amber-300 font-semibold">
-                    {props.recommendedQuality}
-                  </span>
-                  )
-                </p>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-[#f6d365]">
+                      Graphics Settings (Manual)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Defaults to full <span className="text-amber-300 font-semibold">Ultra</span> quality.
+                      Nothing is ever lowered automatically.
+                    </p>
+                  </div>
+                </div>
                 <div className="mt-2.5 grid grid-cols-4 gap-2">
                   {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
                     <button
@@ -3477,6 +3520,224 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                   ))}
                 </div>
 
+                {props.manualGraphics && props.onUpdateManualGraphics && (
+                  <div
+                    data-testid="manual-graphics-panel"
+                    className="mt-3 rounded-xl border border-[#b8914c]/35 bg-[#111927] p-3 space-y-3"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { key: 'shadows', label: 'Shadows' },
+                          { key: 'lightingAndLamps', label: 'Lighting & Lamps' },
+                          { key: 'particles', label: 'Particles' },
+                          { key: 'ambientLife', label: 'Ambient Life' },
+                          { key: 'weather', label: 'Weather & Clouds' },
+                        ] as { key: keyof Pick<ManualGraphicsSettings, 'shadows' | 'lightingAndLamps' | 'particles' | 'ambientLife' | 'weather'>; label: string }[]
+                      ).map((item) => {
+                        const on = props.manualGraphics![item.key];
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            data-testid={`gfx-toggle-${item.key}`}
+                            onClick={() => props.onUpdateManualGraphics!({ [item.key]: !on })}
+                            className={`min-h-[40px] rounded-lg border px-2.5 text-[11px] font-semibold flex items-center justify-between gap-1.5 ${
+                              on
+                                ? 'border-[#f6d365]/80 bg-[#2a2113] text-[#f6d365]'
+                                : 'border-slate-700 bg-[#0d131d] text-slate-400'
+                            }`}
+                          >
+                            <span className="truncate">{item.label}</span>
+                            <span className="text-[10px] uppercase font-bold">{on ? 'ON' : 'OFF'}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        data-testid="gfx-toggle-fpsCounter"
+                        onClick={props.onTogglePerfMonitor}
+                        className={`min-h-[40px] rounded-lg border px-2.5 text-[11px] font-semibold flex items-center justify-between gap-1.5 ${
+                          props.showPerfMonitor
+                            ? 'border-[#f6d365]/80 bg-[#2a2113] text-[#f6d365]'
+                            : 'border-slate-700 bg-[#0d131d] text-slate-400'
+                        }`}
+                      >
+                        <span className="truncate">FPS Counter</span>
+                        <span className="text-[10px] uppercase font-bold">
+                          {props.showPerfMonitor ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                      <div>
+                        <span className="text-[11px] font-semibold text-slate-200 block mb-1">Water Quality</span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['low', 'medium', 'high'] as WaterQuality[]).map((wq) => (
+                            <button
+                              key={wq}
+                              type="button"
+                              data-testid={`water-quality-${wq}`}
+                              onClick={() => props.onUpdateManualGraphics!({ waterQuality: wq })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.waterQuality === wq
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {wq}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-[11px] font-semibold text-slate-200 block mb-1">View Distance</span>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(['near', 'normal', 'far', 'ultra'] as ViewDistanceOption[]).map((vd) => (
+                            <button
+                              key={vd}
+                              type="button"
+                              data-testid={`view-distance-${vd}`}
+                              onClick={() => props.onUpdateManualGraphics!({ viewDistance: vd })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.viewDistance === vd
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {vd}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-[11px] font-semibold text-slate-200 block mb-1">
+                          Resolution Scale (Manual)
+                        </span>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {([0.5, 0.75, 0.85, 1.0] as ResolutionScaleOption[]).map((rs) => (
+                            <button
+                              key={rs}
+                              type="button"
+                              data-testid={`res-scale-${Math.round(rs * 100)}`}
+                              onClick={() => props.onUpdateManualGraphics!({ resolutionScale: rs })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold ${
+                                props.manualGraphics!.resolutionScale === rs
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {Math.round(rs * 100)}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-[11px] font-semibold text-slate-200 block mb-1">
+                          Blood Effects
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['on', 'reduced', 'off'] as BloodMode[]).map((bm) => (
+                            <button
+                              key={bm}
+                              type="button"
+                              data-testid={`blood-mode-${bm}`}
+                              onClick={() => props.onUpdateManualGraphics!({ bloodMode: bm })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.bloodMode === bm
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {bm}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          Monster Style
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(['realistic', 'classic'] as MonsterStyle[]).map((ms) => (
+                            <button
+                              key={ms}
+                              type="button"
+                              data-testid={`monster-style-${ms}`}
+                              onClick={() => props.onUpdateManualGraphics!({ monsterStyle: ms })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.monsterStyle === ms
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {ms}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 rounded-xl border border-sky-500/30 bg-[#101826] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                      <Wifi className="h-3.5 w-3.5 text-sky-300" />
+                      Connection &amp; Wi-Fi Mode
+                    </span>
+                    <span className="font-mono-num text-[11px] text-slate-300">
+                      {props.rtMode === 'http_fallback'
+                        ? 'HTTP Wi-Fi'
+                        : props.rtMode === 'ws'
+                        ? 'WS Compressed'
+                        : props.rtMode || 'Standby'}
+                      {typeof props.rtPingMs === 'number' && props.rtPingMs > 0
+                        ? ` · ${props.rtPingMs}ms`
+                        : ''}
+                      {typeof props.rtKbPerSec === 'number'
+                        ? ` · ${props.rtKbPerSec.toFixed(1)} KB/s`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {props.onOpenConnectionTest && (
+                      <button
+                        type="button"
+                        data-testid="settings-conn-test-btn"
+                        onClick={props.onOpenConnectionTest}
+                        className="min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/50 bg-[#142033] px-3 text-xs font-semibold text-sky-200 hover:border-[#f6d365] hover:text-[#f6d365]"
+                      >
+                        <Wifi className="h-3.5 w-3.5" />
+                        <span>Connection &amp; Wi-Fi Test</span>
+                      </button>
+                    )}
+                    {props.onEnableLowGraphics && (
+                      <button
+                        type="button"
+                        data-testid="settings-low-graphics-btn"
+                        onClick={props.onEnableLowGraphics}
+                        className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
+                          props.graphicsQuality === 'low'
+                            ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200'
+                            : 'border-[#c5a059]/50 bg-[#1f180e] text-[#f6d365]'
+                        }`}
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>
+                          {props.graphicsQuality === 'low'
+                            ? 'Low Graphics Preset: On'
+                            : 'Switch to Low Graphics'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-[#111b2b] p-3">
                   <span>
                     <span className="block text-xs font-semibold text-slate-100">
@@ -3484,7 +3745,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     </span>
                     <span className="mt-0.5 block text-[10.5px] text-slate-400">
                       Cascaded shadows and SSAO on High; selective reflections and light shafts on Ultra.
-                      Pauses automatically during performance reductions.
+                      Always follows your manual toggle.
                     </span>
                   </span>
                   <input
@@ -3499,16 +3760,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                 <div className="mt-3 rounded-xl border border-slate-700/80 bg-[#151d2b] p-3">
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <div>
-                      <span className="text-xs font-semibold text-slate-200 block">Frame Rate Cap</span>
+                      <span className="text-xs font-semibold text-slate-200 block">Optional FPS Cap</span>
                       <span className="text-[10.5px] text-slate-400">
-                        Use 30 FPS on budget phones to reduce heat and battery drain
+                        Leave uncapped for full smoothness, or cap manually to save battery
                       </span>
                     </div>
-                    {props.autoScaleStage && props.autoScaleStage !== 'none' && (
-                      <span className="rounded bg-amber-950/80 border border-amber-500/40 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-amber-200">
-                        Auto: {props.autoScaleStage}
-                      </span>
-                    )}
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     {(['auto', 60, 30] as FpsCapOption[]).map((cap) => (
@@ -3523,7 +3779,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                             : 'border-slate-700 bg-[#0d131d] text-slate-300'
                         }`}
                       >
-                        {cap === 'auto' ? 'Auto' : `${cap} FPS`}
+                        {cap === 'auto' ? 'Uncapped' : `${cap} FPS`}
                       </button>
                     ))}
                   </div>
@@ -3540,17 +3796,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       Combat Spell &amp; Hit VFX
                     </h3>
                     <p className="text-[10.5px] text-slate-400">
-                      Pooled projectiles, impact shockwaves, lighting &amp; embers. Auto-lowers if FPS drops below 40.
+                      Pooled projectiles, impact shockwaves, lighting &amp; embers. Stays at your chosen setting.
                     </p>
                   </div>
-                  {props.effectsAutoReduced && (
-                    <span
-                      data-testid="vfx-auto-reduced-badge"
-                      className="shrink-0 rounded-md border border-amber-500/45 bg-amber-950/70 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
-                    >
-                      Auto-reduced (&lt;40 FPS)
-                    </span>
-                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {(['low', 'high'] as EffectsQuality[]).map((q) => (
@@ -3723,8 +3971,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                           : 'border-slate-600 bg-[#101620] text-slate-300'
                       }`}
                     >
-                      <span className="block text-[9.5px] uppercase text-slate-400">Chase Mode</span>
-                      <span>{props.chaseMode === 'follow' ? 'Follow Target' : 'Stand Ground'}</span>
+                      <span className="block text-[9.5px] uppercase text-slate-400">Chase Target</span>
+                      <span>{props.chaseMode === 'follow' ? 'On (Follow)' : 'Off (Stand)'}</span>
                     </button>
                     <button
                       type="button"
@@ -3753,6 +4001,157 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       <span>{props.showDamageNumbers ? 'Visible' : 'Hidden'}</span>
                     </button>
                   </div>
+
+                  {/* Auto-Potion (Off by default) */}
+                  {props.onUpdateAutoPotionPrefs && (
+                    <div className="pt-1.5 space-y-2 rounded-lg border border-slate-800/90 bg-[#0b1018]/75 p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-[11px] font-semibold text-slate-200 block">Auto-Potion (Health)</span>
+                          <span className="text-[9.5px] text-slate-400">Drinks best HP potion below threshold</span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="setting-auto-potion-hp"
+                          onClick={() =>
+                            props.onUpdateAutoPotionPrefs?.({
+                              autoPotionEnabled: !props.autoPotionEnabled,
+                            })
+                          }
+                          className={`min-h-[30px] rounded border px-2.5 text-[10.5px] font-bold ${
+                            props.autoPotionEnabled
+                              ? 'border-rose-400/70 bg-rose-950/60 text-rose-200'
+                              : 'border-slate-600 bg-[#101620] text-slate-400'
+                          }`}
+                        >
+                          {props.autoPotionEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10.5px] mb-0.5">
+                          <span className="text-slate-300">Heal below HP</span>
+                          <span className="font-mono-num text-rose-300">{props.autoPotionHpPct ?? 45}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="setting-auto-potion-hp-slider"
+                          min={15}
+                          max={85}
+                          step={5}
+                          value={props.autoPotionHpPct ?? 45}
+                          disabled={!props.autoPotionEnabled}
+                          onChange={(e) =>
+                            props.onUpdateAutoPotionPrefs?.({ autoPotionHpPct: Number(e.target.value) })
+                          }
+                          className="w-full accent-rose-500 disabled:opacity-40"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
+                        <div>
+                          <span className="text-[11px] font-semibold text-slate-200 block">Auto-Potion (Mana)</span>
+                          <span className="text-[9.5px] text-slate-400">Drinks best MP potion below threshold</span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="setting-auto-potion-mp"
+                          onClick={() =>
+                            props.onUpdateAutoPotionPrefs?.({
+                              autoPotionMpEnabled: !props.autoPotionMpEnabled,
+                            })
+                          }
+                          className={`min-h-[30px] rounded border px-2.5 text-[10.5px] font-bold ${
+                            props.autoPotionMpEnabled
+                              ? 'border-sky-400/70 bg-sky-950/60 text-sky-200'
+                              : 'border-slate-600 bg-[#101620] text-slate-400'
+                          }`}
+                        >
+                          {props.autoPotionMpEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10.5px] mb-0.5">
+                          <span className="text-slate-300">Restore below MP</span>
+                          <span className="font-mono-num text-sky-300">{props.autoPotionMpPct ?? 30}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="setting-auto-potion-mp-slider"
+                          min={10}
+                          max={80}
+                          step={5}
+                          value={props.autoPotionMpPct ?? 30}
+                          disabled={!props.autoPotionMpEnabled}
+                          onChange={(e) =>
+                            props.onUpdateAutoPotionPrefs?.({ autoPotionMpPct: Number(e.target.value) })
+                          }
+                          className="w-full accent-sky-500 disabled:opacity-40"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-slate-800/75 bg-[#090d14]/70 px-2 py-1.5 text-[9.5px] text-slate-400 leading-relaxed">
+                    <span className="text-slate-300 font-semibold">Hotkeys:</span>{' '}
+                    WASD/Arrows Move · 1–8 Spells · Q Quick Heal · H Mend · F HP Pot · G MP Pot · C Food · Space Attack · Tab Next · Esc Stop
+                  </div>
+                </div>
+
+                {/* Nameplates & Health Bars */}
+                <div
+                  data-testid="nameplate-settings-panel"
+                  className="pt-2 border-t border-slate-800/80 space-y-2"
+                >
+                  <div>
+                    <span className="text-xs font-semibold text-slate-200 block">
+                      Nameplates &amp; Health Bars
+                    </span>
+                    <span className="text-[10.5px] text-slate-400">
+                      Shared canvas bars with smooth drain, skulls, party &amp; guild tags
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'always', label: 'Always' },
+                        { id: 'hover', label: 'On Hover' },
+                        { id: 'off', label: 'Off' },
+                      ] as { id: NameplateMode; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`nameplate-mode-${opt.id}`}
+                        onClick={() => props.onUpdateNameplateSettings({ mode: opt.id })}
+                        className={`min-h-[38px] rounded-lg border px-2 text-[11px] font-semibold ${
+                          props.nameplateSettings.mode === opt.id
+                            ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                            : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="nameplate-large-mobile-toggle"
+                    onClick={() =>
+                      props.onUpdateNameplateSettings({
+                        largeMobile: !props.nameplateSettings.largeMobile,
+                      })
+                    }
+                    className={`w-full min-h-[38px] flex items-center justify-between rounded-lg border px-2.5 text-[11px] font-semibold ${
+                      props.nameplateSettings.largeMobile
+                        ? 'border-emerald-500/55 bg-emerald-950/35 text-emerald-200'
+                        : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                    }`}
+                  >
+                    <span>Larger Bars &amp; Text (Mobile)</span>
+                    <span className="font-mono-num text-[10px] uppercase">
+                      {props.nameplateSettings.largeMobile ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
                 </div>
 
                 <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">

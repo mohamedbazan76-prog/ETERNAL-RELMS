@@ -47,6 +47,12 @@ import {
   evaluateCloudOverwriteGuard,
   sanitizeEmailDocId,
 } from '../shared/cloudSyncGuard';
+import {
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+} from '../shared/worldGrid';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -180,6 +186,8 @@ const VALID_ZONES: ZoneId[] = [
   'solis_shores',
   'solis_cove',
   'solis_abyss',
+  'north_desert',
+  'egypt',
   'underworld_caves',
 ];
 
@@ -224,9 +232,11 @@ function sanitizeSlots(raw: unknown, maxSlots: number): CharacterData['backpack'
     const item = entry as Record<string, unknown>;
     const rawUid = String(item.uid || '').trim().slice(0, 64);
     const itemId = String(item.itemId || '').trim().slice(0, 64);
+    if (!itemId) continue;
     const def = ITEMS[itemId];
-    if (!def) continue;
-    const maxStack = def.stackable ? Math.max(2, def.maxStack || 100) : 1;
+    const isLegacy = itemId === 'sd_rune' || itemId === 'gfb_rune';
+    if (!def && !isLegacy) continue;
+    const maxStack = def ? (def.stackable ? Math.max(2, def.maxStack || 100) : 1) : 100;
     const qtyNum = Number(item.qty);
     const qty = Number.isFinite(qtyNum) ? Math.max(1, Math.min(maxStack, Math.floor(qtyNum))) : 1;
     const uid = rawUid && !seenUids.has(rawUid) ? rawUid : `bp-${Date.now().toString(36)}-${out.length}`;
@@ -346,14 +356,8 @@ export function docToCharacterData(docId: string, uidFallback: string, data: Rec
       ? Math.min(100, Math.floor(data.ammoCount))
       : 1
     : 0;
-  const migState = {
-    gold: Number(data.gold || 0),
-    backpack: Array.isArray(data.backpack) ? [...data.backpack] : [],
-    depot: Array.isArray(data.depot) ? [...data.depot] : [],
-    runeMigrationVersion: data.runeMigrationVersion,
-    runeCompensationNotice: data.runeCompensationNotice,
-  };
-  migrateLegacyRunes(migState);
+  const rawBackpack = Array.isArray(data.backpack) ? [...data.backpack] : [];
+  const rawDepot = Array.isArray(data.depot) ? [...data.depot] : [];
 
   const feedSeconds =
     typeof data.feedSeconds === 'number' && Number.isFinite(data.feedSeconds)
@@ -374,14 +378,14 @@ export function docToCharacterData(docId: string, uidFallback: string, data: Rec
     ...(feedSeconds !== undefined ? { feedSeconds } : {}),
     soul,
     maxSoul,
-    gold: Math.max(0, Math.min(999999999, Math.floor(migState.gold || 0))),
+    gold: Math.max(0, Math.min(999999999, Math.floor(Number(data.gold || 0)))),
     bankGold: typeof data.bankGold === 'number' && Number.isFinite(data.bankGold) ? Math.max(0, Math.floor(data.bankGold)) : 0,
     blessings: typeof data.blessings === 'number' && Number.isFinite(data.blessings) ? Math.max(0, Math.min(5, Math.floor(data.blessings))) : 0,
     skills: sanitizeSkills(data.skills, vocation),
     equipment: sanitizedEq,
     ammoCount,
-    backpack: sanitizeSlots(migState.backpack, 24),
-    depot: sanitizeSlots(migState.depot, 40),
+    backpack: sanitizeSlots(rawBackpack, 24),
+    depot: sanitizeSlots(rawDepot, 40),
     quests: sanitizeQuests(data.quests),
     zone: sanitizeZone(data.zone),
     posX: typeof data.posX === 'number' && Number.isFinite(data.posX) ? data.posX : 3,
@@ -399,10 +403,10 @@ export function docToCharacterData(docId: string, uidFallback: string, data: Rec
         : 0,
     lastDailyClaimDate: sanitizeDailyClaimDate(data.lastDailyClaimDate),
     runeMigrationVersion:
-      typeof migState.runeMigrationVersion === 'number'
-        ? migState.runeMigrationVersion
-        : CURRENT_RUNE_MIGRATION_VERSION,
-    runeCompensationNotice: sanitizeRuneCompensationNotice(migState.runeCompensationNotice),
+      typeof data.runeMigrationVersion === 'number'
+        ? data.runeMigrationVersion
+        : undefined,
+    runeCompensationNotice: sanitizeRuneCompensationNotice(data.runeCompensationNotice),
   };
 }
 
@@ -522,6 +526,8 @@ function isLikelyStarterStubPayload(char: CharacterData): boolean {
   return allStarterUids && seq === 0;
 }
 
+const cloudSaveQueueByDocId = new Map<string, Promise<unknown>>();
+
 export async function saveCharacterToFirestore(
   ownerUid: string,
   char: CharacterData,
@@ -583,13 +589,45 @@ export async function saveCharacterToFirestore(
     return null;
   }
 
+  const prevTask = cloudSaveQueueByDocId.get(docId) ?? Promise.resolve();
+  const runSave = async (): Promise<CloudSaveResult | null> => {
+    return executeSaveCharacterToFirestore({
+      authUid,
+      ownerUid,
+      char,
+      docId,
+      isEmailVerified,
+      currentEmail,
+    });
+  };
+  const nextTask = prevTask.then(runSave, runSave);
+  cloudSaveQueueByDocId.set(docId, nextTask);
+  try {
+    return await nextTask;
+  } finally {
+    if (cloudSaveQueueByDocId.get(docId) === nextTask) {
+      cloudSaveQueueByDocId.delete(docId);
+    }
+  }
+}
+
+async function executeSaveCharacterToFirestore(params: {
+  authUid: string;
+  ownerUid: string;
+  char: CharacterData;
+  docId: string;
+  isEmailVerified: boolean;
+  currentEmail: string;
+}): Promise<CloudSaveResult | null> {
+  const { authUid, ownerUid, char, docId, isEmailVerified, currentEmail } = params;
+
   const path = `characters/${docId}`;
   const ref = doc(db, 'characters', docId);
   const vocation = sanitizeVocation(char.vocation);
   const rawX = Number.isFinite(char.posX) ? char.posX : 3;
   const rawZ = Number.isFinite(char.posZ) ? char.posZ : 5;
-  const clampedX = Math.max(-400, Math.min(400, rawX));
-  const clampedZ = Math.max(-400, Math.min(400, rawZ));
+  const clampedX = Math.max(WORLD_MIN_X, Math.min(WORLD_MAX_X, rawX));
+  const clampedZ = Math.max(WORLD_MIN_Z, Math.min(WORLD_MAX_Z, rawZ));
   const sanitizedEq = sanitizeEquipment(char.equipment);
   const maxSoul =
     typeof char.maxSoul === 'number' && Number.isFinite(char.maxSoul) && char.maxSoul > 0

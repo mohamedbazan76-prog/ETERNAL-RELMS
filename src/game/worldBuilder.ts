@@ -15,15 +15,33 @@ import {
   WORLD_MAX_Z,
   WORLD_MIN_X,
   WORLD_MIN_Z,
+  WORLD_DIG_SPOTS,
   WORLD_NPCS,
+  WORLD_ROPE_SPOTS,
+  WORLD_SECRET_PASSAGES,
+  WORLD_SIGNPOSTS,
+  WORLD_TRAPS,
+  WORLD_TREASURE_CHESTS,
   getGridCells,
   getWorldStairs,
   gridToWorld,
+  isSecretPassageOpen,
   tileElevationY,
   type FloorId,
 } from '../shared/worldGrid';
 import type { ProceduralMaterialLibrary } from './materials';
 import { createNpcModel, type NpcRole } from './models';
+import {
+  buildLanternGlowPools,
+  createCaveGlowPoolTexture,
+  createEgyptMaterialPack,
+  populateCaveBeautification,
+  populateEgyptBeautification,
+  populateEldoriaBeautification,
+  populateOtherRegionsBeautification,
+  type EgyptMaterialPack,
+  type LanternPoolEntry,
+} from './worldBeautifier';
 import {
   createArchedGravestoneGeo,
   createCaveSpireGeo,
@@ -54,6 +72,7 @@ export interface WorldNpcEntry {
   x: number;
   z: number;
   floor: FloorId;
+  baseRotY: number;
 }
 
 export interface InstancedFlamesBundle {
@@ -61,9 +80,19 @@ export interface InstancedFlamesBundle {
   entries: { x: number; y: number; z: number; scale: number }[];
 }
 
+export interface WorldChunkEntry {
+  group: THREE.Group;
+  cx: number;
+  cz: number;
+  radius: number;
+}
+
 export interface BuiltWorld {
   group: THREE.Group;
   floorGroups: Record<FloorId, THREE.Group>;
+  chunksByFloor: Record<FloorId, WorldChunkEntry[]>;
+  ensureFloorBuilt: (floorId: FloorId) => boolean;
+  isFloorBuilt: (floorId: FloorId) => boolean;
   regionArchGroups: {
     static: THREE.Group;
     far: THREE.Group;
@@ -71,7 +100,12 @@ export interface BuiltWorld {
     solis: THREE.Group;
     aether: THREE.Group;
     darkwood: THREE.Group;
+    egypt: THREE.Group;
+    egyptSouth: THREE.Group;
+    egyptMid: THREE.Group;
+    egyptNorth: THREE.Group;
   };
+  setSecretPassageVisual: (id: string, open: boolean) => void;
   collidableMeshesByFloor: Record<FloorId, THREE.Object3D[]>;
   npcHitProxies: THREE.Mesh[];
   npcRigs: WorldNpcEntry[];
@@ -81,6 +115,8 @@ export interface BuiltWorld {
   animatedProps: THREE.Object3D[];
   torchPositions: THREE.Vector3[];
   torchPositionsByFloor: Record<FloorId, THREE.Vector3[]>;
+  lanternPoolMat?: THREE.MeshBasicMaterial;
+  caveLampGroups?: Partial<Record<FloorId, THREE.Group>>;
   dispose: () => void;
 }
 
@@ -1308,47 +1344,227 @@ function buildTrainingDummy(libs: ProceduralMaterialLibrary): THREE.Group {
 
 function buildStairPortalVisual(
   direction: 'down' | 'up',
-  libs: ProceduralMaterialLibrary
-): { group: THREE.Group; glow: THREE.Mesh } {
+  libs: ProceduralMaterialLibrary,
+  floorId: FloorId = 0,
+  toFloor: FloorId = -1,
+  classic = false
+): { group: THREE.Group; glow: THREE.Mesh; torchOffsets: Array<{ x: number; y: number; z: number }> } {
   const g = new THREE.Group();
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.14, 6, 8), libs.carvedTrimMat);
-  rim.rotation.x = Math.PI / 2;
-  rim.rotation.z = Math.PI / 8;
-  rim.position.y = 0.12;
+  const torchOffsets: Array<{ x: number; y: number; z: number }> = [];
 
-  const postMat = direction === 'down' ? libs.darkIron : libs.goldMetal;
-  for (const sx of [-0.72, 0.72]) {
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.9, 6), postMat);
-    pillar.position.set(sx, 0.95, -0.58);
-    pillar.castShadow = true;
-    g.add(pillar);
+  if (classic) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.14, 6, 8), libs.carvedTrimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.rotation.z = Math.PI / 8;
+    rim.position.y = 0.12;
+
+    const postMat = direction === 'down' ? libs.darkIron : libs.goldMetal;
+    for (const sx of [-0.72, 0.72]) {
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.9, 6), postMat);
+      pillar.position.set(sx, 0.95, -0.58);
+      pillar.castShadow = true;
+      g.add(pillar);
+    }
+    const arch = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.22, 0.26), libs.timber);
+    arch.position.set(0, 1.95, -0.58);
+
+    const glowMat = direction === 'down' ? libs.flameGlowMat : libs.lanternGlowMat;
+    const glow = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), glowMat);
+    glow.position.set(0, 2.34, -0.58);
+    glow.name = 'stairBeacon';
+
+    for (let i = 0; i < 3; i++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.34), libs.stoneStairs);
+      const stepY = direction === 'down' ? 0.28 - i * 0.16 : 0.16 + i * 0.22;
+      step.position.set(0, stepY, 0.4 - i * 0.36);
+      g.add(step);
+    }
+    g.add(rim, arch, glow);
+    torchOffsets.push({ x: 0, y: 2.35, z: 0 });
+    return { group: g, glow, torchOffsets };
   }
-  const arch = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.22, 0.26), libs.timber);
-  arch.position.set(0, 1.95, -0.58);
 
-  const glowMat = direction === 'down' ? libs.flameGlowMat : libs.lanternGlowMat;
-  const glow = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), glowMat);
-  glow.position.set(0, 2.34, -0.58);
+  const isSurfaceDescent = floorId === 0 && direction === 'down';
+  const isLadderToSurface = toFloor === 0 && direction === 'up';
+  const glowMat = isSurfaceDescent ? libs.flameGlowMat : libs.lanternGlowMat;
+
+  // Soft pulsing flat threshold marker ring (never blocks sight, unmistakable at a glance)
+  const glow = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.055, 8, 28), glowMat);
+  glow.rotation.x = Math.PI / 2;
+  glow.position.set(0, 0.09, 0.06);
   glow.name = 'stairBeacon';
+  glow.userData.baseY = 0.09;
+  glow.userData.isRingMarker = true;
 
-  // Inner directional step bars
-  for (let i = 0; i < 3; i++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.34), libs.stoneStairs);
-    const stepY = direction === 'down' ? 0.28 - i * 0.16 : 0.16 + i * 0.22;
-    step.position.set(0, stepY, 0.4 - i * 0.36);
-    g.add(step);
+  if (isSurfaceDescent) {
+    // Carved stone stairwell descending into the earth
+    const wellDarkMat = libs.caveObsidian;
+    const wellFloor = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.16, 2.25), wellDarkMat);
+    wellFloor.position.set(0, -0.02, -0.08);
+    g.add(wellFloor);
+
+    // Thick stone coping foundation around shaft
+    const copingRear = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.44, 0.42), libs.carvedTrimMat);
+    copingRear.position.set(0, 0.22, -1.16);
+    copingRear.castShadow = true;
+    copingRear.receiveShadow = true;
+    g.add(copingRear);
+
+    for (const sx of [-1.1, 1.1]) {
+      // Stepped stone side parapet walls
+      const wallBack = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.92, 1.18), libs.carvedStoneMat);
+      wallBack.position.set(sx, 0.46, -0.64);
+      wallBack.castShadow = true;
+      wallBack.receiveShadow = true;
+      const wallMid = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.66, 0.78), libs.carvedStoneMat);
+      wallMid.position.set(sx, 0.33, 0.26);
+      wallMid.castShadow = true;
+      wallMid.receiveShadow = true;
+      const capBack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 1.24), libs.carvedTrimMat);
+      capBack.position.set(sx, 0.96, -0.64);
+      const capMid = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.84), libs.carvedTrimMat);
+      capMid.position.set(sx, 0.7, 0.26);
+
+      // Wrought-iron handrail
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.85), libs.darkIron);
+      rail.position.set(sx * 0.84, 0.92, -0.02);
+      rail.rotation.x = 0.22;
+      const frontPost = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.88, 6), libs.darkIron);
+      frontPost.position.set(sx * 0.84, 0.44, 0.78);
+      frontPost.castShadow = true;
+
+      // Entrance stone torch pillar + brazier bowl + flame
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.56, 0.36), libs.carvedTrimMat);
+      pillar.position.set(sx * 1.02, 0.78, -1.16);
+      pillar.castShadow = true;
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.11, 0.18, 8), libs.darkIron);
+      bowl.position.set(sx * 1.02, 1.64, -1.16);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.28, 7), libs.flameGlowMat);
+      flame.position.set(sx * 1.02, 1.84, -1.16);
+      g.add(wallBack, wallMid, capBack, capMid, rail, frontPost, pillar, bowl, flame);
+      torchOffsets.push({ x: sx * 1.02, y: 1.9, z: -1.16 });
+    }
+
+    // Rear arched stone lintel beam framing the descent
+    const header = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.28, 0.38), libs.carvedTrimMat);
+    header.position.set(0, 1.72, -1.16);
+    header.castShadow = true;
+    g.add(header);
+
+    // 7 crisp descending stone steps
+    for (let i = 0; i < 7; i++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.13, 0.32), libs.stoneStairs);
+      step.position.set(0, 0.2 - i * 0.055, 0.88 - i * 0.28);
+      step.receiveShadow = true;
+      g.add(step);
+    }
+
+    // Front entry threshold slab
+    const apron = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.08, 0.44), libs.carvedTrimMat);
+    apron.position.set(0, 0.04, 1.12);
+    apron.receiveShadow = true;
+    g.add(apron);
+  } else if (isLadderToSurface) {
+    // Sturdy wooden escape ladder climbing back up toward surface daylight
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.14, 1.95), libs.woodFloor);
+    deck.position.set(0, 0.07, 0.02);
+    deck.receiveShadow = true;
+    g.add(deck);
+
+    // Low timber border rails on deck
+    for (const sx of [-1.02, 1.02]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 1.95), libs.worldTimber);
+      curb.position.set(sx, 0.16, 0.02);
+      g.add(curb);
+    }
+
+    // Twin heavy oak ladder rails angled slightly backward
+    const railPivot = new THREE.Group();
+    railPivot.position.set(0, 0.08, -0.58);
+    railPivot.rotation.x = -0.18;
+    for (const sx of [-0.52, 0.52]) {
+      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.13, 3.6, 0.15), libs.worldTimber);
+      sideRail.position.set(sx, 1.8, 0);
+      sideRail.castShadow = true;
+      railPivot.add(sideRail);
+    }
+    // 8 rounded oak rungs with wrought-iron lashings
+    for (let i = 0; i < 8; i++) {
+      const ry = 0.34 + i * 0.41;
+      const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.04, 8), libs.timber);
+      rung.rotation.z = Math.PI / 2;
+      rung.position.set(0, ry, 0.02);
+      rung.castShadow = true;
+      railPivot.add(rung);
+      for (const sx of [-0.46, 0.46]) {
+        const strap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.18), libs.darkIron);
+        strap.position.set(sx, ry, 0);
+        railPivot.add(strap);
+      }
+    }
+    g.add(railPivot);
+
+    // Hanging iron lantern bracket illuminating the ladder
+    for (const sx of [-0.88, 0.88]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.55, 6), libs.darkIron);
+      post.position.set(sx, 0.84, 0.52);
+      post.castShadow = true;
+      const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.3, 0.22), libs.lanternGlowMat);
+      lantern.position.set(sx, 1.66, 0.52);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.14, 4), libs.darkIron);
+      cap.rotation.y = Math.PI / 4;
+      cap.position.set(sx, 1.86, 0.52);
+      g.add(post, lantern, cap);
+      torchOffsets.push({ x: sx, y: 1.72, z: 0.52 });
+    }
+  } else {
+    // Underground ↔ Underground carved stone cave ramp/stairs with iron railings & twin sconces
+    const basePad = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.14, 2.35), libs.basaltGround);
+    basePad.position.set(0, 0.07, 0);
+    basePad.receiveShadow = true;
+    g.add(basePad);
+
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      const stepY = direction === 'down' ? 0.58 - t * 0.44 : 0.16 + t * 0.62;
+      const step = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.18, 0.38), libs.stoneStairs);
+      step.position.set(0, stepY, 0.86 - i * 0.34);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+
+    for (const sx of [-1.02, 1.02]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.62, 2.18), libs.carvedStoneMat);
+      curb.position.set(sx, 0.34, 0);
+      curb.castShadow = true;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 2.02), libs.bronzeMetal);
+      rail.position.set(sx * 0.9, 1.02, 0);
+      rail.rotation.x = direction === 'down' ? 0.18 : -0.18;
+      const postA = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.05, 6), libs.darkIron);
+      postA.position.set(sx * 0.9, 0.52, 0.82);
+      const postB = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.38, 6), libs.darkIron);
+      postB.position.set(sx * 0.9, 0.69, -0.78);
+      const sconceFlame = new THREE.Mesh(
+        new THREE.ConeGeometry(0.11, 0.24, 6),
+        direction === 'down' ? libs.flameGlowMat : libs.lanternGlowMat
+      );
+      sconceFlame.position.set(sx * 0.9, 1.5, -0.78);
+      g.add(curb, rail, postA, postB, sconceFlame);
+      torchOffsets.push({ x: sx * 0.9, y: 1.55, z: -0.78 });
+    }
   }
 
-  g.add(rim, arch, glow);
-  return { group: g, glow };
+  g.add(glow);
+  return { group: g, glow, torchOffsets };
 }
 
 function npcIdToRole(id: string): NpcRole {
-  if (id.includes('quest')) return 'quest';
-  if (id.includes('merchant')) return 'merchant';
+  if (id.includes('quest') || id === 'npc-nile-anubis' || id === 'npc-nile-isis' || id === 'npc-nile-scribe' || id === 'npc-road-healer') return 'quest';
+  if (id.includes('merchant') || id.includes('magic') || id.includes('food') || id === 'npc-nile-bazaar' || id === 'npc-road-trader') return 'merchant';
   if (id.includes('banker')) return 'banker';
   if (id.includes('depot')) return 'depot';
-  if (id.includes('captain')) return 'captain';
+  if (id.includes('captain') || id.includes('harbor') || id === 'npc-nile-lighthouse') return 'captain';
   return 'trainer';
 }
 
@@ -1359,16 +1575,22 @@ function npcRotationForId(id: string): number {
     id === 'npc-solis-depot' ||
     id === 'npc-aether-banker' ||
     id === 'npc-aether-depot' ||
-    id === 'npc-aether-trainer'
+    id === 'npc-aether-trainer' ||
+    id === 'npc-egypt-depot' ||
+    id === 'npc-egypt-banker' ||
+    id === 'npc-nile-isis' ||
+    id === 'npc-nile-scribe'
   ) {
     return Math.PI;
   }
-  if (id === 'npc-banker') return Math.PI / 2;
+  if (id === 'npc-banker' || id === 'npc-egypt-food' || id === 'npc-nile-arena') return Math.PI / 2;
   if (
     id === 'npc-captain-eldoria' ||
     id === 'npc-captain-solis' ||
     id === 'npc-solis-trainer' ||
-    id === 'npc-captain-aetherport'
+    id === 'npc-captain-aetherport' ||
+    id === 'npc-nile-anubis' ||
+    id === 'npc-nile-guild'
   ) {
     return -Math.PI / 2;
   }
@@ -1403,6 +1625,21 @@ export function buildFantasyWorld(
     [-2]: [],
     [-3]: [],
   };
+  const caveLampGroups: Partial<Record<FloorId, THREE.Group>> = {};
+
+  const chunksByFloor: Record<FloorId, WorldChunkEntry[]> = {
+    0: [],
+    [-1]: [],
+    [-2]: [],
+    [-3]: [],
+  };
+  const chunkMapsByFloor: Record<FloorId, Map<string, WorldChunkEntry>> = {
+    0: new Map(),
+    [-1]: new Map(),
+    [-2]: new Map(),
+    [-3]: new Map(),
+  };
+  const builtFloors = new Set<FloorId>();
 
   for (const f of FLOOR_IDS) {
     floorGroups[f].visible = f === 0;
@@ -1416,43 +1653,58 @@ export function buildFantasyWorld(
   const torchPositions: THREE.Vector3[] = [];
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
+  const disposableTexs: THREE.Texture[] = [];
 
   const dummy = new THREE.Object3D();
   const cTmp = new THREE.Color();
 
   const isHighPlus = quality === 'high' || quality === 'ultra';
 
-  // Spatially partition static InstancedMeshes across Eldoria, Port Solis, Aetherport Harbor & Darkwood Forest
-  // so distant regions stay outside tight frustum & distance culling spheres.
-  const sectorX = (wx: number): number => {
-    if (wx < -52) return 0; // West Harbor / Necropolis / Swamp
-    if (wx <= 52) return 1; // Eldoria Central Mainland
-    if (wx <= 130) return 2; // East Road / Azure Sea
-    if (wx <= 295) return 3; // Port Solis Coastal City & West Aether Sea
-    if (wx <= 440) return 4; // Aetherport Showcase Harbor & City
-    return 5; // Darkwood Forest (Lv 50+)
-  };
-  const sectorZ = (wz: number): number => {
-    if (wz < -48) return 0; // Far North / Frostpeak
-    if (wz <= 48) return 1; // Central Belt
-    return 2; // Far South / Caldera
-  };
-  const SECTOR_COUNT = 18;
-  const chunkIndexFor = (wx: number, wz: number): number => sectorZ(wz) * 6 + sectorX(wx);
-  const bucketBySector = <T extends { x: number; z: number }>(list: T[]): T[][] => {
-    const buckets: T[][] = [];
-    for (let i = 0; i < SECTOR_COUNT; i++) buckets.push([]);
+  // Spatially partition static InstancedMeshes into 36m x 36m 2D grid chunks
+  // so distant areas outside frustum or cull radius skip rendering entirely.
+  const WORLD_CHUNK_SIZE = 36;
+  const WORLD_CHUNK_RADIUS = Math.hypot(WORLD_CHUNK_SIZE * 0.5, WORLD_CHUNK_SIZE * 0.5) + 4;
+  interface SpatialBucket<T> {
+    chunkX: number;
+    chunkZ: number;
+    items: T[];
+  }
+  const bucketByChunk = <T extends { x: number; z: number }>(list: T[]): SpatialBucket<T>[] => {
+    if (list.length === 0) return [];
+    const map = new Map<string, SpatialBucket<T>>();
     for (let i = 0; i < list.length; i++) {
-      buckets[chunkIndexFor(list[i].x, list[i].z)].push(list[i]);
+      const item = list[i];
+      const cx = Math.floor(item.x / WORLD_CHUNK_SIZE);
+      const cz = Math.floor(item.z / WORLD_CHUNK_SIZE);
+      const key = `${cx},${cz}`;
+      let b = map.get(key);
+      if (!b) {
+        b = { chunkX: cx, chunkZ: cz, items: [] };
+        map.set(key, b);
+      }
+      b.items.push(item);
     }
-    return buckets;
+    return Array.from(map.values());
   };
-  const bucketByXRegion = <T extends { x: number; z: number }>(list: T[]): T[][] => {
-    const buckets: T[][] = [[], [], [], [], [], []];
-    for (let i = 0; i < list.length; i++) {
-      buckets[sectorX(list[i].x)].push(list[i]);
+  const getOrCreateFloorChunk = (floorId: FloorId, chunkX: number, chunkZ: number): WorldChunkEntry => {
+    const key = `${chunkX},${chunkZ}`;
+    const cMap = chunkMapsByFloor[floorId];
+    let entry = cMap.get(key);
+    if (!entry) {
+      const cGroup = new THREE.Group();
+      cGroup.matrixAutoUpdate = false;
+      cGroup.updateMatrix();
+      floorGroups[floorId].add(cGroup);
+      entry = {
+        group: cGroup,
+        cx: (chunkX + 0.5) * WORLD_CHUNK_SIZE,
+        cz: (chunkZ + 0.5) * WORLD_CHUNK_SIZE,
+        radius: WORLD_CHUNK_RADIUS,
+      };
+      cMap.set(key, entry);
+      chunksByFloor[floorId].push(entry);
     }
-    return buckets;
+    return entry;
   };
 
   const geoDetail = isHighPlus ? 1 : 0;
@@ -1607,19 +1859,23 @@ export function buildFantasyWorld(
   if (pineTrunkGeo !== trunkGeo) disposableGeos.push(pineTrunkGeo);
   disposableMats.push(bioMat, tuftMat, frostCrystalMat, calderaCrystalMat);
 
-  // Rolling multi-biome mountain-ring horizon terrain skirt on surface floor 0 beyond playable mainland/ocean
+  // Rolling multi-biome mountain-ring horizon terrain skirt on surface floor 0 beyond playable mainland/ocean/desert
   const skirtSegX = quality === 'low' ? 30 : quality === 'medium' ? 44 : 68;
-  const skirtSegZ = quality === 'low' ? 20 : quality === 'medium' ? 30 : 48;
-  const skirtGeo = new THREE.PlaneGeometry(1160, 660, skirtSegX, skirtSegZ);
+  const skirtSegZ = quality === 'low' ? 24 : quality === 'medium' ? 34 : 52;
+  const worldSpanX = WORLD_MAX_X - WORLD_MIN_X;
+  const worldSpanZ = WORLD_MAX_Z - WORLD_MIN_Z;
+  const worldCx = (WORLD_MIN_X + WORLD_MAX_X) * 0.5;
+  const worldCz = (WORLD_MIN_Z + WORLD_MAX_Z) * 0.5;
+  const skirtGeo = new THREE.PlaneGeometry(worldSpanX + 480, worldSpanZ + 440, skirtSegX, skirtSegZ);
   skirtGeo.rotateX(-Math.PI / 2);
-  skirtGeo.translate(200, 0, 0);
+  skirtGeo.translate(worldCx, 0, worldCz);
   const sPos = skirtGeo.attributes.position;
   const sColors = new Float32Array(sPos.count * 3);
   for (let i = 0; i < sPos.count; i++) {
     const vx = sPos.getX(i);
     const vz = sPos.getZ(i);
     const edgeDistX = Math.max(WORLD_MIN_X + 6 - vx, vx - (WORLD_MAX_X - 6));
-    const edgeDistZ = Math.abs(vz) - 108;
+    const edgeDistZ = Math.max(WORLD_MIN_Z + 6 - vz, vz - (WORLD_MAX_Z - 6));
     const edgeDist = Math.max(edgeDistX, edgeDistZ);
     let h = 0;
     if (edgeDist > 0) {
@@ -1634,8 +1890,13 @@ export function buildFantasyWorld(
     } else {
       sPos.setY(i, -1.65);
     }
-    // Biome mountain shading: Frostpeak glacial snow (NW), Caldera volcanic (S/SE), Darkwood forest (E), Eldoria pine
-    if (vx <= -20 && vz <= -25) {
+    // Biome mountain shading: North Desert golden dunes/cliffs, Frostpeak glacial snow, Caldera volcanic, Darkwood forest, Eldoria pine
+    if (vz <= -114) {
+      const ridgeShade = Math.min(1, h / 18);
+      sColors[i * 3] = 0.68 - ridgeShade * 0.14;
+      sColors[i * 3 + 1] = 0.52 - ridgeShade * 0.14;
+      sColors[i * 3 + 2] = 0.28 - ridgeShade * 0.09;
+    } else if (vx <= -20 && vz <= -25) {
       const snowMix = Math.min(1, h / 14);
       sColors[i * 3] = 0.24 + snowMix * 0.42;
       sColors[i * 3 + 1] = 0.34 + snowMix * 0.44;
@@ -1683,10 +1944,89 @@ export function buildFantasyWorld(
 
   type TileInstance = { x: number; y: number; z: number; h?: number; color?: number; scale?: number; rot?: number; terrace?: boolean };
 
+  // Shared materials & geometries used across per-floor interactive/underground props
+  // so underground floors build cleanly on first visit without touching boot time.
+  const secretPassageMeshes = new Map<string, THREE.Object3D>();
+  const egyptGoldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.28, metalness: 0.8 });
+  const egyptLapisMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.36, metalness: 0.26 });
+  const ropeBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xfde68a,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const secretWallMat = new THREE.MeshStandardMaterial({
+    color: 0xc29b59,
+    emissive: 0x3b2408,
+    emissiveIntensity: 0.25,
+    roughness: 0.8,
+  });
+  const chestBodyMat = new THREE.MeshStandardMaterial({ color: 0x6b3a16, roughness: 0.65, metalness: 0.15 });
+  const trapPlateMat = new THREE.MeshStandardMaterial({ color: 0x3b352c, roughness: 0.72, metalness: 0.55 });
+  const trapSpikeMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.45, metalness: 0.65 });
+  const trapPoisonMat = new THREE.MeshBasicMaterial({
+    color: 0x22c55e,
+    transparent: true,
+    opacity: 0.65,
+    side: THREE.DoubleSide,
+  });
+  disposableMats.push(
+    egyptGoldMat,
+    egyptLapisMat,
+    ropeBeamMat,
+    secretWallMat,
+    chestBodyMat,
+    trapPlateMat,
+    trapSpikeMat,
+    trapPoisonMat
+  );
+
+  const ropeBeamGeo = new THREE.CylinderGeometry(0.95, 1.35, 7.5, 12, 1, true);
+  const secretWallGeo = new THREE.BoxGeometry(TILE_SIZE * 1.02, 3.4, TILE_SIZE * 1.02);
+  const secretRuneGeo = new THREE.BoxGeometry(TILE_SIZE * 0.72, 0.28, TILE_SIZE * 1.08);
+  const chestBoxGeo = new THREE.BoxGeometry(1.35, 0.75, 0.95);
+  chestBoxGeo.translate(0, 0.375, 0);
+  const chestLidGeo = new THREE.BoxGeometry(1.4, 0.28, 1.0);
+  chestLidGeo.translate(0, 0.86, 0);
+  const chestLockGeo = new THREE.BoxGeometry(0.24, 0.24, 0.14);
+  chestLockGeo.translate(0, 0.68, 0.5);
+  const trapPlateGeo = new THREE.BoxGeometry(1.55, 0.08, 1.55);
+  trapPlateGeo.translate(0, 0.04, 0);
+  const trapSpikeGeo = new THREE.ConeGeometry(0.08, 0.34, 4);
+  trapSpikeGeo.translate(0, 0.21, 0);
+  const trapVentGeo = new THREE.RingGeometry(0.28, 0.56, 10);
+  trapVentGeo.rotateX(-Math.PI / 2);
+  trapVentGeo.translate(0, 0.095, 0);
+  disposableGeos.push(
+    ropeBeamGeo,
+    secretWallGeo,
+    secretRuneGeo,
+    chestBoxGeo,
+    chestLidGeo,
+    chestLockGeo,
+    trapPlateGeo,
+    trapSpikeGeo,
+    trapVentGeo
+  );
+
   // ============================================================================
-  // BUILD ALL 4 WORLD FLOORS (0 = Surface, -1..-3 = Underground Caverns)
+  // LAZY PER-FLOOR TERRAIN & NPC BUILDER (0 at boot, -1..-3 built on first visit)
   // ============================================================================
-  for (const floorId of FLOOR_IDS) {
+  const freezeFloorTransforms = (root: THREE.Object3D) => {
+    const animSet = new Set<THREE.Object3D>(animatedProps);
+    root.updateMatrixWorld(true);
+    root.traverse((obj) => {
+      if (!animSet.has(obj) && !obj.userData?.dynamicTransform) {
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+      }
+    });
+  };
+
+  const ensureFloorBuilt = (floorId: FloorId): boolean => {
+    if (builtFloors.has(floorId)) return false;
+    builtFloors.add(floorId);
     const fGroup = floorGroups[floorId];
     const fColliders = collidableMeshesByFloor[floorId];
     const fTorches = torchPositionsByFloor[floorId];
@@ -2049,14 +2389,19 @@ export function buildFantasyWorld(
       }
     }
 
-    const finalizeChunkInst = (inst: THREE.InstancedMesh, isCollider = false) => {
+    const finalizeChunkInst = (
+      inst: THREE.InstancedMesh,
+      chunkX: number,
+      chunkZ: number,
+      isCollider = false
+    ) => {
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingBox();
       inst.computeBoundingSphere();
       inst.matrixAutoUpdate = false;
       inst.updateMatrix();
-      fGroup.add(inst);
+      getOrCreateFloorChunk(floorId, chunkX, chunkZ).group.add(inst);
       if (isCollider) fColliders.push(inst);
     };
 
@@ -2064,13 +2409,11 @@ export function buildFantasyWorld(
       list: TileInstance[],
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
-      useColor: boolean,
-      byXOnly = false
+      useColor: boolean
     ) => {
       if (list.length === 0) return;
-      const groups = byXOnly ? bucketByXRegion(list) : bucketBySector(list);
-      for (const sector of groups) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(list)) {
+        const sector = bucket.items;
         const inst = new THREE.InstancedMesh(geo, mat, sector.length);
         inst.receiveShadow = true;
         for (let idx = 0; idx < sector.length; idx++) {
@@ -2085,7 +2428,7 @@ export function buildFantasyWorld(
             inst.setColorAt(idx, cTmp);
           }
         }
-        finalizeChunkInst(inst);
+        finalizeChunkInst(inst, bucket.chunkX, bucket.chunkZ);
       }
     };
 
@@ -2097,8 +2440,8 @@ export function buildFantasyWorld(
         if (list[i].terrace) terraceTiles.push(list[i]);
         else flatTiles.push(list[i]);
       }
-      buildFloorMesh(flatTiles, floorQuadGeo, mat, useColor, true);
-      buildFloorMesh(terraceTiles, floorSlabGeo, mat, useColor, false);
+      buildFloorMesh(flatTiles, floorQuadGeo, mat, useColor);
+      buildFloorMesh(terraceTiles, floorSlabGeo, mat, useColor);
     };
 
     addFloorInst(floorCobble, libs.cobblestone, true);
@@ -2110,8 +2453,8 @@ export function buildFantasyWorld(
 
     // Underground Cave Ceilings (solid dark rock overhead sealing out surface/sky)
     if (caveCeilingList.length > 0) {
-      for (const sector of bucketByXRegion(caveCeilingList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(caveCeilingList)) {
+        const sector = bucket.items;
         const ceilInst = new THREE.InstancedMesh(caveCeilingGeo, libs.caveCeilingMat, sector.length);
         const capInst = new THREE.InstancedMesh(caveRoofBackGeo, libs.caveObsidian, sector.length);
         for (let idx = 0; idx < sector.length; idx++) {
@@ -2126,15 +2469,15 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           capInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(ceilInst, true);
-        finalizeChunkInst(capInst, false);
+        finalizeChunkInst(ceilInst, bucket.chunkX, bucket.chunkZ, true);
+        finalizeChunkInst(capInst, bucket.chunkX, bucket.chunkZ, false);
       }
     }
 
     // Hanging Stalactites from Underground Ceilings
     if (stalactiteList.length > 0) {
-      for (const sector of bucketBySector(stalactiteList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(stalactiteList)) {
+        const sector = bucket.items;
         const stInst = new THREE.InstancedMesh(spireGeo, libs.caveCeilingMat, sector.length);
         for (let idx = 0; idx < sector.length; idx++) {
           const st = sector[idx];
@@ -2145,14 +2488,14 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           stInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(stInst);
+        finalizeChunkInst(stInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     // Stepped Stone Stairs
     if (stairsList.length > 0) {
-      for (const sector of bucketByXRegion(stairsList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(stairsList)) {
+        const sector = bucket.items;
         const stairsInst = new THREE.InstancedMesh(stepGeo, libs.stoneStairs, sector.length * 3);
         stairsInst.receiveShadow = true;
         let sIdx = 0;
@@ -2165,14 +2508,14 @@ export function buildFantasyWorld(
             stairsInst.setMatrixAt(sIdx++, dummy.matrix);
           }
         }
-        finalizeChunkInst(stairsInst);
+        finalizeChunkInst(stairsInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     // Water Tiles
     if (waterList.length > 0) {
-      for (const sector of bucketByXRegion(waterList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(waterList)) {
+        const sector = bucket.items;
         const waterInst = new THREE.InstancedMesh(waterGeo, libs.water, sector.length);
         for (let idx = 0; idx < sector.length; idx++) {
           const w = sector[idx];
@@ -2182,15 +2525,14 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           waterInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(waterInst);
+        finalizeChunkInst(waterInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
-    const addWallInst = (list: TileInstance[], mat: THREE.Material, byXOnly = false) => {
+    const addWallInst = (list: TileInstance[], mat: THREE.Material) => {
       if (list.length === 0) return;
-      const groups = byXOnly ? bucketByXRegion(list) : bucketBySector(list);
-      for (const sector of groups) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(list)) {
+        const sector = bucket.items;
         const inst = new THREE.InstancedMesh(wallGeo, mat, sector.length);
         inst.castShadow = quality !== 'low' && !isUnderground;
         inst.receiveShadow = true;
@@ -2203,21 +2545,21 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           inst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(inst, true);
+        finalizeChunkInst(inst, bucket.chunkX, bucket.chunkZ, true);
       }
     };
 
-    addWallInst(cityWallList, libs.stoneWall, true);
-    addWallInst(aetherWallList, libs.aetherMarbleMat, true);
-    addWallInst(fortWallList, libs.worldTimber, true);
+    addWallInst(cityWallList, libs.stoneWall);
+    addWallInst(aetherWallList, libs.aetherMarbleMat);
+    addWallInst(fortWallList, libs.worldTimber);
     addWallInst(caveWallList, libs.caveRockMat);
     addWallInst(frostWallList, libs.frostRockMat);
     addWallInst(magmaWallList, libs.magmaRockMat);
     addWallInst(ruinWallList, libs.ruinSandstone);
 
     if (fortWallList.length > 0 && quality !== 'low') {
-      for (const sector of bucketBySector(fortWallList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(fortWallList)) {
+        const sector = bucket.items;
         const stakeInst = new THREE.InstancedMesh(stakeGeo, libs.worldBark, sector.length * 2);
         stakeInst.castShadow = quality === 'ultra';
         let k = 0;
@@ -2231,14 +2573,14 @@ export function buildFantasyWorld(
             stakeInst.setMatrixAt(k++, dummy.matrix);
           }
         }
-        finalizeChunkInst(stakeInst);
+        finalizeChunkInst(stakeInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     const addCragsFor = (walls: TileInstance[], mat: THREE.Material) => {
       if (walls.length === 0 || isUnderground || quality === 'low') return;
-      for (const sector of bucketBySector(walls)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(walls)) {
+        const sector = bucket.items;
         const cragInst = new THREE.InstancedMesh(cragGeo, mat, sector.length);
         cragInst.castShadow = isHighPlus;
         cragInst.receiveShadow = true;
@@ -2256,7 +2598,7 @@ export function buildFantasyWorld(
           cTmp.setRGB(shade, shade * 1.01, shade * 1.04);
           cragInst.setColorAt(idx, cTmp);
         }
-        finalizeChunkInst(cragInst);
+        finalizeChunkInst(cragInst, bucket.chunkX, bucket.chunkZ);
       }
     };
     addCragsFor(caveWallList, libs.caveRockMat);
@@ -2265,8 +2607,8 @@ export function buildFantasyWorld(
 
     const addButtressesFor = (list: TileInstance[], mat: THREE.Material) => {
       if (list.length === 0 || !isHighPlus) return;
-      for (const sector of bucketBySector(list)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(list)) {
+        const sector = bucket.items;
         const bInst = new THREE.InstancedMesh(buttressGeo, mat, sector.length);
         bInst.castShadow = !isUnderground;
         bInst.receiveShadow = true;
@@ -2283,7 +2625,7 @@ export function buildFantasyWorld(
           cTmp.setRGB(shade * 0.96, shade * 0.98, shade * 1.05);
           bInst.setColorAt(idx, cTmp);
         }
-        finalizeChunkInst(bInst);
+        finalizeChunkInst(bInst, bucket.chunkX, bucket.chunkZ);
       }
     };
     addButtressesFor(caveButtressList, libs.caveRockMat);
@@ -2292,8 +2634,8 @@ export function buildFantasyWorld(
 
     const addCrystalsFor = (list: TileInstance[], mat: THREE.Material) => {
       if (list.length === 0 || (quality === 'low' && !isUnderground)) return;
-      for (const sector of bucketBySector(list)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(list)) {
+        const sector = bucket.items;
         const bioInst = new THREE.InstancedMesh(bioGeo, mat, sector.length * 2);
         let k = 0;
         for (let idx = 0; idx < sector.length; idx++) {
@@ -2314,7 +2656,7 @@ export function buildFantasyWorld(
             fTorches.push(new THREE.Vector3(bc.x, bc.y + 0.6, bc.z));
           }
         }
-        finalizeChunkInst(bioInst);
+        finalizeChunkInst(bioInst, bucket.chunkX, bucket.chunkZ);
       }
     };
     addCrystalsFor(bioCrystalList, bioMat);
@@ -2322,8 +2664,8 @@ export function buildFantasyWorld(
     addCrystalsFor(calderaCrystalList, calderaCrystalMat);
 
     if (ruinColumnList.length > 0) {
-      for (const sector of bucketBySector(ruinColumnList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(ruinColumnList)) {
+        const sector = bucket.items;
         const colInst = new THREE.InstancedMesh(colGeo, libs.ruinSandstone, sector.length);
         colInst.castShadow = quality !== 'low';
         colInst.receiveShadow = true;
@@ -2335,14 +2677,14 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           colInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(colInst);
+        finalizeChunkInst(colInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     const addSpiresFor = (list: TileInstance[], mat: THREE.Material) => {
       if (list.length === 0 || quality === 'low') return;
-      for (const sector of bucketBySector(list)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(list)) {
+        const sector = bucket.items;
         const spireInst = new THREE.InstancedMesh(spireGeo, mat, sector.length);
         spireInst.castShadow = isHighPlus;
         spireInst.receiveShadow = true;
@@ -2355,7 +2697,7 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           spireInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(spireInst);
+        finalizeChunkInst(spireInst, bucket.chunkX, bucket.chunkZ);
       }
     };
     addSpiresFor(caveSpireList, libs.caveRockMat);
@@ -2363,8 +2705,8 @@ export function buildFantasyWorld(
     addSpiresFor(magmaSpireList, libs.magmaRockMat);
 
     if (cityMerlonList.length > 0 && quality !== 'low') {
-      for (const sector of bucketBySector(cityMerlonList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(cityMerlonList)) {
+        const sector = bucket.items;
         const merlonInst = new THREE.InstancedMesh(merlonGeo, libs.stoneStairs, sector.length);
         merlonInst.castShadow = quality === 'ultra';
         merlonInst.receiveShadow = true;
@@ -2376,13 +2718,13 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           merlonInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(merlonInst);
+        finalizeChunkInst(merlonInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (aetherMerlonList.length > 0 && quality !== 'low') {
-      for (const sector of bucketBySector(aetherMerlonList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(aetherMerlonList)) {
+        const sector = bucket.items;
         const merlonInst = new THREE.InstancedMesh(merlonGeo, libs.aetherMarbleMat, sector.length);
         merlonInst.castShadow = quality === 'ultra';
         merlonInst.receiveShadow = true;
@@ -2394,13 +2736,13 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           merlonInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(merlonInst);
+        finalizeChunkInst(merlonInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (treeList.length > 0) {
-      for (const sector of bucketBySector(treeList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(treeList)) {
+        const sector = bucket.items;
         const trunks = new THREE.InstancedMesh(trunkGeo, libs.worldBark, sector.length);
         const cLow = new THREE.InstancedMesh(lowerCanopyGeo, libs.leafFoliageMat, sector.length);
         const cHigh = isHighPlus ? new THREE.InstancedMesh(upperCanopyGeo, libs.leafFoliageMat, sector.length) : null;
@@ -2434,15 +2776,15 @@ export function buildFantasyWorld(
             cHigh.setColorAt(idx, cTmp);
           }
         }
-        finalizeChunkInst(trunks, true);
-        finalizeChunkInst(cLow);
-        if (cHigh) finalizeChunkInst(cHigh);
+        finalizeChunkInst(trunks, bucket.chunkX, bucket.chunkZ, true);
+        finalizeChunkInst(cLow, bucket.chunkX, bucket.chunkZ);
+        if (cHigh) finalizeChunkInst(cHigh, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (pineTreeList.length > 0) {
-      for (const sector of bucketBySector(pineTreeList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(pineTreeList)) {
+        const sector = bucket.items;
         const trunks = new THREE.InstancedMesh(pineTrunkGeo, libs.worldBark, sector.length);
         const canopies = new THREE.InstancedMesh(pineCanopyGeo, libs.leafFoliageMat, sector.length);
         trunks.castShadow = quality !== 'low';
@@ -2466,14 +2808,14 @@ export function buildFantasyWorld(
           }
           canopies.setColorAt(idx, cTmp);
         }
-        finalizeChunkInst(trunks, true);
-        finalizeChunkInst(canopies);
+        finalizeChunkInst(trunks, bucket.chunkX, bucket.chunkZ, true);
+        finalizeChunkInst(canopies, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (palmTreeList.length > 0) {
-      for (const sector of bucketBySector(palmTreeList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(palmTreeList)) {
+        const sector = bucket.items;
         const trunks = new THREE.InstancedMesh(palmTrunkGeo, libs.worldBark, sector.length);
         const canopies = new THREE.InstancedMesh(palmCanopyGeo, libs.leafFoliageMat, sector.length);
         trunks.castShadow = quality !== 'low';
@@ -2492,14 +2834,14 @@ export function buildFantasyWorld(
           cTmp.setHSL(0.24 + (idx % 3) * 0.018, 0.52, 0.28 + (idx % 3) * 0.03);
           canopies.setColorAt(idx, cTmp);
         }
-        finalizeChunkInst(trunks, true);
-        finalizeChunkInst(canopies);
+        finalizeChunkInst(trunks, bucket.chunkX, bucket.chunkZ, true);
+        finalizeChunkInst(canopies, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (darkwoodTreeList.length > 0) {
-      for (const sector of bucketBySector(darkwoodTreeList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(darkwoodTreeList)) {
+        const sector = bucket.items;
         const trunks = new THREE.InstancedMesh(trunkGeo, libs.mossBarkMat, sector.length);
         const cLow = new THREE.InstancedMesh(lowerCanopyGeo, libs.leafFoliageMat, sector.length);
         const cHigh = isHighPlus ? new THREE.InstancedMesh(upperCanopyGeo, libs.leafFoliageMat, sector.length) : null;
@@ -2522,7 +2864,6 @@ export function buildFantasyWorld(
           cLow.setMatrixAt(idx, dummy.matrix);
           if (cHigh) cHigh.setMatrixAt(idx, dummy.matrix);
 
-          // Brooding ancient forest evergreen, teal-moss & midnight-indigo leaf canopy hues
           const hue = 0.38 + ((idx % 5) - 2) * 0.025;
           const sat = 0.36 + (idx % 3) * 0.05;
           const light = 0.14 + (idx % 4) * 0.022;
@@ -2533,17 +2874,17 @@ export function buildFantasyWorld(
             cHigh.setColorAt(idx, cTmp);
           }
         }
-        finalizeChunkInst(trunks, true);
-        finalizeChunkInst(cLow);
-        if (cHigh) finalizeChunkInst(cHigh);
+        finalizeChunkInst(trunks, bucket.chunkX, bucket.chunkZ, true);
+        finalizeChunkInst(cLow, bucket.chunkX, bucket.chunkZ);
+        if (cHigh) finalizeChunkInst(cHigh, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     const tuftRatio = quality === 'low' ? 0 : quality === 'medium' ? 0.15 : 1.0;
     const tuftCap = Math.floor(grassTuftList.length * tuftRatio);
     if (tuftCap > 0) {
-      for (const sector of bucketBySector(grassTuftList.slice(0, tuftCap))) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(grassTuftList.slice(0, tuftCap))) {
+        const sector = bucket.items;
         const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, sector.length);
         for (let i = 0; i < sector.length; i++) {
           const gt = sector[i];
@@ -2555,7 +2896,7 @@ export function buildFantasyWorld(
           cTmp.setHSL(0.27 + (i % 5) * 0.014, 0.46, 0.24 + (i % 3) * 0.04);
           tuftInst.setColorAt(i, cTmp);
         }
-        finalizeChunkInst(tuftInst);
+        finalizeChunkInst(tuftInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
@@ -2566,8 +2907,8 @@ export function buildFantasyWorld(
         ? Math.floor(shrubList.length * 0.25)
         : shrubList.length;
     if (shrubCap > 0) {
-      for (const sector of bucketBySector(shrubList.slice(0, shrubCap))) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(shrubList.slice(0, shrubCap))) {
+        const sector = bucket.items;
         const shrubInst = new THREE.InstancedMesh(shrubGeo, libs.leafFoliageMat, sector.length);
         shrubInst.castShadow = quality === 'ultra';
         shrubInst.receiveShadow = true;
@@ -2582,7 +2923,7 @@ export function buildFantasyWorld(
           cTmp.setHSL(0.29 + (idx % 4) * 0.015, 0.46, 0.22 + (idx % 3) * 0.03);
           shrubInst.setColorAt(idx, cTmp);
         }
-        finalizeChunkInst(shrubInst);
+        finalizeChunkInst(shrubInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
@@ -2593,8 +2934,8 @@ export function buildFantasyWorld(
         ? Math.floor(rockList.length * 0.25)
         : rockList.length;
     if (rockCap > 0) {
-      for (const sector of bucketBySector(rockList.slice(0, rockCap))) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(rockList.slice(0, rockCap))) {
+        const sector = bucket.items;
         const rockInst = new THREE.InstancedMesh(rockGeo, libs.rockMat, sector.length);
         rockInst.castShadow = quality === 'ultra' && !isUnderground;
         rockInst.receiveShadow = true;
@@ -2607,13 +2948,13 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           rockInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(rockInst);
+        finalizeChunkInst(rockInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
     if (gravestoneList.length > 0 && quality !== 'low') {
-      for (const sector of bucketBySector(gravestoneList)) {
-        if (sector.length === 0) continue;
+      for (const bucket of bucketByChunk(gravestoneList)) {
+        const sector = bucket.items;
         const graveInst = new THREE.InstancedMesh(graveGeo, libs.ruinSandstone, sector.length);
         graveInst.castShadow = quality === 'ultra';
         graveInst.receiveShadow = true;
@@ -2625,22 +2966,144 @@ export function buildFantasyWorld(
           dummy.updateMatrix();
           graveInst.setMatrixAt(idx, dummy.matrix);
         }
-        finalizeChunkInst(graveInst);
+        finalizeChunkInst(graveInst, bucket.chunkX, bucket.chunkZ);
       }
     }
 
-    // Add interactive Stair Portal archways & beacons on every floor
+    // Add interactive Stair Portal archways & beacons on this floor
     const floorStairs = getWorldStairs(floorId);
     for (const stair of floorStairs) {
       const sy = tileElevationY(stair.fromX, stair.fromZ, floorId);
-      const { group: stGroup, glow } = buildStairPortalVisual(stair.direction, libs);
+      const { group: stGroup, glow, torchOffsets } = buildStairPortalVisual(
+        stair.direction,
+        libs,
+        floorId,
+        stair.toFloor
+      );
       stGroup.position.set(stair.fromX, sy, stair.fromZ);
       registerAnimProp(glow);
       disposableGeos.push(...mergeStaticChildrenByMaterial(stGroup, new Set([glow]), true));
       fGroup.add(stGroup);
-      fTorches.push(new THREE.Vector3(stair.fromX, sy + 2.35, stair.fromZ));
+      for (const tOff of torchOffsets) {
+        fTorches.push(new THREE.Vector3(stair.fromX + tOff.x, sy + tOff.y, stair.fromZ + tOff.z));
+      }
     }
-  }
+
+    // Spawn NPCs belonging to this floor
+    for (const npc of WORLD_NPCS) {
+      if (npc.floor !== floorId) continue;
+      const role = npcIdToRole(npc.id);
+      const npcRig = createNpcModel(role, libs, npc.id, true);
+      const ny = tileElevationY(npc.x, npc.z, npc.floor);
+      npcRig.group.position.set(npc.x, ny, npc.z);
+      const baseRotY = npcRotationForId(npc.id);
+      npcRig.group.rotation.y = baseRotY;
+      npcRig.group.userData.dynamicTransform = true;
+      const marker = npcRig.group.getObjectByName('npcMarker');
+      if (marker) {
+        marker.userData.baseY = marker.position.y;
+        animatedProps.push(marker);
+      }
+      disposableGeos.push(
+        ...mergeStaticChildrenByMaterial(
+          npcRig.group,
+          marker ? new Set([marker]) : undefined,
+          true
+        )
+      );
+      fGroup.add(npcRig.group);
+      npcHitProxies.push(npcRig.hitProxy);
+      npcRigs.push({
+        group: npcRig.group,
+        hitProxy: npcRig.hitProxy,
+        x: npc.x,
+        z: npc.z,
+        floor: npc.floor,
+        baseRotY,
+      });
+    }
+
+    // Per-floor rope spots, secret passages, hidden chests & floor traps (built lazily when floor is first visited)
+    for (const rs of WORLD_ROPE_SPOTS) {
+      if (rs.floor !== floorId) continue;
+      const beam = new THREE.Mesh(ropeBeamGeo, ropeBeamMat);
+      beam.position.set(rs.x, 3.75, rs.z);
+      fGroup.add(beam);
+    }
+
+    for (const sp of WORLD_SECRET_PASSAGES) {
+      if (sp.floor !== floorId) continue;
+      const blk = new THREE.Mesh(secretWallGeo, secretWallMat);
+      blk.position.set(sp.x, 1.7, sp.z);
+      blk.visible = !isSecretPassageOpen(sp.id);
+      const runeBar = new THREE.Mesh(secretRuneGeo, egyptGoldMat);
+      runeBar.position.set(0, 0.2, 0);
+      blk.add(runeBar);
+      secretPassageMeshes.set(sp.id, blk);
+      fGroup.add(blk);
+    }
+
+    for (const ch of WORLD_TREASURE_CHESTS) {
+      if (ch.floor !== floorId) continue;
+      const cg = new THREE.Group();
+      const box = new THREE.Mesh(chestBoxGeo, chestBodyMat);
+      const lid = new THREE.Mesh(chestLidGeo, egyptGoldMat);
+      const lock = new THREE.Mesh(chestLockGeo, egyptLapisMat);
+      cg.add(box, lid, lock);
+      cg.position.set(ch.x, 0, ch.z);
+      fGroup.add(cg);
+    }
+
+    for (const tr of WORLD_TRAPS) {
+      if (tr.floor !== floorId) continue;
+      const tg = new THREE.Group();
+      const plate = new THREE.Mesh(trapPlateGeo, trapPlateMat);
+      tg.add(plate);
+      if (tr.kind === 'spikes') {
+        for (const ox of [-0.4, 0, 0.4]) {
+          for (const oz of [-0.4, 0, 0.4]) {
+            const spk = new THREE.Mesh(trapSpikeGeo, trapSpikeMat);
+            spk.position.set(ox, 0, oz);
+            tg.add(spk);
+          }
+        }
+      } else {
+        const vent = new THREE.Mesh(trapVentGeo, trapPoisonMat);
+        tg.add(vent);
+      }
+      tg.position.set(tr.x, 0, tr.z);
+      fGroup.add(tg);
+    }
+
+    if (isUnderground) {
+      const lampGrp = new THREE.Group();
+      lampGrp.name = `caveLamps_floor_${floorId}`;
+      fGroup.add(lampGrp);
+      caveLampGroups[floorId] = lampGrp;
+      try {
+        populateCaveBeautification({
+          floorId,
+          targetGroup: fGroup,
+          lampTargetGroup: lampGrp,
+          caveWalls: caveWallList,
+          bioCrystals: bioCrystalList,
+          torchPositions: fTorches,
+          quality,
+          rockMat: libs.caveRockMat,
+          disposableGeos,
+          disposableMats,
+          disposableTexs,
+        });
+      } catch (err) {
+        console.warn(`Skipped cave beautification on floor ${floorId}:`, err);
+      }
+      freezeFloorTransforms(fGroup);
+    }
+    return true;
+  };
+
+  // Only build Surface Floor (0) eagerly on boot; underground floors (-1..-3) build lazily on first visit.
+  ensureFloorBuilt(0);
 
   // ============================================================================
   // SURFACE ARCHITECTURE: REGION-CHUNKED BUILDINGS, 3-LEVEL LODs & INSTANCING
@@ -2649,9 +3112,21 @@ export function buildFantasyWorld(
   const solisArchGroup = new THREE.Group();
   const aetherArchGroup = new THREE.Group();
   const darkwoodArchGroup = new THREE.Group();
-  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup);
+  const egyptArchGroup = new THREE.Group();
+  const egyptSouthGroup = new THREE.Group(); // Desert approach & oases (z > -290)
+  const egyptMidGroup = new THREE.Group(); // Ruins & central desert (-415 < z <= -290)
+  const egyptNorthGroup = new THREE.Group(); // Egypt city, Nile, Pyramids & Sphinx (z <= -415)
+  egyptArchGroup.add(egyptSouthGroup, egyptMidGroup, egyptNorthGroup);
+  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup, egyptArchGroup);
 
-  const regionGroupForX = (wx: number): THREE.Group => {
+  const egyptChunkForZ = (wz: number): THREE.Group => {
+    if (wz <= -415) return egyptNorthGroup;
+    if (wz <= -290) return egyptMidGroup;
+    return egyptSouthGroup;
+  };
+
+  const regionGroupForX = (wx: number, wz = 0): THREE.Group => {
+    if (wz <= -114) return egyptChunkForZ(wz);
     if (wx <= -90) return harborArchGroup;
     if (wx >= 440) return darkwoodArchGroup;
     if (wx >= 300) return aetherArchGroup;
@@ -2791,6 +3266,1063 @@ export function buildFantasyWorld(
   addSafeZoneBorder(-134, -94, -56, -28);
   addSafeZoneBorder(134, 205, -36, 36);
   addSafeZoneBorder(322, 436, -50, 50);
+  addSafeZoneBorder(52, 238, -550, -412); // Stage 1: Safe City "Egypt" & Nile Harbor
+
+  // ============================================================================
+  // STAGE 1: EGYPT SANDSTONE ARCHITECTURE, SIGNPOSTS, DIG/ROPE, SECRET WALLS & CHESTS
+  // ============================================================================
+  let egyptPack: EgyptMaterialPack | null = null;
+  try {
+    const maxAniso = Math.min(8, _renderer.capabilities.getMaxAnisotropy());
+    egyptPack = createEgyptMaterialPack(maxAniso);
+  } catch (err) {
+    console.warn('Skipped procedural Egypt textures (falling back to solid colors):', err);
+    egyptPack = null;
+  }
+  const lanternPools: LanternPoolEntry[] = [];
+
+  const egyptStoneMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0xd6b67c,
+    map: egyptPack?.stoneMap ?? null,
+    bumpMap: egyptPack?.stoneBump ?? null,
+    bumpScale: 0.08,
+    roughness: 0.84,
+    metalness: 0.05,
+  });
+  const egyptDarkTrimMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0x9c7a45,
+    map: egyptPack?.trimMap ?? null,
+    roughness: 0.78,
+    metalness: 0.12,
+  });
+  const egyptAwningRed = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0xb91c1c,
+    map: egyptPack?.awningRedMap ?? null,
+    roughness: 0.86,
+    side: THREE.DoubleSide,
+  });
+  const egyptAwningBlue = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0x0369a1,
+    map: egyptPack?.awningBlueMap ?? null,
+    roughness: 0.86,
+    side: THREE.DoubleSide,
+  });
+  const egyptAwningGold = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0xd97706,
+    map: egyptPack?.awningGoldMap ?? null,
+    roughness: 0.86,
+    side: THREE.DoubleSide,
+  });
+  disposableMats.push(egyptStoneMat, egyptDarkTrimMat, egyptAwningRed, egyptAwningBlue, egyptAwningGold);
+
+  const addEgyptFacade = (opts: {
+    tx1: number; tz1: number; tx2: number; tz2: number; level: -1 | 0 | 1;
+    doorSide: 'north' | 'south' | 'east' | 'west'; accentColor?: 'gold' | 'lapis'; tallPylons?: boolean;
+  }) => {
+    const minX = opts.tx1 * TILE_SIZE;
+    const maxX = (opts.tx2 + 1) * TILE_SIZE;
+    const minZ = opts.tz1 * TILE_SIZE;
+    const maxZ = (opts.tz2 + 1) * TILE_SIZE;
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const y0 = levelToY(opts.level);
+    const accent = opts.accentColor === 'lapis' ? egyptLapisMat : egyptGoldMat;
+
+    const g = new THREE.Group();
+    const h = opts.tallPylons ? 5.2 : 3.4;
+    // Flat stepped sandstone cornice rim around building perimeter (open interior for camera)
+    const rimT = 0.7;
+    const nRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.55, rimT), egyptDarkTrimMat);
+    nRim.position.set(cx, y0 + h, minZ + 0.35);
+    const sRim = nRim.clone(); sRim.position.z = maxZ - 0.35;
+    const wRim = new THREE.Mesh(new THREE.BoxGeometry(rimT, 0.55, d + 0.6), egyptDarkTrimMat);
+    wRim.position.set(minX + 0.35, y0 + h, cz);
+    const eRim = wRim.clone(); eRim.position.x = maxX - 0.35;
+    g.add(nRim, sRim, wRim, eRim);
+
+    // Ornamental band along cornice
+    const nBand = new THREE.Mesh(new THREE.BoxGeometry(w + 0.75, 0.24, 0.85), accent);
+    nBand.position.set(cx, y0 + h - 0.28, minZ + 0.35);
+    const sBand = nBand.clone(); sBand.position.z = maxZ - 0.35;
+    g.add(nBand, sBand);
+
+    // Corner obelisk-capped sandstone pilasters
+    const corners: [number, number][] = [[minX + 0.4, minZ + 0.4], [maxX - 0.4, minZ + 0.4], [minX + 0.4, maxZ - 0.4], [maxX - 0.4, maxZ - 0.4]];
+    for (const [px, pz] of corners) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.15, h + 0.8, 1.15), egyptStoneMat);
+      col.position.set(px, y0 + (h + 0.8) * 0.5, pz);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.76, opts.tallPylons ? 1.8 : 0.85, 4), accent);
+      cap.position.set(px, y0 + h + (opts.tallPylons ? 1.7 : 1.22), pz);
+      cap.rotation.y = Math.PI / 4;
+      g.add(col, cap);
+    }
+
+    // Twin entrance pylons flanking door
+    const doorZ = opts.doorSide === 'south' ? maxZ + 0.2 : opts.doorSide === 'north' ? minZ - 0.2 : cz;
+    const doorX = opts.doorSide === 'east' ? maxX + 0.2 : opts.doorSide === 'west' ? minX - 0.2 : cx;
+    if (opts.doorSide === 'north' || opts.doorSide === 'south') {
+      for (const sx of [-2.4, 2.4]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(1.4, h + 1.2, 1.4), egyptStoneMat);
+        pylon.position.set(cx + sx, y0 + (h + 1.2) * 0.5, doorZ);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.36, 1.58), accent);
+        cap.position.set(cx + sx, y0 + h + 1.25, doorZ);
+        g.add(pylon, cap);
+      }
+    } else {
+      for (const sz of [-2.2, 2.2]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(1.4, h + 1.0, 1.4), egyptStoneMat);
+        pylon.position.set(doorX, y0 + (h + 1.0) * 0.5, cz + sz);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.34, 1.58), accent);
+        cap.position.set(doorX, y0 + h + 1.05, cz + sz);
+        g.add(pylon, cap);
+      }
+    }
+
+    egyptNorthGroup.add(g);
+  };
+
+  // Egypt Royal Palace, Temples (Sun, Anubis, Isis), Grand Library, Coliseum, Guild Hall, Depot, Bank, Armory, Magic Shop, Bakery, Harbor Villas & 6 Courtyard Houses
+  addEgyptFacade({ tx1: 58, tz1: -256, tx2: 78, tz2: -244, level: 1, doorSide: 'south', accentColor: 'gold', tallPylons: true });
+  addEgyptFacade({ tx1: 32, tz1: -256, tx2: 48, tz2: -244, level: 1, doorSide: 'south', accentColor: 'lapis', tallPylons: true });
+  addEgyptFacade({ tx1: 31, tz1: -267, tx2: 41, tz2: -259, level: 1, doorSide: 'east', accentColor: 'gold', tallPylons: true });
+  addEgyptFacade({ tx1: 90, tz1: -267, tx2: 100, tz2: -259, level: 1, doorSide: 'south', accentColor: 'lapis', tallPylons: true });
+  addEgyptFacade({ tx1: 103, tz1: -267, tx2: 113, tz2: -259, level: 0, doorSide: 'south', accentColor: 'lapis' });
+  addEgyptFacade({ tx1: 51, tz1: -267, tx2: 56, tz2: -262, level: 0, doorSide: 'east', accentColor: 'gold' });
+  addEgyptFacade({ tx1: 82, tz1: -267, tx2: 88, tz2: -262, level: 0, doorSide: 'west', accentColor: 'lapis' });
+  addEgyptFacade({ tx1: 60, tz1: -233, tx2: 65, tz2: -223, level: 0, doorSide: 'east', accentColor: 'gold', tallPylons: true });
+  addEgyptFacade({ tx1: 105, tz1: -222, tx2: 116, tz2: -208, level: 0, doorSide: 'west', accentColor: 'gold', tallPylons: true });
+  addEgyptFacade({ tx1: 32, tz1: -234, tx2: 44, tz2: -222, level: 0, doorSide: 'north', accentColor: 'gold' });
+  addEgyptFacade({ tx1: 48, tz1: -234, tx2: 58, tz2: -222, level: 0, doorSide: 'north', accentColor: 'lapis' });
+  addEgyptFacade({ tx1: 84, tz1: -256, tx2: 96, tz2: -246, level: 0, doorSide: 'south', accentColor: 'gold' });
+  addEgyptFacade({ tx1: 100, tz1: -256, tx2: 112, tz2: -246, level: 0, doorSide: 'south', accentColor: 'lapis' });
+  addEgyptFacade({ tx1: 102, tz1: -234, tx2: 112, tz2: -224, level: 0, doorSide: 'west', accentColor: 'gold' });
+  // 6 Residential Courtyard Houses
+  addEgyptFacade({ tx1: 32, tz1: -217, tx2: 39, tz2: -210, level: 0, doorSide: 'north' });
+  addEgyptFacade({ tx1: 43, tz1: -217, tx2: 50, tz2: -210, level: 0, doorSide: 'north' });
+  addEgyptFacade({ tx1: 54, tz1: -217, tx2: 61, tz2: -210, level: 0, doorSide: 'north' });
+  addEgyptFacade({ tx1: 75, tz1: -216, tx2: 82, tz2: -210, level: 0, doorSide: 'north' });
+  addEgyptFacade({ tx1: 86, tz1: -216, tx2: 93, tz2: -210, level: 0, doorSide: 'north' });
+  addEgyptFacade({ tx1: 97, tz1: -216, tx2: 104, tz2: -210, level: 0, doorSide: 'north' });
+
+  // Egypt Grand Bazaar: 12 Instanced Shaded Bazaar Stalls (only 6 draw calls total!)
+  const bazaarStalls: [number, number, 0 | 1 | 2][] = [
+    [154, -460, 0], [162, -460, 1], [182, -460, 2], [190, -460, 0],
+    [154, -452, 1], [162, -452, 2], [182, -452, 0], [190, -452, 1],
+    [154, -444, 2], [162, -444, 0], [182, -444, 1], [190, -444, 2],
+  ];
+  const stallCanopyGeo = new THREE.BoxGeometry(5.2, 0.16, 3.2);
+  const stallCounterGeo = new THREE.BoxGeometry(4.4, 1.0, 1.2);
+  const stallPostGeo = new THREE.CylinderGeometry(0.08, 0.08, 2.7, 6);
+  disposableGeos.push(stallCanopyGeo, stallCounterGeo, stallPostGeo);
+  const stallMats = [egyptAwningRed, egyptAwningBlue, egyptAwningGold];
+  const stallCounterInst = new THREE.InstancedMesh(stallCounterGeo, libs.worldTimber, bazaarStalls.length);
+  const stallPostInst = new THREE.InstancedMesh(stallPostGeo, libs.worldTimber, bazaarStalls.length * 4);
+  const stallCanopiesByColor: THREE.InstancedMesh[] = stallMats.map(
+    (m) => new THREE.InstancedMesh(stallCanopyGeo, m, 4)
+  );
+  const stallDummy = new THREE.Object3D();
+  const canopyIndices = [0, 0, 0];
+  let postIdx = 0;
+  for (let i = 0; i < bazaarStalls.length; i++) {
+    const [sx, sz, colorIdx] = bazaarStalls[i];
+    stallDummy.position.set(sx, 0.5, sz);
+    stallDummy.rotation.set(0, 0, 0);
+    stallDummy.scale.set(1, 1, 1);
+    stallDummy.updateMatrix();
+    stallCounterInst.setMatrixAt(i, stallDummy.matrix);
+
+    stallDummy.position.set(sx, 2.7, sz);
+    stallDummy.updateMatrix();
+    stallCanopiesByColor[colorIdx].setMatrixAt(canopyIndices[colorIdx]++, stallDummy.matrix);
+
+    for (const px of [-2.2, 2.2]) {
+      for (const pz of [-1.2, 1.2]) {
+        stallDummy.position.set(sx + px, 1.35, sz + pz);
+        stallDummy.updateMatrix();
+        stallPostInst.setMatrixAt(postIdx++, stallDummy.matrix);
+      }
+    }
+  }
+  stallCounterInst.instanceMatrix.needsUpdate = true;
+  stallPostInst.instanceMatrix.needsUpdate = true;
+  stallCounterInst.computeBoundingSphere();
+  stallPostInst.computeBoundingSphere();
+  egyptNorthGroup.add(stallCounterInst, stallPostInst);
+  for (const cm of stallCanopiesByColor) {
+    cm.instanceMatrix.needsUpdate = true;
+    cm.computeBoundingSphere();
+    egyptNorthGroup.add(cm);
+  }
+
+  // Pharos Lighthouse on the Nile (rotating golden beacon overlooking Egypt Harbor)
+  {
+    const pharos = new THREE.Group();
+    pharos.position.set(96, 0, -546);
+    const basePlinth = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.2, 4.2), egyptDarkTrimMat);
+    basePlinth.position.y = 1.6;
+    const midTier = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.95, 6.2, 8), egyptStoneMat);
+    midTier.position.y = 6.3;
+    const topTier = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.45, 3.4, 8), egyptStoneMat);
+    topTier.position.y = 11.1;
+    const trimRing = new THREE.Mesh(new THREE.CylinderGeometry(1.38, 1.38, 0.35, 8), egyptGoldMat);
+    trimRing.position.y = 12.8;
+    const domeCap = new THREE.Mesh(new THREE.ConeGeometry(1.25, 2.1, 8), egyptGoldMat);
+    domeCap.position.y = 15.2;
+    const lanternCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), libs.flameGlowMat);
+    lanternCore.position.y = 13.7;
+    const beamPivot = new THREE.Group();
+    beamPivot.name = 'beaconPivot';
+    beamPivot.position.y = 13.7;
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    disposableMats.push(beamMat);
+    const beamCone = new THREE.Mesh(new THREE.ConeGeometry(3.2, 15, 10, 1, true), beamMat);
+    beamCone.rotation.x = Math.PI / 2;
+    beamCone.position.z = 7.8;
+    beamPivot.add(beamCone);
+    registerAnimProp(beamPivot);
+    pharos.add(basePlinth, midTier, topTier, trimRing, domeCap, lanternCore, beamPivot);
+    egyptNorthGroup.add(pharos);
+  }
+
+  // Pharaoh's Lotus Garden Twin Fountains (animated turquoise crystal jets)
+  for (const [fx, fz] of [[103, -503], [111, -495]] as [number, number][]) {
+    const fg = new THREE.Group();
+    fg.position.set(fx, 0, fz);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.5, 0.55, 10), egyptDarkTrimMat);
+    rim.position.y = 0.275;
+    const basinWater = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 0.42, 10), libs.water);
+    basinWater.position.y = 0.36;
+    const lotusPed = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 1.25, 8), egyptGoldMat);
+    lotusPed.position.y = 0.85;
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), egyptLapisMat);
+    crystal.name = 'fountainCrystal';
+    crystal.position.y = 1.95;
+    registerAnimProp(crystal);
+    fg.add(rim, basinWater, lotusPed, crystal);
+    egyptNorthGroup.add(fg);
+  }
+
+  // Instanced Egypt Obelisks (West Obelisk Square, Bazaar Square, Palace Forecourt & South Gate -> 3 draw calls total!)
+  const cityObelisks: [number, number, number][] = [
+    [87, -531, 0.9], [97, -531, 0.9], [87, -521, 0.9], [97, -521, 0.9], // West Obelisk Square
+    [171, -463, 1.05], // Bazaar Obelisk
+    [129, -482, 0.85], [145, -482, 0.85], // Royal Palace Forecourt
+    [129, -417, 0.9], [145, -417, 0.9], // South Gate Obelisks
+    [107, -488, 0.72], // Lotus Garden center obelisk
+  ];
+  const obPlinthGeo = new THREE.BoxGeometry(1.6, 0.75, 1.6);
+  const obShaftGeo = new THREE.CylinderGeometry(0.32, 0.52, 6.2, 4);
+  const obCapGeo = new THREE.ConeGeometry(0.48, 1.15, 4);
+  disposableGeos.push(obPlinthGeo, obShaftGeo, obCapGeo);
+  const obPlinthInst = new THREE.InstancedMesh(obPlinthGeo, egyptDarkTrimMat, cityObelisks.length);
+  const obShaftInst = new THREE.InstancedMesh(obShaftGeo, egyptStoneMat, cityObelisks.length);
+  const obCapInst = new THREE.InstancedMesh(obCapGeo, egyptGoldMat, cityObelisks.length);
+  for (let i = 0; i < cityObelisks.length; i++) {
+    const [ox, oz, sc] = cityObelisks[i];
+    stallDummy.position.set(ox, 0.375 * sc, oz);
+    stallDummy.rotation.set(0, 0, 0);
+    stallDummy.scale.setScalar(sc);
+    stallDummy.updateMatrix();
+    obPlinthInst.setMatrixAt(i, stallDummy.matrix);
+
+    stallDummy.position.set(ox, (0.75 + 3.1) * sc, oz);
+    stallDummy.rotation.set(0, Math.PI / 4, 0);
+    stallDummy.updateMatrix();
+    obShaftInst.setMatrixAt(i, stallDummy.matrix);
+
+    stallDummy.position.set(ox, (0.75 + 6.2 + 0.57) * sc, oz);
+    stallDummy.updateMatrix();
+    obCapInst.setMatrixAt(i, stallDummy.matrix);
+  }
+  obPlinthInst.instanceMatrix.needsUpdate = true;
+  obShaftInst.instanceMatrix.needsUpdate = true;
+  obCapInst.instanceMatrix.needsUpdate = true;
+  obPlinthInst.computeBoundingSphere();
+  obShaftInst.computeBoundingSphere();
+  obCapInst.computeBoundingSphere();
+  egyptNorthGroup.add(obPlinthInst, obShaftInst, obCapInst);
+
+  // Instanced Monumental Guardian Statues flanking Egypt Temples, Gates & Coliseum (3 draw calls total!)
+  const cityStatues: [number, number, number][] = [
+    [82, -521, Math.PI / 2], [82, -529, Math.PI / 2], // Anubis Temple East Steps
+    [187, -518, Math.PI], [195, -518, Math.PI], // Isis Temple South Steps
+    [125, -490, 0], [149, -490, 0], // Royal Palace Steps
+    [209, -434, -Math.PI / 2], [209, -426, -Math.PI / 2], // Sun Coliseum West Gate
+    [60, -475, Math.PI / 2], [60, -483, Math.PI / 2], // West Nile Gate
+    [228, -475, -Math.PI / 2], [228, -483, -Math.PI / 2], // East Sphinx Gate
+  ];
+  const stBaseGeo = new THREE.BoxGeometry(1.5, 0.9, 1.5);
+  const stBodyGeo = new THREE.BoxGeometry(0.95, 2.5, 0.8);
+  const stCrownGeo = new THREE.ConeGeometry(0.46, 0.95, 4);
+  disposableGeos.push(stBaseGeo, stBodyGeo, stCrownGeo);
+  const stBaseInst = new THREE.InstancedMesh(stBaseGeo, egyptDarkTrimMat, cityStatues.length);
+  const stBodyInst = new THREE.InstancedMesh(stBodyGeo, egyptStoneMat, cityStatues.length);
+  const stCrownInst = new THREE.InstancedMesh(stCrownGeo, egyptLapisMat, cityStatues.length);
+  for (let i = 0; i < cityStatues.length; i++) {
+    const [sx, sz, ry] = cityStatues[i];
+    stallDummy.position.set(sx, 0.45, sz);
+    stallDummy.rotation.set(0, ry, 0);
+    stallDummy.scale.set(1, 1, 1);
+    stallDummy.updateMatrix();
+    stBaseInst.setMatrixAt(i, stallDummy.matrix);
+
+    stallDummy.position.set(sx, 2.15, sz);
+    stallDummy.updateMatrix();
+    stBodyInst.setMatrixAt(i, stallDummy.matrix);
+
+    stallDummy.position.set(sx, 3.85, sz);
+    stallDummy.rotation.set(0, ry + Math.PI / 4, 0);
+    stallDummy.updateMatrix();
+    stCrownInst.setMatrixAt(i, stallDummy.matrix);
+  }
+  stBaseInst.instanceMatrix.needsUpdate = true;
+  stBodyInst.instanceMatrix.needsUpdate = true;
+  stCrownInst.instanceMatrix.needsUpdate = true;
+  stBaseInst.computeBoundingSphere();
+  stBodyInst.computeBoundingSphere();
+  stCrownInst.computeBoundingSphere();
+  egyptNorthGroup.add(stBaseInst, stBodyInst, stCrownInst);
+
+  // Carved Hieroglyph Relief Walls (1 CanvasTexture + 1 InstancedMesh across perimeter & temple corridors!)
+  {
+    const hCanvas = document.createElement('canvas');
+    hCanvas.width = 512;
+    hCanvas.height = 128;
+    const hCtx = hCanvas.getContext('2d');
+    if (hCtx) {
+      hCtx.fillStyle = '#c29b59';
+      hCtx.fillRect(0, 0, 512, 128);
+      hCtx.strokeStyle = '#7c5326';
+      hCtx.lineWidth = 4;
+      hCtx.strokeRect(4, 4, 504, 120);
+      hCtx.fillStyle = '#1d4ed8';
+      hCtx.fillRect(8, 12, 496, 10);
+      hCtx.fillRect(8, 106, 496, 10);
+      hCtx.fillStyle = '#451a03';
+      hCtx.strokeStyle = '#f59e0b';
+      hCtx.lineWidth = 2.5;
+      for (let k = 0; k < 8; k++) {
+        const gx = 32 + k * 62;
+        hCtx.beginPath();
+        hCtx.arc(gx, 46, 10, 0, Math.PI * 2);
+        hCtx.stroke();
+        hCtx.beginPath();
+        hCtx.moveTo(gx, 56);
+        hCtx.lineTo(gx, 86);
+        hCtx.moveTo(gx - 12, 66);
+        hCtx.lineTo(gx + 12, 66);
+        hCtx.stroke();
+        hCtx.fillRect(gx + 22, 40, 10, 44);
+      }
+    }
+    let hieroMat: THREE.MeshStandardMaterial;
+    if (egyptPack) {
+      hieroMat = new THREE.MeshStandardMaterial({
+        map: egyptPack.hieroMap,
+        bumpMap: egyptPack.hieroBump,
+        bumpScale: 0.09,
+        roughness: 0.78,
+        metalness: 0.1,
+      });
+    } else {
+      const hieroTex = new THREE.CanvasTexture(hCanvas);
+      hieroTex.colorSpace = THREE.SRGBColorSpace;
+      hieroMat = new THREE.MeshStandardMaterial({ map: hieroTex, roughness: 0.82, metalness: 0.08 });
+    }
+    disposableMats.push(hieroMat);
+    const hieroPanels: [number, number, number][] = [
+      [104, -415, 0], [118, -415, 0], [156, -415, 0], [172, -415, 0], // South inner perimeter wall
+      [55, -456, Math.PI / 2], [55, -504, Math.PI / 2], // West inner perimeter wall
+      [233, -456, Math.PI / 2], [233, -504, Math.PI / 2], // East inner perimeter wall
+      [74, -515, 0], [92, -515, 0], [186, -515, 0], [216, -515, 0], // North Temple Avenue friezes
+    ];
+    const hieroGeo = new THREE.BoxGeometry(7.2, 2.2, 0.35);
+    disposableGeos.push(hieroGeo);
+    const hieroInst = new THREE.InstancedMesh(hieroGeo, hieroMat, hieroPanels.length);
+    for (let i = 0; i < hieroPanels.length; i++) {
+      const [hx, hz, ry] = hieroPanels[i];
+      stallDummy.position.set(hx, 1.45, hz);
+      stallDummy.rotation.set(0, ry, 0);
+      stallDummy.scale.set(1, 1, 1);
+      stallDummy.updateMatrix();
+      hieroInst.setMatrixAt(i, stallDummy.matrix);
+    }
+    hieroInst.instanceMatrix.needsUpdate = true;
+    hieroInst.computeBoundingSphere();
+    egyptNorthGroup.add(hieroInst);
+  }
+
+  // Sun Coliseum Arena Tiered Bleachers & Banners + Grand Library Scroll Racks
+  {
+    const coliseumBanners: [number, number, number][] = [
+      [212, -442, 0x991b1b], [230, -442, 0x1d4ed8], [212, -418, 0xd97706], [230, -418, 0x991b1b],
+    ];
+    for (const [bx, bz, col] of coliseumBanners) {
+      const banner = buildGuildBanner(col, libs);
+      banner.position.set(bx, 0, bz);
+      egyptNorthGroup.add(banner);
+    }
+    const tierMat = egyptDarkTrimMat;
+    const nTier = new THREE.Mesh(new THREE.BoxGeometry(18, 1.1, 2.2), tierMat);
+    nTier.position.set(221, 0.55, -441);
+    const sTier = nTier.clone();
+    sTier.position.z = -419;
+    egyptNorthGroup.add(nTier, sTier);
+
+    // Grand Library Papyrus Scroll Shelves (InstancedMesh)
+    const shelfGeo = new THREE.BoxGeometry(2.8, 2.6, 0.65);
+    disposableGeos.push(shelfGeo);
+    const shelfCoords: [number, number][] = [
+      [210, -531], [217, -531], [224, -531], [210, -521], [224, -521],
+    ];
+    const shelfInst = new THREE.InstancedMesh(shelfGeo, libs.worldTimber, shelfCoords.length);
+    for (let i = 0; i < shelfCoords.length; i++) {
+      stallDummy.position.set(shelfCoords[i][0], 1.3, shelfCoords[i][1]);
+      stallDummy.rotation.set(0, 0, 0);
+      stallDummy.scale.set(1, 1, 1);
+      stallDummy.updateMatrix();
+      shelfInst.setMatrixAt(i, stallDummy.matrix);
+    }
+    shelfInst.instanceMatrix.needsUpdate = true;
+    shelfInst.computeBoundingSphere();
+    egyptNorthGroup.add(shelfInst);
+  }
+
+  // Readable CanvasTexture Signposts (including 'Recommended level 50+' at North Desert Pass!)
+  const makeSignpost = (title: string, wx: number, wz: number, accentHex: string) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.9, 6), libs.worldTimber);
+    post.position.set(wx, 1.45, wz);
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 160;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#2b1e10';
+      ctx.fillRect(0, 0, 512, 160);
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 10;
+      ctx.strokeRect(8, 8, 496, 144);
+      ctx.fillStyle = '#fff5d6';
+      ctx.font = 'bold 38px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(title, 256, 82);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const boardMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0.05 });
+    disposableMats.push(boardMat);
+    const board = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.18, 0.18), boardMat);
+    board.position.set(wx, 2.45, wz);
+    const g = new THREE.Group();
+    g.add(post, board);
+    return g;
+  };
+  for (const sp of WORLD_SIGNPOSTS) {
+    const isWarn = sp.id === 'sign_desert_entrance';
+    const sg = makeSignpost(sp.title, sp.x + 2.4, sp.z, isWarn ? '#f59e0b' : '#eab308');
+    if (sp.z <= -114) egyptArchGroup.add(sg);
+    else staticArchGroup.add(sg);
+  }
+
+  // Dig spots (loose sand seams on Floor 0)
+  const digMat = new THREE.MeshStandardMaterial({ color: 0x7c5326, roughness: 0.96, metalness: 0.02 });
+  const digRingMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.75, side: THREE.DoubleSide });
+  disposableMats.push(digMat, digRingMat);
+  for (const ds of WORLD_DIG_SPOTS) {
+    const mound = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.45, 0.18, 10), digMat);
+    mound.position.set(ds.x, 0.09, ds.z);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.45, 16), digRingMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(ds.x, 0.11, ds.z);
+    egyptArchGroup.add(mound, ring);
+  }
+
+  // (Rope spots, secret passages, treasure chests & underground floor traps now build lazily per-floor inside ensureFloorBuilt)
+
+  // ============================================================================
+  // STAGE 2: ANIMATED NILE, FELUCCAS, BRIDGES, PALMS, PYRAMIDS, SPHINX, RUINS & DUNES
+  // ============================================================================
+  const nileRippleMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const feluccaHullMat = new THREE.MeshStandardMaterial({ color: 0x6b3e1e, roughness: 0.86, metalness: 0.04 });
+  const feluccaTrimMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.78, metalness: 0.08 });
+  const feluccaSailMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    roughness: 0.72,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x7c5332, roughness: 0.94, metalness: 0.02 });
+  const palmFrondMat = new THREE.MeshStandardMaterial({
+    color: 0x2f6f3b,
+    roughness: 0.82,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const pyramidMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0xd9b36c,
+    map: egyptPack?.pyramidMap ?? null,
+    bumpMap: egyptPack?.stoneBump ?? null,
+    bumpScale: 0.1,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const pyramidStepMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xe7cfa0 : 0xc29850,
+    map: egyptPack?.pyramidMap ?? null,
+    roughness: 0.9,
+    metalness: 0.03,
+  });
+  const duneMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xffffff : 0xdfb972,
+    map: egyptPack?.duneMap ?? null,
+    bumpMap: egyptPack?.duneBump ?? null,
+    bumpScale: 0.11,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const sphinxBodyMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xf5deb3 : 0xd2ac69,
+    map: egyptPack?.stoneMap ?? null,
+    bumpMap: egyptPack?.stoneBump ?? null,
+    bumpScale: 0.07,
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+  const ruinStoneMat = new THREE.MeshStandardMaterial({
+    color: egyptPack ? 0xd8c198 : 0xb9965d,
+    map: egyptPack?.stoneMap ?? null,
+    bumpMap: egyptPack?.stoneBump ?? null,
+    bumpScale: 0.09,
+    roughness: 0.9,
+    metalness: 0.03,
+  });
+  disposableMats.push(
+    nileRippleMat,
+    feluccaHullMat,
+    feluccaTrimMat,
+    feluccaSailMat,
+    palmTrunkMat,
+    palmFrondMat,
+    pyramidMat,
+    pyramidStepMat,
+    duneMat,
+    sphinxBodyMat,
+    ruinStoneMat
+  );
+
+  // Animated Nile River shimmer strips (shared material, parented to egyptNorthGroup for chunk culling)
+  const nileRippleGeo = new THREE.PlaneGeometry(18, 2.2);
+  nileRippleGeo.rotateX(-Math.PI / 2);
+  disposableGeos.push(nileRippleGeo);
+  const nileRippleXs = [48, 86, 128, 174, 218, 260];
+  for (let i = 0; i < nileRippleXs.length; i++) {
+    const rip = new THREE.Mesh(nileRippleGeo, nileRippleMat);
+    rip.name = 'nileRipple';
+    rip.position.set(nileRippleXs[i], 0.04, i % 2 === 0 ? -544 : -548);
+    rip.userData.baseX = rip.position.x;
+    rip.userData.phase = i * 1.15;
+    registerAnimProp(rip);
+    egyptNorthGroup.add(rip);
+  }
+
+  // 3 Composite Wooden Nile Felucca Sailboats with Lateen Sails
+  const buildFelucca = (fx: number, fz: number, drift: number, phase: number, speed: number) => {
+    const boat = new THREE.Group();
+    boat.name = 'nileBoat';
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.72, 2.0), feluccaHullMat);
+    hull.position.y = 0.24;
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(1.12, 2.1, 4), feluccaHullMat);
+    bow.rotation.z = -Math.PI / 2;
+    bow.rotation.x = Math.PI / 4;
+    bow.scale.set(0.65, 1, 1.0);
+    bow.position.set(3.55, 0.34, 0);
+    const stern = new THREE.Mesh(new THREE.ConeGeometry(1.05, 1.5, 4), feluccaHullMat);
+    stern.rotation.z = Math.PI / 2;
+    stern.rotation.x = Math.PI / 4;
+    stern.scale.set(0.6, 1, 0.95);
+    stern.position.set(-3.2, 0.34, 0);
+    const gunwale = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.16, 2.16), feluccaTrimMat);
+    gunwale.position.y = 0.62;
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.14, 1.75), egyptAwningRed);
+    canopy.position.set(-1.3, 1.48, 0);
+    for (const px of [-2.05, -0.55]) {
+      for (const pz of [-0.75, 0.75]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 5), feluccaHullMat);
+        post.position.set(px, 1.04, pz);
+        boat.add(post);
+      }
+    }
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 5.2, 6), feluccaHullMat);
+    mast.position.set(0.7, 3.0, 0);
+    const yard = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 5.6, 5), feluccaHullMat);
+    yard.position.set(0.95, 4.1, 0.05);
+    yard.rotation.z = -0.68;
+    const sailGeo = new THREE.BufferGeometry();
+    sailGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        new Float32Array([
+          -1.0, 2.0, 0.08,
+          2.6, 5.5, 0.12,
+          2.2, 1.85, 0.52,
+        ]),
+        3
+      )
+    );
+    sailGeo.computeVertexNormals();
+    disposableGeos.push(sailGeo);
+    const sail = new THREE.Mesh(sailGeo, feluccaSailMat);
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.28, 0.05), egyptGoldMat);
+    flag.position.set(0.32, 5.5, 0);
+    boat.add(hull, bow, stern, gunwale, canopy, mast, yard, sail, flag);
+    // Merge static hull/mast/canopy meshes inside each boat into minimal draw calls
+    disposableGeos.push(...mergeStaticChildrenByMaterial(boat, undefined, true));
+    boat.position.set(fx, -0.05, fz);
+    boat.userData.baseX = fx;
+    boat.userData.baseY = -0.05;
+    boat.userData.drift = drift;
+    boat.userData.phase = phase;
+    boat.userData.speed = speed;
+    registerAnimProp(boat);
+    egyptNorthGroup.add(boat);
+  };
+  buildFelucca(76, -546, 18, 0.2, 0.12);
+  buildFelucca(196, -545, 22, 2.1, 0.1);
+  buildFelucca(134, -550.5, 16, 4.0, 0.14);
+
+  // Twin Arched Stone Nile Bridges (west & east of Egypt, spanning z:-552..-536)
+  const buildNileBridgeArch = (bx: number) => {
+    const bg = new THREE.Group();
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(10.4, 0.45, 16.5), egyptStoneMat);
+    deck.position.set(bx, 0.12, -544);
+    bg.add(deck);
+    for (const sx of [-5.0, 5.0]) {
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.05, 16.5), egyptDarkTrimMat);
+      parapet.position.set(bx + sx, 0.78, -544);
+      bg.add(parapet);
+      for (const pz of [-551.8, -544, -536.2]) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.85, 1.1), egyptStoneMat);
+        pillar.position.set(bx + sx, 1.15, pz);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.75, 0.75, 4), egyptGoldMat);
+        cap.rotation.y = Math.PI / 4;
+        cap.position.set(bx + sx, 2.45, pz);
+        bg.add(pillar, cap);
+      }
+    }
+    egyptNorthGroup.add(bg);
+  };
+  buildNileBridgeArch(37);
+  buildNileBridgeArch(249);
+
+  // Composite Date Palms (curved segmented trunk + swaying radial frond canopy)
+  const palmSegGeo = new THREE.CylinderGeometry(0.22, 0.3, 1.55, 6);
+  const palmFrondGeo = new THREE.ConeGeometry(0.55, 3.3, 4);
+  palmFrondGeo.scale(1.0, 1.0, 0.22);
+  palmFrondGeo.translate(0, 1.65, 0);
+  disposableGeos.push(palmSegGeo, palmFrondGeo);
+  const addDatePalm = (px: number, pz: number, scale = 1.0, phase = 0) => {
+    const leanX = Math.sin(phase) * 0.28;
+    const leanZ = Math.cos(phase * 1.3) * 0.22;
+    const trunkGroup = new THREE.Group();
+    trunkGroup.position.set(px, 0, pz);
+    let cx = 0;
+    let cy = 0.7;
+    let cz = 0;
+    const segs = quality === 'low' ? 3 : 4;
+    for (let s = 0; s < segs; s++) {
+      const seg = new THREE.Mesh(palmSegGeo, palmTrunkMat);
+      seg.position.set(cx, cy, cz);
+      seg.rotation.z = -leanX * 0.25 * (s + 1) * 0.45;
+      seg.rotation.x = leanZ * 0.25 * (s + 1) * 0.45;
+      seg.scale.setScalar(scale * (1 - s * 0.08));
+      trunkGroup.add(seg);
+      cx += leanX * 0.38 * scale;
+      cz += leanZ * 0.38 * scale;
+      cy += 1.25 * scale;
+    }
+    const palmParent = egyptChunkForZ(pz);
+    palmParent.add(trunkGroup);
+
+    // Swaying crown registered separately so trunk stays merged & crisp, parented to spatial chunk for culling
+    const crown = new THREE.Group();
+    crown.name = 'palmSway';
+    crown.position.set(px + cx, cy - 0.1 * scale, pz + cz);
+    crown.userData.phase = phase;
+    const frondCount = quality === 'low' ? 5 : 7;
+    for (let f = 0; f < frondCount; f++) {
+      const a = (f / frondCount) * Math.PI * 2 + phase * 0.3;
+      const frond = new THREE.Mesh(palmFrondGeo, palmFrondMat);
+      frond.scale.setScalar(scale);
+      frond.rotation.y = a;
+      frond.rotation.x = 1.12 + (f % 2) * 0.18;
+      crown.add(frond);
+    }
+    // Merge all fronds in a palm crown into ONE draw call!
+    disposableGeos.push(...mergeStaticChildrenByMaterial(crown, undefined, true));
+    registerAnimProp(crown);
+    palmParent.add(crown);
+  };
+  const palmGroves: [number, number, number][] = [
+    // Nile South & North Banks outside Egypt walls
+    [16, -533, 1.05], [26, -531, 0.95], [46, -532, 1.08], [244, -531, 1.0],
+    [258, -533, 1.12], [272, -532, 0.92], [282, -534, 1.02],
+    // Oasis clusters
+    [231, -172, 1.05], [249, -168, 0.95], [181, -267, 1.0], [204, -271, 0.98],
+    [186, -275, 0.92], [243, -175, 0.9],
+    // Royal Harbor accents
+    [104, -522, 0.96], [170, -522, 0.96],
+  ];
+  for (let i = 0; i < palmGroves.length; i++) {
+    const [gx, gz, sc] = palmGroves[i];
+    addDatePalm(gx, gz, sc, i * 0.91);
+  }
+
+  // 3 Monumental Stepped Pyramids with Golden Pyramidion Capstones
+  const addMonumentPyramid = (cx: number, cz: number, baseSize: number, tiers: number) => {
+    const pg = new THREE.Group();
+    let curSize = baseSize;
+    let curY = 0;
+    const tierH = (baseSize * 0.56) / tiers;
+    for (let t = 0; t < tiers; t++) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(curSize, tierH + 0.12, curSize),
+        t % 2 === 0 ? pyramidMat : pyramidStepMat
+      );
+      m.position.set(cx, curY + tierH * 0.5, cz);
+      pg.add(m);
+      curY += tierH;
+      curSize *= 0.84;
+    }
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(curSize * 0.68, tierH * 1.9, 4), egyptGoldMat);
+    cap.rotation.y = Math.PI / 4;
+    cap.position.set(cx, curY + tierH * 0.9, cz);
+    pg.add(cap);
+    // Entrance vestibule frame on south face
+    const portalFrame = new THREE.Mesh(new THREE.BoxGeometry(5.6, 5.2, 3.2), egyptDarkTrimMat);
+    portalFrame.position.set(cx, 2.6, cz + baseSize * 0.5 + 0.6);
+    const portalVoid = new THREE.Mesh(new THREE.BoxGeometry(3.1, 3.8, 3.35), libs.darkIron);
+    portalVoid.position.set(cx, 1.9, cz + baseSize * 0.5 + 0.68);
+    pg.add(portalFrame, portalVoid);
+    egyptNorthGroup.add(pg);
+  };
+  addMonumentPyramid(324, -464, 42, quality === 'low' ? 6 : 9); // Great Pyramid of Horus
+  addMonumentPyramid(-24, -464, 34, quality === 'low' ? 5 : 7); // Middle Pyramid of Anubis
+  addMonumentPyramid(408, -444, 26, quality === 'low' ? 4 : 6); // Twin Sun Pyramid
+
+  // Great Desert Sphinx (framing caravan approach east of Egypt)
+  const addGreatSphinx = (sx: number, sz: number) => {
+    const sp = new THREE.Group();
+    sp.position.set(sx, 0, sz);
+    // Stepped sandstone pedestal
+    const base = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.85, 22.0), egyptDarkTrimMat);
+    base.position.set(0, 0.425, 0);
+    // Recumbent lion torso & haunches
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.4, 12.0), sphinxBodyMat);
+    torso.position.set(0, 3.0, -2.0);
+    const backSlope = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.4, 4.6), sphinxBodyMat);
+    backSlope.position.set(0, 2.5, -7.2);
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(6.4, 5.0, 4.2), sphinxBodyMat);
+    chest.position.set(0, 3.4, 3.8);
+    // Twin outstretched front paws
+    for (const px of [-2.4, 2.4]) {
+      const paw = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.65, 7.6), sphinxBodyMat);
+      paw.position.set(px, 1.65, 7.2);
+      const claw = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.9, 1.6), egyptDarkTrimMat);
+      claw.position.set(px, 1.25, 10.6);
+      sp.add(paw, claw);
+    }
+    // Royal nemes striped headdress & sculpted head
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(4.0, 2.0, 3.2), sphinxBodyMat);
+    neck.position.set(0, 6.2, 3.9);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.2, 3.2), sphinxBodyMat);
+    head.position.set(0, 8.2, 4.3);
+    const nemesTop = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.6, 4.4), egyptLapisMat);
+    nemesTop.position.set(0, 9.7, 3.8);
+    const nemesLeft = new THREE.Mesh(new THREE.BoxGeometry(1.15, 4.6, 2.4), egyptLapisMat);
+    nemesLeft.position.set(-2.45, 7.6, 3.7);
+    const nemesRight = nemesLeft.clone();
+    nemesRight.position.x = 2.45;
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.55, 2.8), egyptGoldMat);
+    collar.position.set(0, 5.8, 4.4);
+    const uraeus = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.15, 5), egyptGoldMat);
+    uraeus.position.set(0, 10.6, 5.65);
+    const eyeGeo = new THREE.BoxGeometry(0.55, 0.25, 0.25);
+    disposableGeos.push(eyeGeo);
+    const eyeL = new THREE.Mesh(eyeGeo, egyptLapisMat);
+    eyeL.position.set(-0.85, 8.65, 5.92);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.85;
+    sp.add(base, torso, backSlope, chest, neck, head, nemesTop, nemesLeft, nemesRight, collar, uraeus, eyeL, eyeR);
+    egyptNorthGroup.add(sp);
+  };
+  addGreatSphinx(264, -424);
+
+  // Ancient Fallen Sandstone Colonnades, Obelisks & Ruined Arches
+  const addObelisk = (ox: number, oz: number, h = 9.5, broken = false) => {
+    const ob = new THREE.Group();
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.2, 2.6), egyptDarkTrimMat);
+    plinth.position.set(ox, 0.6, oz);
+    const shaftH = broken ? h * 0.58 : h;
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(1.5, shaftH, 1.5), ruinStoneMat);
+    shaft.position.set(ox, 1.2 + shaftH * 0.5, oz);
+    ob.add(plinth, shaft);
+    if (!broken) {
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.08, 1.8, 4), egyptGoldMat);
+      cap.rotation.y = Math.PI / 4;
+      cap.position.set(ox, 1.2 + shaftH + 0.9, oz);
+      ob.add(cap);
+    } else {
+      const fallen = new THREE.Mesh(new THREE.BoxGeometry(1.4, h * 0.36, 1.4), ruinStoneMat);
+      fallen.position.set(ox + 2.6, 0.72, oz + 0.8);
+      fallen.rotation.z = Math.PI / 2 - 0.08;
+      fallen.rotation.y = 0.35;
+      ob.add(fallen);
+    }
+    egyptChunkForZ(oz).add(ob);
+  };
+  addObelisk(112, -168, 9.2, false);
+  addObelisk(286, -246, 10.0, true);
+  addObelisk(132, -324, 9.8, false);
+  addObelisk(298, -422, 11.2, false);
+  addObelisk(232, -422, 11.2, false);
+  addObelisk(368, -464, 10.5, true);
+  addObelisk(20, -464, 10.2, false);
+
+  // Ruined sandstone colonnade pillars (Terrace 2 & 3 ruins)
+  const colonnadeSpots: [number, number, number][] = [
+    [90, -276, 4.8], [96, -276, 3.2], [102, -276, 5.2], [108, -276, 2.4],
+    [126, -320, 5.4], [138, -320, 3.8], [126, -328, 4.2], [138, -328, 5.6],
+    [396, -264, 4.6], [406, -264, 3.4], [396, -274, 2.9], [406, -274, 4.8],
+  ];
+  for (const [rx, rz, rh] of colonnadeSpots) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.78, rh, 8), ruinStoneMat);
+    col.position.set(rx, rh * 0.5, rz);
+    egyptChunkForZ(rz).add(col);
+  }
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.9, 1.5), egyptDarkTrimMat);
+  lintel.position.set(132, 5.8, -328);
+  egyptMidGroup.add(lintel);
+
+  // Rolling Golden Sand Dune Ridges across the Great North Desert
+  const duneGeo = new THREE.SphereGeometry(1, 10, 6);
+  disposableGeos.push(duneGeo);
+  const dunes: [number, number, number, number, number, number][] = [
+    [164, -184, 18, 3.2, 8, 0.2], [296, -192, 22, 3.8, 9, -0.15],
+    [40, -238, 16, 2.9, 7, 0.3], [360, -242, 20, 3.6, 8, -0.25],
+    [22, -318, 22, 3.4, 9, 0.12], [272, -328, 24, 4.1, 10, -0.18],
+    [-82, -398, 26, 4.5, 11, 0.22], [396, -392, 22, 3.9, 9, -0.12],
+    [462, -492, 28, 4.8, 12, 0.16], [-72, -502, 26, 4.2, 11, -0.2],
+  ];
+  const duneLimit = quality === 'low' ? 6 : dunes.length;
+  for (let i = 0; i < duneLimit; i++) {
+    const [dx, dz, sx, sy, sz, ry] = dunes[i];
+    const dm = new THREE.Mesh(duneGeo, duneMat);
+    dm.scale.set(sx, sy, sz);
+    dm.position.set(dx, -0.6, dz);
+    dm.rotation.y = ry;
+    egyptChunkForZ(dz).add(dm);
+  }
+
+  // Shared Flame Instances (Watchtower beacons + Street lantern flames + Road campfires = 1 single draw call!)
+  const flameEntries: { x: number; y: number; z: number; scale: number }[] = [];
+
+  // Part 3: Road to Egypt Living Scenery (camps, ruined watchtowers, abandoned caravans, Rest Oasis, instanced dunes/rocks/dead trees/skeletons)
+  {
+    const boneMat = libs.weatheredBoneMat;
+    const roadDummy = new THREE.Object3D();
+
+    // Instanced weathered desert boulders flanking the winding trail
+    const boulderCoords: [number, number, number][] = [
+      [52, -168, 1.3], [96, -152, 1.5], [140, -169, 1.8], [220, -150, 1.4],
+      [278, -168, 1.9], [344, -150, 1.6], [420, -168, 2.1], [472, -184, 1.7],
+      [488, -214, 1.9], [442, -264, 1.6], [368, -248, 1.8], [250, -266, 1.4],
+      [158, -248, 1.7], [58, -266, 1.5], [-20, -248, 1.9], [-92, -278, 2.0],
+      [-76, -326, 1.5], [10, -348, 1.7], [96, -328, 1.6], [190, -350, 2.0],
+      [284, -328, 1.8], [388, -352, 1.6], [268, -404, 1.7], [196, -388, 1.5],
+    ];
+    const boulderGeo = new THREE.DodecahedronGeometry(1.0, 0);
+    disposableGeos.push(boulderGeo);
+    const boulderInst = new THREE.InstancedMesh(boulderGeo, ruinStoneMat, boulderCoords.length);
+    for (let i = 0; i < boulderCoords.length; i++) {
+      const [bx, bz, sc] = boulderCoords[i];
+      roadDummy.position.set(bx, sc * 0.42, bz);
+      roadDummy.rotation.set(i * 0.4, i * 1.1, 0);
+      roadDummy.scale.set(sc * 1.25, sc * 0.72, sc * 1.0);
+      roadDummy.updateMatrix();
+      boulderInst.setMatrixAt(i, roadDummy.matrix);
+    }
+    boulderInst.instanceMatrix.needsUpdate = true;
+    boulderInst.computeBoundingSphere();
+    egyptArchGroup.add(boulderInst);
+
+    // Instanced bleached dead acacia trees along the trail
+    const deadTreeCoords: [number, number][] = [
+      [62, -168], [134, -152], [238, -168], [326, -150], [456, -168],
+      [488, -238], [392, -264], [218, -248], [94, -264], [14, -264],
+      [-92, -304], [42, -348], [212, -328], [352, -348], [296, -404],
+    ];
+    const trunkGeo = new THREE.CylinderGeometry(0.11, 0.24, 3.2, 5);
+    const branchGeo = new THREE.CylinderGeometry(0.06, 0.11, 1.6, 4);
+    disposableGeos.push(trunkGeo, branchGeo);
+    const deadTrunkInst = new THREE.InstancedMesh(trunkGeo, palmTrunkMat, deadTreeCoords.length);
+    const deadBranchInst = new THREE.InstancedMesh(branchGeo, palmTrunkMat, deadTreeCoords.length * 2);
+    for (let i = 0; i < deadTreeCoords.length; i++) {
+      const [tx, tz] = deadTreeCoords[i];
+      const ry = i * 1.37;
+      roadDummy.position.set(tx, 1.5, tz);
+      roadDummy.rotation.set(0.08 * ((i % 3) - 1), ry, 0.1 * ((i % 2) ? 1 : -1));
+      roadDummy.scale.set(1, 0.85 + (i % 3) * 0.18, 1);
+      roadDummy.updateMatrix();
+      deadTrunkInst.setMatrixAt(i, roadDummy.matrix);
+
+      for (let b = 0; b < 2; b++) {
+        roadDummy.position.set(tx + Math.cos(ry + b * 2.4) * 0.45, 2.35 + b * 0.35, tz + Math.sin(ry + b * 2.4) * 0.45);
+        roadDummy.rotation.set(0.65, ry + b * 2.4, b === 0 ? 0.65 : -0.65);
+        roadDummy.scale.set(1, 1, 1);
+        roadDummy.updateMatrix();
+        deadBranchInst.setMatrixAt(i * 2 + b, roadDummy.matrix);
+      }
+    }
+    deadTrunkInst.instanceMatrix.needsUpdate = true;
+    deadBranchInst.instanceMatrix.needsUpdate = true;
+    deadTrunkInst.computeBoundingSphere();
+    deadBranchInst.computeBoundingSphere();
+    egyptArchGroup.add(deadTrunkInst, deadBranchInst);
+
+    // Instanced sun-bleached skeleton remains (ribcage arcs + skulls) along the Bone Gorge & passes
+    const boneCoords: [number, number][] = [
+      [88, -166], [198, -153], [292, -165], [474, -206], [428, -262],
+      [274, -249], [102, -264], [-78, -296], [76, -346], [262, -332],
+      [374, -372], [218, -402],
+    ];
+    const ribGeo = new THREE.TorusGeometry(0.46, 0.06, 4, 8, Math.PI);
+    const skullGeo = new THREE.SphereGeometry(0.22, 6, 5);
+    disposableGeos.push(ribGeo, skullGeo);
+    const ribInst = new THREE.InstancedMesh(ribGeo, boneMat, boneCoords.length * 3);
+    const skullInst = new THREE.InstancedMesh(skullGeo, boneMat, boneCoords.length);
+    for (let i = 0; i < boneCoords.length; i++) {
+      const [kx, kz] = boneCoords[i];
+      const ry = i * 0.92;
+      for (let r = 0; r < 3; r++) {
+        roadDummy.position.set(kx + Math.cos(ry) * (r * 0.34), 0.14, kz + Math.sin(ry) * (r * 0.34));
+        roadDummy.rotation.set(0, ry + Math.PI / 2, 0);
+        roadDummy.scale.set(1, 0.85, 1);
+        roadDummy.updateMatrix();
+        ribInst.setMatrixAt(i * 3 + r, roadDummy.matrix);
+      }
+      roadDummy.position.set(kx + Math.cos(ry) * 1.15, 0.18, kz + Math.sin(ry) * 1.15);
+      roadDummy.rotation.set(0.15, ry, 0);
+      roadDummy.scale.set(1.15, 0.85, 0.9);
+      roadDummy.updateMatrix();
+      skullInst.setMatrixAt(i, roadDummy.matrix);
+    }
+    ribInst.instanceMatrix.needsUpdate = true;
+    skullInst.instanceMatrix.needsUpdate = true;
+    ribInst.computeBoundingSphere();
+    skullInst.computeBoundingSphere();
+    egyptArchGroup.add(ribInst, skullInst);
+
+    // Helper: Raider Camp with campfire, rock ring & canvas tents
+    const addRaiderCamp = (cx: number, cz: number) => {
+      const cg = new THREE.Group();
+      cg.position.set(cx, 0, cz);
+      const pit = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.18, 6, 9), ruinStoneMat);
+      pit.rotation.x = Math.PI / 2;
+      pit.position.y = 0.14;
+      cg.add(pit);
+      for (const [tx, tz, ry] of [[-4.2, 2.2, 0.5], [4.0, 2.4, -0.5]] as [number, number, number][]) {
+        const tent = new THREE.Mesh(new THREE.ConeGeometry(2.1, 2.35, 4), egyptAwningRed);
+        tent.position.set(tx, 1.18, tz);
+        tent.rotation.y = ry + Math.PI / 4;
+        cg.add(tent);
+      }
+      egyptChunkForZ(cz).add(cg);
+      flameEntries.push({ x: cx, y: 0.55, z: cz, scale: 1.45 });
+      torchPositionsByFloor[0].push(new THREE.Vector3(cx, 1.25, cz));
+    };
+    addRaiderCamp(169, -147);
+    addRaiderCamp(33, -241);
+
+    // Helper: Ruined Watchtower
+    const addRuinedWatchtower = (wx: number, wz: number) => {
+      const tg = new THREE.Group();
+      tg.position.set(wx, 0, wz);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.2, 5.6), egyptDarkTrimMat);
+      base.position.y = 0.6;
+      const wallA = new THREE.Mesh(new THREE.BoxGeometry(1.1, 5.4, 4.6), ruinStoneMat);
+      wallA.position.set(-2.2, 3.2, 0);
+      const wallB = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 4.2), ruinStoneMat);
+      wallB.position.set(2.2, 2.3, 0.2);
+      const rubble = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 1.8), egyptStoneMat);
+      rubble.position.set(0.4, 0.45, 2.9);
+      rubble.rotation.y = 0.4;
+      tg.add(base, wallA, wallB, rubble);
+      egyptChunkForZ(wz).add(tg);
+    };
+    addRuinedWatchtower(385, -145);
+    addRuinedWatchtower(57, -321);
+
+    // Helper: Abandoned Caravan Wreck
+    const addCaravanWreck = (vx: number, vz: number, rotY: number) => {
+      const vg = new THREE.Group();
+      vg.position.set(vx, 0, vz);
+      vg.rotation.y = rotY;
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.36, 1.9), feluccaHullMat);
+      bed.position.set(0, 0.65, 0);
+      bed.rotation.z = 0.12;
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.14, 5, 8, Math.PI), feluccaSailMat);
+      arch.position.set(-0.9, 0.95, 0);
+      arch.rotation.y = Math.PI / 2;
+      const wheel1 = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.16, 8), libs.worldTimber);
+      wheel1.rotation.x = Math.PI / 2;
+      wheel1.position.set(-1.1, 0.48, 1.12);
+      const wheel2 = wheel1.clone();
+      wheel2.position.set(1.3, 0.1, -1.2);
+      wheel2.rotation.x = 0.22;
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.72, 0.95), libs.worldTimber);
+      crate.position.set(2.3, 0.36, 0.5);
+      crate.rotation.y = 0.5;
+      vg.add(bed, arch, wheel1, wheel2, crate);
+      egyptChunkForZ(vz).add(vg);
+    };
+    addCaravanWreck(301, -149, 0.35);
+    addCaravanWreck(317, -352, -0.45);
+
+    // Rest Oasis shelter canopies & extra palms
+    for (const [ox, oz] of [[121, -247], [129, -247]] as [number, number][]) {
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 2.8), egyptLapisMat);
+      canopy.position.set(ox, 2.55, oz);
+      egyptMidGroup.add(canopy);
+      for (const px of [-1.45, 1.45]) {
+        for (const pz of [-1.15, 1.15]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.55, 5), libs.worldTimber);
+          post.position.set(ox + px, 1.275, oz + pz);
+          egyptMidGroup.add(post);
+        }
+      }
+    }
+    addDatePalm(116, -244, 1.05, 0.4);
+    addDatePalm(133, -244, 1.0, 1.7);
+    addDatePalm(116, -236, 0.92, 2.5);
+    addDatePalm(133, -236, 0.98, 3.8);
+    flameEntries.push({ x: 125, y: 0.52, z: -246, scale: 1.15 });
+  }
+
 
   // Central Fountain (Eldoria), Solis Fountain (Port Solis), and Aetherport Celestial Fountain
   const addFountainAt = (fx: number, fz: number, style: CityArchStyle) => {
@@ -2809,9 +4341,6 @@ export function buildFantasyWorld(
   addFountainAt(0, 0, 'eldoria');
   addFountainAt(178, 0, 'solis');
   addFountainAt(399, -1, 'aetherport');
-
-  // Shared Flame Instances (Watchtower beacons + Street lantern flames = 1 single draw call!)
-  const flameEntries: { x: number; y: number; z: number; scale: number }[] = [];
 
   // Corner Citadel Watchtowers (Eldoria + Port Solis + Aetherport) wrapped in 3-level LOD
   const towerCoords: [number, number][] = [
@@ -3443,12 +4972,63 @@ export function buildFantasyWorld(
       scale: 0.78,
     });
     torchPositionsByFloor[0].push(new THREE.Vector3(tx, ty + 2.65, tz));
+    lanternPools.push({ x: tx + 0.4 * sinR, y: ty + 0.055, z: tz + 0.4 * cosR, radius: 5.4 });
   }
   lPlinthInst.instanceMatrix.needsUpdate = true;
   lIronInst.instanceMatrix.needsUpdate = true;
   lPlinthInst.computeBoundingSphere();
   lIronInst.computeBoundingSphere();
   floorGroups[0].add(lPlinthInst, lIronInst);
+
+  // Part (b) & (c) Additive visual beautification for Eldoria, Egypt, and all other cities/regions (strictly non-colliding, instanced)
+  let lanternPoolMat: THREE.MeshBasicMaterial | undefined;
+  try {
+    populateEldoriaBeautification(staticArchGroup, quality, disposableGeos, disposableMats);
+    if (egyptPack) {
+      populateEgyptBeautification(
+        egyptNorthGroup,
+        egyptPack,
+        egyptGoldMat,
+        egyptDarkTrimMat,
+        quality,
+        flameEntries,
+        lanternPools,
+        registerAnimProp,
+        disposableGeos,
+        disposableMats
+      );
+    }
+    populateOtherRegionsBeautification(
+      {
+        solis: solisArchGroup,
+        aether: aetherArchGroup,
+        harbor: harborArchGroup,
+        darkwood: darkwoodArchGroup,
+        far: farArchGroup,
+      },
+      egyptPack,
+      egyptGoldMat,
+      egyptDarkTrimMat,
+      quality,
+      flameEntries,
+      lanternPools,
+      registerAnimProp,
+      disposableGeos,
+      disposableMats
+    );
+    const poolMap = egyptPack?.lanternPoolMap ?? (() => {
+      const fallbackTex = createCaveGlowPoolTexture();
+      disposableTexs.push(fallbackTex);
+      return fallbackTex;
+    })();
+    const poolBundle = buildLanternGlowPools(lanternPools, poolMap, disposableGeos, disposableMats);
+    if (poolBundle) {
+      floorGroups[0].add(poolBundle.mesh);
+      lanternPoolMat = poolBundle.mat;
+    }
+  } catch (err) {
+    console.warn('Skipped world beautification props:', err);
+  }
 
   // Single InstancedMesh for ALL watchtower + street lantern flames (1 draw call total!)
   let instancedFlames: InstancedFlamesBundle | undefined;
@@ -3470,35 +5050,7 @@ export function buildFantasyWorld(
     instancedFlames = { mesh: flameMesh, entries: flameEntries };
   }
 
-  // Spawn All World NPCs from WORLD_NPCS (merged static submeshes + shared contact shadows)
-  for (const npc of WORLD_NPCS) {
-    const role = npcIdToRole(npc.id);
-    const npcRig = createNpcModel(role, libs, npc.id, true);
-    const ny = tileElevationY(npc.x, npc.z, npc.floor);
-    npcRig.group.position.set(npc.x, ny, npc.z);
-    npcRig.group.rotation.y = npcRotationForId(npc.id);
-    const marker = npcRig.group.getObjectByName('npcMarker');
-    if (marker) {
-      marker.userData.baseY = marker.position.y;
-      animatedProps.push(marker);
-    }
-    disposableGeos.push(
-      ...mergeStaticChildrenByMaterial(
-        npcRig.group,
-        marker ? new Set([marker]) : undefined,
-        true
-      )
-    );
-    floorGroups[npc.floor].add(npcRig.group);
-    npcHitProxies.push(npcRig.hitProxy);
-    npcRigs.push({
-      group: npcRig.group,
-      hitProxy: npcRig.hitProxy,
-      x: npc.x,
-      z: npc.z,
-      floor: npc.floor,
-    });
-  }
+  // Surface NPCs already spawned by ensureFloorBuilt(0); underground NPCs spawn lazily per floor.
 
   trackDynamicMaterialsIn(staticArchGroup);
   trackDynamicMaterialsIn(farArchGroup);
@@ -3506,6 +5058,7 @@ export function buildFantasyWorld(
   trackDynamicMaterialsIn(solisArchGroup);
   trackDynamicMaterialsIn(aetherArchGroup);
   trackDynamicMaterialsIn(darkwoodArchGroup);
+  trackDynamicMaterialsIn(egyptArchGroup);
 
   disposableGeos.push(...mergeStaticChildrenByMaterial(staticArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(farArchGroup, skipStaticMerge, true));
@@ -3513,13 +5066,18 @@ export function buildFantasyWorld(
   disposableGeos.push(...mergeStaticChildrenByMaterial(solisArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(aetherArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(darkwoodArchGroup, skipStaticMerge, true));
+  disposableGeos.push(...mergeStaticChildrenByMaterial(egyptSouthGroup, skipStaticMerge, true));
+  disposableGeos.push(...mergeStaticChildrenByMaterial(egyptMidGroup, skipStaticMerge, true));
+  disposableGeos.push(...mergeStaticChildrenByMaterial(egyptNorthGroup, skipStaticMerge, true));
+  disposableGeos.push(...mergeStaticChildrenByMaterial(egyptArchGroup, skipStaticMerge, true));
   collidableMeshesByFloor[0].push(
     staticArchGroup,
     farArchGroup,
     harborArchGroup,
     solisArchGroup,
     aetherArchGroup,
-    darkwoodArchGroup
+    darkwoodArchGroup,
+    egyptArchGroup
   );
   torchPositions.push(...torchPositionsByFloor[0]);
 
@@ -3536,19 +5094,15 @@ export function buildFantasyWorld(
   disposableGeos.push(groundPlaneGeo);
   disposableMats.push(groundPlaneMat);
 
-  // Precompute world matrices once and freeze static scene-graph transforms (skipping animatedProps)
-  const animSet = new Set<THREE.Object3D>(animatedProps);
-  group.updateMatrixWorld(true);
-  group.traverse((obj) => {
-    if (!animSet.has(obj)) {
-      obj.updateMatrix();
-      obj.matrixAutoUpdate = false;
-    }
-  });
+  // Precompute world matrices once and freeze surface Floor 0 transforms (skipping animatedProps)
+  freezeFloorTransforms(floorGroups[0]);
 
   return {
     group,
     floorGroups,
+    chunksByFloor,
+    ensureFloorBuilt,
+    isFloorBuilt: (floorId: FloorId) => builtFloors.has(floorId),
     regionArchGroups: {
       static: staticArchGroup,
       far: farArchGroup,
@@ -3556,6 +5110,14 @@ export function buildFantasyWorld(
       solis: solisArchGroup,
       aether: aetherArchGroup,
       darkwood: darkwoodArchGroup,
+      egypt: egyptArchGroup,
+      egyptSouth: egyptSouthGroup,
+      egyptMid: egyptMidGroup,
+      egyptNorth: egyptNorthGroup,
+    },
+    setSecretPassageVisual: (id: string, open: boolean) => {
+      const m = secretPassageMeshes.get(id);
+      if (m) m.visible = !open;
     },
     collidableMeshesByFloor,
     npcHitProxies,
@@ -3566,6 +5128,8 @@ export function buildFantasyWorld(
     animatedProps,
     torchPositions,
     torchPositionsByFloor,
+    lanternPoolMat,
+    caveLampGroups,
     dispose: () => {
       const disposedSet = new Set<THREE.BufferGeometry>(disposableGeos);
       disposableGeos.forEach((g) => g.dispose());
@@ -3579,6 +5143,8 @@ export function buildFantasyWorld(
         }
       });
       disposableMats.forEach((m) => m.dispose());
+      disposableTexs.forEach((t) => t.dispose());
+      egyptPack?.dispose();
     },
   };
 }

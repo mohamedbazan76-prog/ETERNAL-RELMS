@@ -18,6 +18,7 @@ interface PotionQuickBarProps {
   selectedHudId: HudElementId | null;
   cooldownUntilMs: number;
   cooldownDurationMs: number;
+  queuedPotionId?: string | null;
   onSelectHudId: (id: HudElementId) => void;
   onBringToFront: (id: HudElementId) => void;
   onUpdateLayout: (id: HudElementId, patch: Partial<HudElementLayout>) => void;
@@ -39,12 +40,14 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
     selectedHudId,
     cooldownUntilMs,
     cooldownDurationMs,
+    queuedPotionId = null,
     onSelectHudId,
     onBringToFront,
     onUpdateLayout,
     onUsePotion,
   }) => {
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const lastTouchTriggerRef = React.useRef<Record<string, number>>({});
 
     useEffect(() => {
       const cur = Date.now();
@@ -77,7 +80,7 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
 
     const remMs = Math.max(0, cooldownUntilMs - nowMs);
     const onCooldown = remMs > 0;
-    const cdSecLabel = remMs >= 1000 ? `${(remMs / 1000).toFixed(1)}s` : `${(remMs / 1000).toFixed(1)}s`;
+    const cdSecLabel = `${(remMs / 1000).toFixed(1)}s`;
     const cdPct = onCooldown
       ? Math.min(100, Math.max(0, (remMs / Math.max(1, cooldownDurationMs)) * 100))
       : 0;
@@ -92,14 +95,17 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
           if (!layout || (!layout.visible && !editMode)) return null;
 
           const qty = quantities[itemId];
-          const size = layout.size ?? 50;
+          const size = Math.max(editMode ? 40 : 46, layout.size ?? 50);
           const isHealth = Boolean(def.healHp);
           const isGreater = itemId.startsWith('greater_');
           const levelLocked = Boolean(def.minLevel && character.level < def.minLevel);
           const isEmpty = qty <= 0;
+          const isQueued = queuedPotionId === itemId;
           const hiddenInLive = !layout.visible;
 
-          const borderAccent = isEmpty
+          const borderAccent = isQueued
+            ? 'border-amber-300 ring-2 ring-amber-400/70 bg-gradient-to-b from-[#33270f] to-[#1a1306] text-amber-100'
+            : isEmpty
             ? 'border-slate-700/80 bg-[#0d121a]/85 text-slate-400'
             : isHealth
             ? isGreater
@@ -126,19 +132,29 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
                 type="button"
                 data-testid={`potion-quick-${itemId}`}
                 aria-label={`${def.name} (${qty} remaining)`}
-                title={`${def.name} · ${def.description} · Remaining: ${qty}`}
-                disabled={!editMode && onCooldown}
+                title={`${def.name} · ${def.description} · Remaining: ${qty}${isQueued ? ' · Queued' : ''}`}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (editMode) return;
+                  if (e.pointerType !== 'mouse') {
+                    lastTouchTriggerRef.current[itemId] = Date.now();
+                    onUsePotion(itemId);
+                  }
+                }}
+                onTouchStart={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (editMode) {
                     onSelectHudId(hudId);
                     return;
                   }
+                  const lastTouch = lastTouchTriggerRef.current[itemId] || 0;
+                  if (Date.now() - lastTouch < 380) return;
                   onUsePotion(itemId);
                 }}
                 style={{ width: size, height: size }}
-                className={`relative flex flex-col items-center justify-center rounded-xl border-2 shadow-[0_6px_16px_rgba(0,0,0,0.65)] transition-transform active:scale-95 overflow-hidden ${borderAccent} ${
-                  (isEmpty || levelLocked) && !editMode ? 'opacity-65' : ''
+                className={`relative flex flex-col items-center justify-center rounded-xl border-2 shadow-[0_6px_16px_rgba(0,0,0,0.65)] transition-transform active:scale-95 overflow-hidden touch-manipulation select-none ${borderAccent} ${
+                  (isEmpty || levelLocked) && !editMode ? 'opacity-65' : onCooldown && !isQueued ? 'opacity-85' : ''
                 }`}
               >
                 <ItemIcon itemId={itemId} size={Math.max(22, Math.round(size * 0.56))} />
@@ -171,6 +187,13 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
                 {hiddenInLive && editMode && (
                   <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-slate-900/90 px-1 text-[7.5px] font-bold uppercase text-slate-300">
                     Hidden
+                  </span>
+                )}
+
+                {/* Queued Badge */}
+                {isQueued && !isEmpty && (
+                  <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-amber-500/95 px-1 py-px text-[7px] font-extrabold uppercase leading-none text-[#1a1102]">
+                    Next
                   </span>
                 )}
 

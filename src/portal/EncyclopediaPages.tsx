@@ -13,7 +13,8 @@ import {
 import type { AccountCharacterSummary, PublicCharacterProfile } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
-import { CreaturePortrait, PageBannerHeader } from './portalHelpers';
+import { MonsterPortrait } from '../components/MonsterPortrait';
+import { PageBannerHeader } from './portalHelpers';
 
 // ==================== CREATURES BESTIARY ====================
 export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
@@ -90,7 +91,7 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
                 className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4"
               >
                 <div className="flex items-start gap-4">
-                  <CreaturePortrait monster={m} size={68} />
+                  <MonsterPortrait monsterId={m.id} size={68} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="font-display text-lg font-bold text-[#fff7e6] truncate">
@@ -152,7 +153,9 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
                             <span className="truncate text-[#e6dfd1]">{def.name}</span>
                           </span>
                           <span className="font-mono-num text-[11px] text-[#c5a059] shrink-0">
-                            {Math.round(drop.chance * 100)}%
+                            {drop.chance * 100 < 10 && (drop.chance * 100) % 1 !== 0
+                              ? `${(drop.chance * 100).toFixed(1)}%`
+                              : `${Math.round(drop.chance * 100)}%`}
                           </span>
                         </button>
                       );

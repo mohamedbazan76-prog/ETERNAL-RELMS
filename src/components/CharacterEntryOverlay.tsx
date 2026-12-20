@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Flame, Leaf, Shield, Crosshair, LogIn, UserCheck, ChevronRight, ArrowLeft } from 'lucide-react';
+import { Flame, Leaf, Shield, Crosshair, LogIn, UserCheck, ChevronRight, ArrowLeft, Wifi, Zap } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   APPEARANCE_PRESETS,
@@ -8,10 +8,12 @@ import {
   type CharacterAppearance,
   type CharacterData,
   type CloakAccentId,
+  type GraphicsQuality,
   type HairColorId,
   type SkinToneId,
   type VocationId,
 } from '../shared/gameData';
+import type { TransportMode } from '../shared/reconnectPolicy';
 import type { AccountCharacterSummary } from '../shared/portalTypes';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -39,6 +41,10 @@ interface CharacterEntryOverlayProps {
   ) => void;
   onSelectAccountCharacter?: (charId: string) => void;
   onBackToWebsite?: () => void;
+  onOpenConnectionTest?: () => void;
+  graphicsQuality?: GraphicsQuality;
+  onEnableLowGraphics?: () => void;
+  rtMode?: TransportMode;
   authError: string | null;
 }
 
@@ -67,6 +73,10 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   onEnterWorld,
   onSelectAccountCharacter,
   onBackToWebsite,
+  onOpenConnectionTest,
+  graphicsQuality,
+  onEnableLowGraphics,
+  rtMode,
   authError,
 }) => {
   const mergedCharacters = React.useMemo<AccountCharacterSummary[]>(() => {
@@ -248,7 +258,39 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          {onOpenConnectionTest && (
+            <button
+              type="button"
+              data-testid="entry-conn-test-btn"
+              onClick={onOpenConnectionTest}
+              title="Test Wi-Fi, Ping & HTTP Fallback"
+              className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-[#0b1320]/90 px-2.5 text-xs font-medium text-sky-200 shadow-lg transition-colors hover:border-[#c5a059]/70 hover:text-[#f6d365]"
+            >
+              <Wifi className="h-3.5 w-3.5 text-sky-300" />
+              <span className="hidden sm:inline">
+                {rtMode === 'http_fallback' ? 'Wi-Fi Fallback' : 'Conn Test'}
+              </span>
+            </button>
+          )}
+          {onEnableLowGraphics && (
+            <button
+              type="button"
+              data-testid="entry-low-graphics-btn"
+              onClick={onEnableLowGraphics}
+              title="Enable Low Graphics & Data-Saver Mode"
+              className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-lg transition-colors ${
+                graphicsQuality === 'low'
+                  ? 'border-emerald-500/60 bg-emerald-950/85 text-emerald-200'
+                  : 'border-slate-700/80 bg-[#0b1018]/90 text-slate-200 hover:border-[#c5a059]/70 hover:text-[#f6d365]'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5 text-amber-300" />
+              <span className="hidden sm:inline">
+                {graphicsQuality === 'low' ? 'Low GFX: On' : 'Low GFX'}
+              </span>
+            </button>
+          )}
           {onBackToWebsite && (
             <button
               type="button"
