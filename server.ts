@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { monitorEventLoopDelay } from 'perf_hooks';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -151,6 +152,8 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 let serverTickAvgMs = 0;
 let serverTickMaxMs = 0;
+let eventLoopLagMs = 0;
+let eventLoopLagMaxMs = 0;
 
 export interface VirtualHttpSocket {
   readyState: number;
@@ -218,11 +221,13 @@ interface ServerPlayer {
   lastRegenAt: number;
   lastSoulRegenAt: number;
   lastMoveAt: number;
+  moveCreditSec: number;
+  lastMoveAckSeq: number;
   clickMoveTimestamps: number[];
   dirtySync: boolean;
 }
 
-const CLICK_MOVE_RATE_LIMIT = 2; // max 2 click_move commands per second per player
+const CLICK_MOVE_RATE_LIMIT = 5; // max 5 click_move commands per second per player
 const CLICK_MOVE_WINDOW_MS = 1000;
 const MAX_CLICK_MOVE_ASTAR_NODES = 2400; // bounded A* cost per request
 
@@ -4269,6 +4274,7 @@ function serverTick() {
 
     for (const pl of players.values()) {
       if (pl.ws.readyState !== WebSocket.OPEN) continue;
+      if (!isVirtualHttpSocket(pl.ws) && pl.ws.bufferedAmount > 128 * 1024) continue;
       let alwaysIds: Set<string> | null = null;
       if (pl.targetId || pl.partyId) {
         alwaysIds = new Set<string>();
@@ -4522,6 +4528,9 @@ function handlePlayerDisconnect(leaving: ServerPlayer, expectedWs?: RealtimeSock
 }
 
 async function startServer() {
+  const eld = monitorEventLoopDelay({ resolution: 20 });
+  eld.enable();
+
   initMonsters();
   loadWorldStateSync();
   loadPortalStateSync();
@@ -4532,7 +4541,13 @@ async function startServer() {
   // Lightweight HTTP gzip compression middleware for JSON, JS, CSS, HTML & SVG assets (reduces mobile data by 65-80%)
   app.use((req, res, next) => {
     const acceptEnc = String(req.headers['accept-encoding'] || '');
-    if (!acceptEnc.includes('gzip') || req.method === 'HEAD' || req.path.startsWith('/ws')) {
+    if (
+      !acceptEnc.includes('gzip') ||
+      req.method === 'HEAD' ||
+      req.path.startsWith('/ws') ||
+      req.path === '/api/health' ||
+      req.path === '/api/rt/status'
+    ) {
       next();
       return;
     }
@@ -4595,7 +4610,7 @@ async function startServer() {
       if (body.length < 1024) {
         return origEnd(body, cb as never);
       }
-      zlib.gzip(body, { level: 5 }, (err, zipped) => {
+      zlib.gzip(body, { level: 1 }, (err, zipped) => {
         if (err || !zipped) {
           origEnd(body, cb as never);
           return;
@@ -4613,6 +4628,8 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const cfg = getWorldConfig();
+    const mem = process.memoryUsage();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: 'ok',
       worldName: cfg.worldName,
@@ -4624,6 +4641,11 @@ async function startServer() {
       serverTickRateHz: 10,
       avgServerTickMs: Number(serverTickAvgMs.toFixed(2)),
       maxServerTickMs: Number(serverTickMaxMs.toFixed(2)),
+      eventLoopLagMs: Number(eventLoopLagMs.toFixed(2)),
+      eventLoopLagMaxMs: Number(eventLoopLagMaxMs.toFixed(2)),
+      memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+      memoryHeapUsedMb: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+      runtime: process.env.K_SERVICE ? 'cloud-run' : 'local',
       serverTime: Date.now(),
     });
   });
@@ -4841,8 +4863,8 @@ export class ErrorOverlay {}
   const wss = new WebSocketServer({
     noServer: true,
     perMessageDeflate: {
-      zlibDeflateOptions: { chunkSize: 1024, memLevel: 7, level: 3 },
-      threshold: 256,
+      zlibDeflateOptions: { chunkSize: 1024, memLevel: 7, level: 1 },
+      threshold: 1024,
     },
   });
 
@@ -4852,6 +4874,8 @@ export class ErrorOverlay {}
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
+    } else {
+      socket.destroy();
     }
   });
 
@@ -5048,6 +5072,8 @@ export class ErrorOverlay {}
         prevConn.char.feedSeconds = DEFAULT_INITIAL_FEED_SECONDS;
       }
       prevConn.aoiTracker = createAoiTracker(prevConn.x, prevConn.z, prevConn.floor);
+      prevConn.lastMoveAt = nowJoin;
+      prevConn.moveCreditSec = 0.35;
       sp = prevConn;
       if (isVirtualHttpSocket(ws)) {
         // point outbox directly to caller's array via sendObj binding
@@ -5130,6 +5156,8 @@ export class ErrorOverlay {}
         lastRegenAt: nowJoin,
         lastSoulRegenAt: nowJoin,
         lastMoveAt: nowJoin,
+        moveCreditSec: 0.35,
+        lastMoveAckSeq: 0,
         clickMoveTimestamps: [],
         dirtySync: false,
       };
@@ -5221,6 +5249,9 @@ export class ErrorOverlay {}
             type: 'pong',
             clientTime: typeof msg.clientTime === 'number' ? msg.clientTime : Date.now(),
             serverTime: Date.now(),
+            serverTickAvgMs: Number(serverTickAvgMs.toFixed(2)),
+            eventLoopLagMs: Number(eventLoopLagMs.toFixed(2)),
+            lastMoveAckSeq: p.lastMoveAckSeq,
           });
           break;
         }
@@ -5228,8 +5259,10 @@ export class ErrorOverlay {}
           const tx = Number(msg.x);
           const tz = Number(msg.z);
           const rotY = Number(msg.rotY);
+          const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? Math.floor(msg.seq) : 0;
           const isManualMoving = Boolean(msg.moving);
           if (!Number.isFinite(tx) || !Number.isFinite(tz)) return;
+          if (seq > p.lastMoveAckSeq) p.lastMoveAckSeq = seq;
 
           // Only override server A* paths when player actively moves manually
           if (isManualMoving) {
@@ -5243,25 +5276,32 @@ export class ErrorOverlay {}
             p.followSuspended = false;
             p.manualMovePauseUntil = now + 220; // Brief chase-path pause so manual input feels responsive without canceling attacks
 
-            const elapsedSec = Math.min(0.35, Math.max(0.05, (now - p.lastMoveAt) / 1000));
+            const dtWallSec = Math.max(0, (now - p.lastMoveAt) / 1000);
             p.lastMoveAt = now;
+            // Leaky-bucket movement credit absorbs network jitter bunching/delays without allowing speedhacks
+            p.moveCreditSec = Math.min(0.55, p.moveCreditSec + Math.min(0.55, dtWallSec));
             const hasHaste = p.hasteUntil > now || p.char.equipment.boots === 'boots_of_haste';
             const slowCond = p.conditions.get('slow');
             const isSlowed = Boolean(slowCond && slowCond.expiresAt > now);
             const baseMove = hasHaste ? 10.6 : 7.8;
             const moveSpeed = isSlowed ? baseMove * 0.7 : baseMove;
+            const allowedRate = moveSpeed * 1.18;
             const dist = Math.hypot(tx - p.x, tz - p.z);
-            const maxStep = moveSpeed * elapsedSec * 1.25;
+            const maxStep = allowedRate * p.moveCreditSec;
             let candX = tx;
             let candZ = tz;
+            let clamped = false;
             if (dist > maxStep && dist > 0.0001) {
               const ratio = maxStep / dist;
               candX = p.x + (tx - p.x) * ratio;
               candZ = p.z + (tz - p.z) * ratio;
+              clamped = true;
             }
             candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, candX));
             candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, candZ));
 
+            const prevX = p.x;
+            const prevZ = p.z;
             // Server-authoritative grid collision with smooth axis-sliding
             if (canStepTransition(p.x, p.z, candX, candZ, p.floor)) {
               p.x = candX;
@@ -5271,6 +5311,9 @@ export class ErrorOverlay {}
             } else if (canStepTransition(p.x, p.z, p.x, candZ, p.floor)) {
               p.z = candZ;
             }
+            const movedDist = Math.hypot(p.x - prevX, p.z - prevZ);
+            const spentSec = allowedRate > 0 ? movedDist / allowedRate : 0;
+            p.moveCreditSec = Math.max(0, p.moveCreditSec - spentSec);
             if (Number.isFinite(rotY)) p.rotY = rotY;
             p.moving = true;
             p.char.floor = p.floor;
@@ -5278,15 +5321,26 @@ export class ErrorOverlay {}
             p.char.posX = Number(p.x.toFixed(2));
             p.char.posZ = Number(p.z.toFixed(2));
             tryTriggerStairs(p, now);
+            const residual = Math.hypot(tx - p.x, tz - p.z);
+            if ((clamped || residual > 0.35) && seq > 0) {
+              sendJson(p.ws, {
+                type: 'move_ack',
+                seq,
+                x: Number(p.x.toFixed(3)),
+                z: Number(p.z.toFixed(3)),
+                rotY: p.rotY,
+                corrected: true,
+              });
+            }
           } else if (p.clickPath.length === 0 && !(p.autoAttack && p.chaseMode === 'follow' && !p.followSuspended)) {
             const nowSettle = Date.now();
-            if (nowSettle - p.lastMoveAt <= 350) {
+            if (nowSettle - p.lastMoveAt <= 550) {
               const hasHaste = p.hasteUntil > nowSettle || p.char.equipment.boots === 'boots_of_haste';
               const slowCond = p.conditions.get('slow');
               const isSlowed = Boolean(slowCond && slowCond.expiresAt > nowSettle);
               const baseMove = hasHaste ? 10.6 : 7.8;
               const moveSpeed = isSlowed ? baseMove * 0.7 : baseMove;
-              const maxSettle = moveSpeed * 0.28;
+              const maxSettle = moveSpeed * 0.35;
               const dist = Math.hypot(tx - p.x, tz - p.z);
               if (dist > 0.005 && dist <= maxSettle) {
                 const candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, tx));
@@ -5307,6 +5361,17 @@ export class ErrorOverlay {}
                 tryTriggerStairs(p, nowSettle);
               }
             }
+            const stopResidual = Math.hypot(tx - p.x, tz - p.z);
+            if (stopResidual > 0.35 && seq > 0) {
+              sendJson(p.ws, {
+                type: 'move_ack',
+                seq,
+                x: Number(p.x.toFixed(3)),
+                z: Number(p.z.toFixed(3)),
+                rotY: p.rotY,
+                corrected: true,
+              });
+            }
             p.moving = false;
           }
           break;
@@ -5316,27 +5381,32 @@ export class ErrorOverlay {}
           const now = Date.now();
           const tx = Number(msg.x);
           const tz = Number(msg.z);
+          const reqSeq =
+            typeof msg.reqSeq === 'number' && Number.isFinite(msg.reqSeq) ? Math.floor(msg.reqSeq) : undefined;
+          const sendPreview = (extra: Record<string, unknown>) => {
+            sendJson(p.ws, reqSeq !== undefined ? { type: 'path_preview', reqSeq, ...extra } : { type: 'path_preview', ...extra });
+          };
           if (!Number.isFinite(tx) || !Number.isFinite(tz)) {
-            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'invalid_coords' });
+            sendPreview({ path: p.clickPath, rejected: 'invalid_coords' });
             return;
           }
 
           // 1. Strict map bounds validation (reject out-of-bounds payloads instead of silently accepting)
           if (tx < WORLD_MIN_X + 1 || tx > WORLD_MAX_X - 1 || tz < WORLD_MIN_Z + 1 || tz > WORLD_MAX_Z - 1) {
-            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'out_of_bounds' });
+            sendPreview({ path: p.clickPath, rejected: 'out_of_bounds' });
             return;
           }
 
           // 2. Strict walkability validation on destination tile on active floor
           if (!isWalkableWorld(tx, tz, p.floor)) {
-            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'blocked_tile' });
+            sendPreview({ path: p.clickPath, rejected: 'blocked_tile' });
             return;
           }
 
-          // 3. Per-player sliding-window rate limit (max 2 click_move requests / 1000ms)
+          // 3. Per-player sliding-window rate limit (max 5 click_move requests / 1000ms)
           p.clickMoveTimestamps = p.clickMoveTimestamps.filter((ts) => now - ts < CLICK_MOVE_WINDOW_MS);
           if (p.clickMoveTimestamps.length >= CLICK_MOVE_RATE_LIMIT) {
-            sendJson(p.ws, { type: 'path_preview', path: p.clickPath, rejected: 'rate_limited' });
+            sendPreview({ path: p.clickPath, rejected: 'rate_limited' });
             return;
           }
           p.clickMoveTimestamps.push(now);
@@ -5350,7 +5420,7 @@ export class ErrorOverlay {}
           p.clickPath = verifiedPath;
           p.stopBeforeCombat = Boolean(msg.stopBeforeCombat);
           p.moving = p.clickPath.length > 0;
-          sendJson(p.ws, { type: 'path_preview', path: p.clickPath });
+          sendPreview({ path: p.clickPath });
           break;
         }
 
@@ -7417,6 +7487,13 @@ export class ErrorOverlay {}
   };
 
   wss.on('connection', (ws, req) => {
+    // Disable Nagle's algorithm so small real-time movement/pong frames flush immediately
+    const rawSock = (ws as unknown as { _socket?: { setNoDelay?: (b: boolean) => void } })._socket;
+    rawSock?.setNoDelay?.(true);
+    ws.on('error', () => {
+      // Prevent unhandled socket errors from destabilizing the server process
+    });
+
     let playerId: string | null = null;
     const wsCookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
     wsAliveMap.set(ws, true);
@@ -7438,6 +7515,8 @@ export class ErrorOverlay {}
           type: 'pong',
           clientTime: typeof msg.clientTime === 'number' ? msg.clientTime : Date.now(),
           serverTime: Date.now(),
+          serverTickAvgMs: Number(serverTickAvgMs.toFixed(2)),
+          eventLoopLagMs: Number(eventLoopLagMs.toFixed(2)),
         });
         return;
       }
@@ -7495,6 +7574,10 @@ export class ErrorOverlay {}
     const durMs = performance.now() - tStart;
     serverTickAvgMs = serverTickAvgMs * 0.9 + durMs * 0.1;
     if (durMs > serverTickMaxMs) serverTickMaxMs = durMs;
+    const eldMeanMs = Math.max(0, eld.mean / 1e6 - 20);
+    const eldMaxMs = Math.max(0, eld.max / 1e6 - 20);
+    eventLoopLagMs = eventLoopLagMs * 0.8 + eldMeanMs * 0.2;
+    if (eldMaxMs > eventLoopLagMaxMs) eventLoopLagMaxMs = eldMaxMs;
 
     nextTickAt += FIXED_TICK_MS;
     const nowPerf = performance.now();

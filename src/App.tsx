@@ -842,23 +842,29 @@ export default function App() {
   const aoiPlayersMapRef = useRef<Map<string, NetworkPlayer>>(new Map());
   const aoiMonstersMapRef = useRef<Map<string, NetworkMonster>>(new Map());
   const [connTestOpen, setConnTestOpen] = useState(false);
-  const [rtMetrics, setRtMetrics] = useState<RealtimeMetrics>(() => ({
-    mode: 'disconnected',
-    connected: false,
-    pingMs: 0,
-    jitterMs: 0,
-    msgsInPerSec: 0,
-    kbInPerSec: 0,
-    totalBytesIn: 0,
-    reconnectCount: 0,
-    consecutiveWsFailures: 0,
-    forcedHttpFallback: false,
-    fallbackReason: null,
-    lastError: null,
-  }));
+  const connTestOpenRef = useRef(false);
+  connTestOpenRef.current = connTestOpen;
+  const [rtMetrics, setRtMetrics] = useState<RealtimeMetrics>(() => getRtClient().getMetrics());
   useEffect(() => {
     const client = getRtClient();
-    return client.subscribeMetrics(setRtMetrics);
+    return client.subscribeMetrics((next) => {
+      setRtMetrics((prev) => {
+        if (connTestOpenRef.current) return next;
+        if (
+          prev.mode !== next.mode ||
+          prev.connected !== next.connected ||
+          prev.forcedHttpFallback !== next.forcedHttpFallback ||
+          prev.fallbackReason !== next.fallbackReason ||
+          prev.lastError !== next.lastError ||
+          prev.stability !== next.stability ||
+          Math.abs(prev.pingMs - next.pingMs) >= 15 ||
+          Math.abs(prev.kbInPerSec - next.kbInPerSec) >= 1.5
+        ) {
+          return next;
+        }
+        return prev;
+      });
+    });
   }, [getRtClient]);
 
   // Firebase Auth & Cloud Character State
@@ -1314,7 +1320,7 @@ export default function App() {
 
   // Stable refs for engine callbacks so engine never re-mounts on React state updates
   const callbacksRef = useRef({
-    onMove: (x: number, z: number, rotY: number, moving: boolean) => {
+    onMove: (x: number, z: number, rotY: number, moving: boolean, seq?: number) => {
       if (moving) {
         const nowMove = performance.now();
         const prev = lastTransformRef.current;
@@ -1328,7 +1334,7 @@ export default function App() {
         }
         setActiveWalkPath((p) => (p.length > 0 ? [] : p));
       }
-      sendWs({ type: 'move', x, z, rotY, moving });
+      sendWs(seq !== undefined ? { type: 'move', x, z, rotY, moving, seq } : { type: 'move', x, z, rotY, moving });
     },
     onSelectEntity: (
       entityType: 'monster' | 'player' | 'loot' | 'npc',
@@ -1378,7 +1384,8 @@ export default function App() {
       }
     },
     onGroundClick: (x: number, z: number) => {
-      sendWs({ type: 'click_move', x, z });
+      const reqSeq = engineRef.current?.nextClickMoveReqSeq();
+      sendWs(reqSeq !== undefined ? { type: 'click_move', x, z, reqSeq } : { type: 'click_move', x, z });
     },
   });
 
@@ -1401,7 +1408,8 @@ export default function App() {
         engine = new GameEngine(
           canvasMountRef.current,
           {
-            onMove: (x, z, rotY, moving) => callbacksRef.current.onMove(x, z, rotY, moving),
+            onMove: (x, z, rotY, moving, seq) =>
+              callbacksRef.current.onMove(x, z, rotY, moving, seq),
             onSelectEntity: (type, id, startAttack) =>
               callbacksRef.current.onSelectEntity(type, id, startAttack),
             onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
@@ -1412,6 +1420,7 @@ export default function App() {
           initialCinematicRenderingRef.current
         );
         engineRef.current = engine;
+        engine.setLatencyProvider(() => getRtClient().getLatencySnapshot());
         (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine = engine;
         engine.applyCameraSettings(cameraSettingsRef.current);
         engine.applyManualGraphicsSettings(manualGraphicsRef.current);
@@ -1998,12 +2007,22 @@ export default function App() {
             aoiMonstersMapRef.current.clear();
             for (const m of nextMonsters) aoiMonstersMapRef.current.set(m.id, m);
             syncWorldSnapshot(nextPlayers, nextMonsters, msg.effects);
+      } else if (msg.type === 'move_ack') {
+        engineRef.current?.applyMoveAck(
+          typeof msg.seq === 'number' ? msg.seq : 0,
+          Number(msg.x),
+          Number(msg.z),
+          Number(msg.rotY),
+          Boolean(msg.corrected)
+        );
       } else if (msg.type === 'path_preview') {
         const nextPath = Array.isArray(msg.path) ? (msg.path as { x: number; z: number }[]) : [];
+        const reqSeq = typeof msg.reqSeq === 'number' ? msg.reqSeq : undefined;
         setActiveWalkPath(nextPath);
         engineRef.current?.setServerClickPath(
           nextPath,
-          typeof msg.rejected === 'string' ? msg.rejected : undefined
+          typeof msg.rejected === 'string' ? msg.rejected : undefined,
+          reqSeq
         );
       } else if (msg.type === 'self_sync') {
         const prevQuests = characterRef.current.quests;
@@ -2901,7 +2920,8 @@ export default function App() {
   const handleMapWalk = useCallback(
     (x: number, z: number) => {
       engineRef.current?.showMoveMarker(x, z);
-      sendWs({ type: 'click_move', x, z });
+      const reqSeq = engineRef.current?.nextClickMoveReqSeq();
+      sendWs(reqSeq !== undefined ? { type: 'click_move', x, z, reqSeq } : { type: 'click_move', x, z });
     },
     [sendWs]
   );
@@ -2936,7 +2956,12 @@ export default function App() {
   const handleWalkToQuest = useCallback(
     (x: number, z: number) => {
       engineRef.current?.showMoveMarker(x, z);
-      sendWs({ type: 'click_move', x, z, stopBeforeCombat: true });
+      const reqSeq = engineRef.current?.nextClickMoveReqSeq();
+      sendWs(
+        reqSeq !== undefined
+          ? { type: 'click_move', x, z, stopBeforeCombat: true, reqSeq }
+          : { type: 'click_move', x, z, stopBeforeCombat: true }
+      );
     },
     [sendWs]
   );
@@ -3974,7 +3999,11 @@ export default function App() {
             open={connTestOpen}
             onClose={() => setConnTestOpen(false)}
             metrics={rtMetrics}
-            onRunTest={() => getRtClient().runConnectionTest()}
+            onRunTest={() =>
+              getRtClient().runConnectionTest({
+                clientFps: engineRef.current ? engineRef.current.getPerfSnapshot().fps : null,
+              })
+            }
             onToggleHttpFallback={(enabled) => getRtClient().setForceHttpFallback(enabled)}
             graphicsQuality={graphicsQuality}
             onEnableLowGraphics={handleEnableLowGraphics}

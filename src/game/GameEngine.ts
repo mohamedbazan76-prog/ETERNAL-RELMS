@@ -96,6 +96,7 @@ import {
   stepEntityAnimMotion,
   wrapAngleRad,
 } from './entityInterpolation';
+import { computeAdaptiveInterpDelayMs } from '../shared/reconnectPolicy';
 import {
   DEFAULT_MANUAL_GRAPHICS_SETTINGS,
   VIEW_DISTANCE_PROFILES,
@@ -230,7 +231,7 @@ export type OverlayFrameListener = (
 export type PerfStatsListener = (stats: PerfStats) => void;
 
 export interface EngineCallbacks {
-  onMove: (x: number, z: number, rotY: number, moving: boolean) => void;
+  onMove: (x: number, z: number, rotY: number, moving: boolean, seq?: number) => void;
   onSelectEntity: (
     entityType: 'monster' | 'player' | 'loot' | 'npc',
     entityId: string,
@@ -689,6 +690,14 @@ export class GameEngine {
   private lastMoveSend = 0;
   private lastManualMoveAt = 0;
   private wasManualMoving = false;
+  private moveSeq = 0;
+  private clickMoveReqSeq = 0;
+  private lastMoveAckSeq = 0;
+  private latencyProvider: () => { pingMs: number; jitterMs: number; mode: string } = () => ({
+    pingMs: 0,
+    jitterMs: 0,
+    mode: 'ws',
+  });
 
   // Live Character Selection Showcase Mode
   private showcaseActive = true;
@@ -2753,6 +2762,48 @@ export class GameEngine {
     }
   }
 
+  public setLatencyProvider(
+    provider: () => { pingMs: number; jitterMs: number; mode: string }
+  ) {
+    this.latencyProvider = provider;
+  }
+
+  public nextClickMoveReqSeq(): number {
+    this.clickMoveReqSeq += 1;
+    return this.clickMoveReqSeq;
+  }
+
+  public applyMoveAck(seq: number, x: number, z: number, rotY: number, corrected: boolean) {
+    if (seq > 0 && seq < this.lastMoveAckSeq) return;
+    if (seq > this.lastMoveAckSeq) this.lastMoveAckSeq = seq;
+    if (!corrected || !this.selfId) return;
+    const entry = this.playerRigs.get(this.selfId);
+    if (entry) {
+      entry.data.x = x;
+      entry.data.z = z;
+      if (Number.isFinite(rotY)) entry.data.rotY = rotY;
+      this.selfServerSnapAt = performance.now();
+    }
+    const err = Math.hypot(x - this.selfPos.x, z - this.selfPos.z);
+    if (err > 10.5) {
+      this.selfPos.x = x;
+      this.selfPos.z = z;
+      this.selfPos.y = groundHeightAt(x, z, this.selfFloor);
+      this.moveState.x = x;
+      this.moveState.z = z;
+      this.moveState.vx = 0;
+      this.moveState.vz = 0;
+    } else if (err > 0.35) {
+      // Gentle reconciliation pull rather than hard snap
+      const alpha = Math.min(0.45, Math.max(0.18, err / 8));
+      this.selfPos.x += (x - this.selfPos.x) * alpha;
+      this.selfPos.z += (z - this.selfPos.z) * alpha;
+      this.selfPos.y = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
+      this.moveState.x = this.selfPos.x;
+      this.moveState.z = this.selfPos.z;
+    }
+  }
+
   public startClickMovePrediction(x: number, z: number) {
     const gx = THREE.MathUtils.clamp(x, WORLD_MIN_X + 6, WORLD_MAX_X - 6);
     const gz = THREE.MathUtils.clamp(z, WORLD_MIN_Z + 6, WORLD_MAX_Z - 6);
@@ -2770,7 +2821,11 @@ export class GameEngine {
     }
   }
 
-  public setServerClickPath(path: readonly MovementPoint[], rejected?: string) {
+  public setServerClickPath(path: readonly MovementPoint[], rejected?: string, reqSeq?: number) {
+    if (typeof reqSeq === 'number' && reqSeq < this.clickMoveReqSeq) {
+      // Ignore stale path_preview from an earlier click so newer predicted paths never get wiped
+      return;
+    }
     if (rejected || !path || path.length === 0) {
       this.predictedClickPath.length = 0;
       return;
@@ -4948,6 +5003,7 @@ export class GameEngine {
       this.moveState.z = this.selfPos.z;
       this.moveState.rotY = this.selfRotY;
 
+      const netLat = this.latencyProvider();
       const stepRes = stepPlayerMovementFrame(
         this.moveState,
         {
@@ -4963,6 +5019,8 @@ export class GameEngine {
           maxX: WORLD_MAX_X - 6,
           minZ: WORLD_MIN_Z + 6,
           maxZ: WORLD_MAX_Z - 6,
+          pingMs: netLat.pingMs,
+          jitterMs: netLat.jitterMs,
           serverPos: selfEntry
             ? {
                 x: selfEntry.data.x,
@@ -4986,11 +5044,13 @@ export class GameEngine {
       const manualJustStarted = isMoving && !this.wasManualMoving;
       const manualJustStopped = !isMoving && this.wasManualMoving;
       this.wasManualMoving = isMoving;
+      const sendIntervalMs = netLat.mode === 'http_fallback' ? 110 : 60;
       const flushFinalStopStep =
         !isMoving && stepRes.movedThisFrame && this.predictedClickPath.length === 0 && now - this.lastMoveSend >= 45;
-      if (manualJustStarted || manualJustStopped || flushFinalStopStep || (isMoving && now - this.lastMoveSend >= 60)) {
+      if (manualJustStarted || manualJustStopped || flushFinalStopStep || (isMoving && now - this.lastMoveSend >= sendIntervalMs)) {
         this.lastMoveSend = now;
-        this.callbacks.onMove(this.selfPos.x, this.selfPos.z, this.selfRotY, isMoving);
+        this.moveSeq += 1;
+        this.callbacks.onMove(this.selfPos.x, this.selfPos.z, this.selfRotY, isMoving, this.moveSeq);
       }
     }
 
@@ -5391,6 +5451,11 @@ export class GameEngine {
 
     let inActiveCombat = false;
     let isBossPresent = false;
+    const frameNetLatency = this.latencyProvider();
+    const adaptiveInterpDelayMs = computeAdaptiveInterpDelayMs(
+      frameNetLatency.pingMs,
+      frameNetLatency.jitterMs
+    );
 
     for (const [id, entry] of this.playerRigs) {
       const isDead = entry.data.hp <= 0;
@@ -5470,7 +5535,9 @@ export class GameEngine {
           }
           continue;
         }
-        const interpSample = sampleInterpolatedEntity(entry.snapshots, now);
+        const interpSample = sampleInterpolatedEntity(entry.snapshots, now, {
+          interpDelayMs: adaptiveInterpDelayMs,
+        });
         const targetX = interpSample ? interpSample.x : entry.data.x;
         const targetZ = interpSample ? interpSample.z : entry.data.z;
         const targetRotY = interpSample ? interpSample.rotY : entry.data.rotY;
@@ -5657,7 +5724,9 @@ export class GameEngine {
         continue;
       }
 
-      const interpSample = sampleInterpolatedEntity(entry.snapshots, now);
+      const interpSample = sampleInterpolatedEntity(entry.snapshots, now, {
+        interpDelayMs: adaptiveInterpDelayMs,
+      });
       const targetX = interpSample ? interpSample.x : entry.data.x;
       const targetZ = interpSample ? interpSample.z : entry.data.z;
       const targetRotY = interpSample ? interpSample.rotY : entry.data.rotY;

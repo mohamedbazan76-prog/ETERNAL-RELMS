@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HTTP_FALLBACK_FAILURE_THRESHOLD,
+  computeAdaptiveInterpDelayMs,
+  computeHeartbeatTimeoutMs,
+  computePredictionDeadbandMeters,
   computeReconnectDelayMs,
+  diagnoseConnectionIssue,
   measurePingSummary,
   shouldSwitchToHttpFallback,
 } from '../shared/reconnectPolicy.ts';
@@ -157,3 +161,115 @@ test('AOI tracker re-syncs lootBags on floor change or >18m travel and applies d
   assert.equal(res.players[0].id, 'p1');
   assert.equal(res.monsters.length, 0);
 });
+
+test('adaptive interpolation, deadband, and heartbeat scaling absorb real jitter safely', () => {
+  assert.equal(computeAdaptiveInterpDelayMs(20, 0), 115);
+  const egyptJitterDelay = computeAdaptiveInterpDelayMs(328, 208);
+  assert.ok(egyptJitterDelay >= 220 && egyptJitterDelay <= 260, `got ${egyptJitterDelay}`);
+
+  assert.equal(computePredictionDeadbandMeters(7.8, 0, 0), 1.35);
+  const highPingLead = computePredictionDeadbandMeters(7.8, 328, 208);
+  assert.ok(highPingLead > 2.8 && highPingLead <= 4.5, `got ${highPingLead}`);
+
+  assert.equal(computeHeartbeatTimeoutMs(0, 0), 16000);
+  const mobileTimeout = computeHeartbeatTimeoutMs(328, 208);
+  assert.ok(mobileTimeout > 16000 && mobileTimeout <= 28000, `got ${mobileTimeout}`);
+});
+
+test('diagnoseConnectionIssue classifies healthy, client, network, websocket, server, and offline causes honestly', () => {
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: true,
+      httpOk: true,
+      httpAvgMs: 42,
+      wsOk: true,
+      wsRttMs: 40,
+      jitterMs: 8,
+      packetLossPct: 0,
+      missedHeartbeats: 0,
+      serverTickAvgMs: 3.5,
+      eventLoopLagMs: 1.2,
+      clientFps: 60,
+    }).source,
+    'healthy'
+  );
+
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: true,
+      httpOk: true,
+      httpAvgMs: 70,
+      wsOk: true,
+      wsRttMs: 75,
+      jitterMs: 15,
+      packetLossPct: 0,
+      missedHeartbeats: 0,
+      serverTickAvgMs: 4,
+      eventLoopLagMs: 1,
+      clientFps: 18,
+    }).source,
+    'client'
+  );
+
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: true,
+      httpOk: true,
+      httpAvgMs: 232,
+      wsOk: true,
+      wsRttMs: 263,
+      jitterMs: 208,
+      packetLossPct: 0,
+      missedHeartbeats: 0,
+      serverTickAvgMs: 3.2,
+      eventLoopLagMs: 0.8,
+      clientFps: 30,
+    }).source,
+    'network'
+  );
+
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: true,
+      httpOk: true,
+      httpAvgMs: 140,
+      wsOk: false,
+      wsRttMs: 0,
+      jitterMs: 30,
+      packetLossPct: 0,
+      missedHeartbeats: 0,
+    }).source,
+    'websocket'
+  );
+
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: true,
+      httpOk: true,
+      httpAvgMs: 120,
+      wsOk: true,
+      wsRttMs: 150,
+      jitterMs: 20,
+      packetLossPct: 0,
+      missedHeartbeats: 0,
+      serverTickAvgMs: 65,
+      eventLoopLagMs: 80,
+    }).source,
+    'server'
+  );
+
+  assert.equal(
+    diagnoseConnectionIssue({
+      online: false,
+      httpOk: false,
+      httpAvgMs: 0,
+      wsOk: false,
+      wsRttMs: 0,
+      jitterMs: 0,
+      packetLossPct: 100,
+      missedHeartbeats: 3,
+    }).stability,
+    'offline'
+  );
+});
+

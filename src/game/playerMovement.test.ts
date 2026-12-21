@@ -197,3 +197,72 @@ test('stepCameraElevationY smoothly eases across 4m stair floor drops and snaps 
   const yTeleport = stepCameraElevationY(1.15, -2.85, 45, 0.016);
   assert.equal(yTeleport, -2.85);
 });
+
+test('high-latency jitter does not rubber-band predicted player backwards mid-stride', () => {
+  const s = createPlayerMovementState(10, 0, 0);
+  s.vx = 7.8;
+  const startX = s.x;
+  // Server snapshot lags by 2.4m (normal lead at 300ms RTT + 180ms jitter)
+  stepPlayerMovementFrame(
+    s,
+    {
+      dtSec: FIXED_MOVE_DT,
+      nowMs: 2000,
+      maxSpeed: 7.8,
+      manualActive: true,
+      manualDirX: 1,
+      manualDirZ: 0,
+      manualMag: 1,
+      clickPath: [],
+      minX: -500,
+      maxX: 500,
+      minZ: -500,
+      maxZ: 500,
+      pingMs: 300,
+      jitterMs: 180,
+      serverPos: {
+        x: startX - 2.4,
+        z: 0,
+        rotY: Math.PI / 2,
+        moving: true,
+        snapshotAtMs: 1700,
+      },
+    },
+    openWorld
+  );
+  // Should continue forward smoothly without being pulled backward by the trailing snapshot
+  assert.ok(s.x > startX + 0.1, `Expected smooth forward progress, got start=${startX}, now=${s.x}`);
+
+  // Still softly pulls back when truly desynced beyond the adaptive deadband (e.g. blocked wall 6m away)
+  const sDesync = createPlayerMovementState(10, 0, 0);
+  sDesync.vx = 7.8;
+  stepPlayerMovementFrame(
+    sDesync,
+    {
+      dtSec: FIXED_MOVE_DT,
+      nowMs: 2000,
+      maxSpeed: 7.8,
+      manualActive: true,
+      manualDirX: 1,
+      manualDirZ: 0,
+      manualMag: 1,
+      clickPath: [],
+      minX: -500,
+      maxX: 500,
+      minZ: -500,
+      maxZ: 500,
+      pingMs: 300,
+      jitterMs: 180,
+      serverPos: {
+        x: 4,
+        z: 0,
+        rotY: Math.PI / 2,
+        moving: true,
+        snapshotAtMs: 1950,
+      },
+    },
+    openWorld
+  );
+  assert.ok(sDesync.x < 10.1, `Expected gentle reconciliation pull toward wall, got x=${sDesync.x}`);
+});
+

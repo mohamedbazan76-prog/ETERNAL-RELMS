@@ -1,4 +1,5 @@
 import { wrapAngleRad } from './entityInterpolation';
+import { computePredictionDeadbandMeters } from '../shared/reconnectPolicy';
 
 export const FIXED_MOVE_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1;
@@ -39,6 +40,8 @@ export interface PlayerMovementInput {
   maxX: number;
   minZ: number;
   maxZ: number;
+  pingMs?: number;
+  jitterMs?: number;
   serverPos?: {
     x: number;
     z: number;
@@ -296,9 +299,12 @@ export function stepPlayerMovementFrame(
         state.x += errX * blendAlpha;
         state.z += errZ * blendAlpha;
       }
-    } else if (errDist > 1.35) {
+    } else if (
+      errDist >
+      computePredictionDeadbandMeters(input.maxSpeed, input.pingMs ?? 0, input.jitterMs ?? 0)
+    ) {
       // Soft mid-move anti-desync correction without yanking normal client prediction lead
-      const blendAlpha = 1 - Math.exp(-4.5 * clampedFrameDt);
+      const blendAlpha = 1 - Math.exp(-4.0 * clampedFrameDt);
       state.x += errX * blendAlpha;
       state.z += errZ * blendAlpha;
     }

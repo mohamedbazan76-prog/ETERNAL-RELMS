@@ -50,7 +50,7 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
 
   const modeLabel =
     metrics.mode === 'ws'
-      ? 'WebSocket (Compressed)'
+      ? 'WebSocket (Low-Overhead)'
       : metrics.mode === 'http_fallback'
       ? 'HTTP Wi-Fi Fallback'
       : metrics.mode === 'reconnecting'
@@ -65,6 +65,21 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
       : metrics.mode === 'reconnecting'
       ? 'text-sky-300 border-sky-500/40 bg-sky-950/50'
       : 'text-slate-300 border-slate-700 bg-slate-900/70';
+
+  const diagSource = report?.diagnosis.source;
+  const diagColor =
+    diagSource === 'healthy'
+      ? 'border-emerald-500/45 bg-emerald-950/40 text-emerald-200'
+      : diagSource === 'server'
+      ? 'border-rose-500/45 bg-rose-950/40 text-rose-200'
+      : diagSource === 'websocket' || diagSource === 'client'
+      ? 'border-amber-500/45 bg-amber-950/40 text-amber-200'
+      : 'border-sky-500/45 bg-sky-950/35 text-sky-200';
+
+  const displayPing = report?.wsRttMs || metrics.wsRttMs || metrics.pingMs || report?.httpRttMs || 0;
+  const displayJitter = metrics.jitterMs || report?.wsPingSummary.jitterMs || report?.pingSummary.jitterMs || 0;
+  const displayLoss = report?.packetLossPct ?? metrics.packetLossPct ?? 0;
+  const displayFps = report?.clientFps ?? (typeof fpsEstimate === 'number' ? Math.round(fpsEstimate) : null);
 
   const handleRun = async () => {
     setTesting(true);
@@ -107,27 +122,56 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
           {/* Live Status Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div className={`col-span-2 rounded-xl border px-3 py-2 ${modeColor}`}>
-              <div className="text-[10px] uppercase tracking-wider opacity-80">Transport</div>
+              <div className="text-[10px] uppercase tracking-wider opacity-80">Active Transport</div>
               <div className="font-semibold text-xs sm:text-sm truncate">{modeLabel}</div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#121927] px-3 py-2">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Ping / Jitter</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">WS RTT / Jitter</div>
               <div className="font-mono-num text-sm font-bold text-[#f6d365]">
-                {metrics.pingMs > 0 ? `${metrics.pingMs} ms` : report ? `${report.pingSummary.avgMs} ms` : '--'}
-                <span className="ml-1 text-[10px] font-normal text-slate-400">
-                  ±{metrics.jitterMs || report?.pingSummary.jitterMs || 0}
-                </span>
+                {displayPing > 0 ? `${displayPing} ms` : '--'}
+                <span className="ml-1 text-[10px] font-normal text-slate-400">±{displayJitter}</span>
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#121927] px-3 py-2">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Live Data</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Loss / FPS</div>
               <div className="font-mono-num text-sm font-bold text-sky-300">
-                {metrics.kbInPerSec.toFixed(1)} KB/s
-                {typeof fpsEstimate === 'number' && (
+                {displayLoss}%
+                {displayFps !== null && (
                   <span className="ml-1 text-[10px] font-normal text-emerald-300">
-                    · {Math.round(fpsEstimate)} FPS
+                    · {displayFps} FPS
                   </span>
                 )}
+              </div>
+            </div>
+          </div>
+
+          {/* Separated Latency & Traffic Breakdown */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="rounded-lg border border-slate-800 bg-[#101622] px-2.5 py-1.5">
+              <div className="text-[9.5px] uppercase text-slate-400">HTTPS API RTT</div>
+              <div className="font-mono-num font-semibold text-slate-200">
+                {report ? `${report.httpRttMs} ms` : metrics.httpRttMs > 0 ? `${metrics.httpRttMs} ms` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-[#101622] px-2.5 py-1.5">
+              <div className="text-[9.5px] uppercase text-slate-400">WS Handshake</div>
+              <div className="font-mono-num font-semibold text-slate-200">
+                {report?.wsHandshakeMs || metrics.wsHandshakeMs
+                  ? `${report?.wsHandshakeMs || metrics.wsHandshakeMs} ms`
+                  : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-[#101622] px-2.5 py-1.5">
+              <div className="text-[9.5px] uppercase text-slate-400">Traffic In / Out</div>
+              <div className="font-mono-num font-semibold text-sky-300 whitespace-nowrap text-[10.5px]">
+                {metrics.kbInPerSec.toFixed(1)}/{metrics.kbOutPerSec.toFixed(1)} KB/s
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-[#101622] px-2.5 py-1.5">
+              <div className="text-[9.5px] uppercase text-slate-400">Server Tick / Lag</div>
+              <div className="font-mono-num font-semibold text-emerald-300 whitespace-nowrap text-[10.5px]">
+                {(report?.serverTickAvgMs ?? metrics.serverTickAvgMs).toFixed(1)}/{' '}
+                {(report?.eventLoopLagMs ?? metrics.eventLoopLagMs).toFixed(1)} ms
               </div>
             </div>
           </div>
@@ -135,6 +179,22 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
           {metrics.fallbackReason && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
               Fallback notice: {metrics.fallbackReason}
+            </div>
+          )}
+
+          {/* Root-Cause Diagnosis */}
+          {report && (
+            <div
+              data-testid="connection-diagnosis-banner"
+              className={`rounded-xl border px-3 py-2 text-[11px] ${diagColor}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                <span>Diagnosis: {report.diagnosis.label}</span>
+                <span className="uppercase text-[10px] tracking-wider opacity-85">
+                  Stability: {report.diagnosis.stability}
+                </span>
+              </div>
+              <p className="mt-1 opacity-90">{report.recommendation}</p>
             </div>
           )}
 
@@ -183,23 +243,40 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
                   </div>
                 ))}
 
-                <div className="rounded-lg border border-slate-800 bg-[#0a0f17] px-2.5 py-2 text-[11px] text-slate-300">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400 mb-1">
+                <div className="rounded-lg border border-slate-800 bg-[#0a0f17] px-2.5 py-2 text-[10.5px] text-slate-400 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span>
+                    Network:{' '}
+                    <strong className="text-slate-200">
+                      {report.networkType !== 'unknown' ? report.networkType : report.effectiveType}
+                    </strong>
+                    {report.downlinkMbps ? ` (~${report.downlinkMbps} Mbps)` : ''}
+                  </span>
+                  <span>
+                    Rates:{' '}
+                    <strong className="text-slate-200">
+                      {metrics.msgsInPerSec}/{metrics.msgsOutPerSec} msg/s
+                    </strong>
+                  </span>
+                  <span>
+                    Missed HB:{' '}
+                    <strong className={report.missedHeartbeats > 0 ? 'text-amber-300' : 'text-slate-200'}>
+                      {report.missedHeartbeats}
+                    </strong>
+                  </span>
+                  <span>
+                    Quality:{' '}
+                    <strong className="uppercase text-[#f6d365]">{report.pingSummary.grade}</strong>
+                  </span>
+                  {report.serverRuntime !== 'unknown' && (
                     <span>
-                      Network: <strong className="text-slate-200">{report.effectiveType}</strong>
-                      {report.downlinkMbps ? ` (~${report.downlinkMbps} Mbps)` : ''}
+                      Host: <strong className="text-slate-200">{report.serverRuntime}</strong>
                     </span>
-                    <span>
-                      Quality:{' '}
-                      <strong className="uppercase text-[#f6d365]">{report.pingSummary.grade}</strong>
-                    </span>
-                  </div>
-                  <p className="text-slate-200">{report.recommendation}</p>
+                  )}
                 </div>
               </div>
             ) : (
               <div className="py-4 text-center text-slate-400">
-                Running HTTPS, WebSocket, and HTTP fallback checks...
+                Running HTTPS, WebSocket handshake &amp; steady-state RTT, and HTTP fallback checks...
               </div>
             )}
           </div>
@@ -252,3 +329,4 @@ export const ConnectionTestModal: React.FC<ConnectionTestModalProps> = ({
     </div>
   );
 };
+
