@@ -228,6 +228,7 @@ export interface WorldServerConfig {
   xpRate: number;
   lootRate: number;
   respawnRate?: number;
+  dayNightCycleSeconds?: number;
   shipTravelFee: number;
   pvpMode: 'Optional PvP' | 'Open PvP' | 'Hardcore PvP';
   motd: string;
@@ -248,6 +249,7 @@ export interface RealmSummary {
   xpRate: number;
   lootRate: number;
   respawnRate?: number;
+  dayNightCycleSeconds?: number;
   shipTravelFee: number;
   motd: string;
   maintenanceMode: boolean;

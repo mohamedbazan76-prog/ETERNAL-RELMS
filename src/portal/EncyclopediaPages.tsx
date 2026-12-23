@@ -1,25 +1,49 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Coins, Search, Shield, Sparkles, Swords } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Lock, Search } from 'lucide-react';
 import {
   ITEMS,
   MONSTER_TEMPLATES,
   QUESTS,
-  ZONES,
-  getItemSellValue,
   normalizeQuestProgress,
   type ItemDef,
-  type ZoneId,
 } from '../shared/gameData';
+import {
+  formatItemStatTokens,
+  formatVocationsLabel,
+  getItemChestSources,
+  getItemDropSources,
+  getItemObtainability,
+  getItemQuestSources,
+  getMonsterCombatProfile,
+  getMonsterRegionInfo,
+  getQuestRegionInfo,
+  type PortalRegionFilterId,
+} from '../shared/portalCatalog';
 import type { AccountCharacterSummary, PublicCharacterProfile } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
 import { MonsterPortrait } from '../components/MonsterPortrait';
+import { QuestEmblemIllustration } from './PortalArtwork';
 import { PageBannerHeader } from './portalHelpers';
 
 // ==================== CREATURES BESTIARY ====================
+const REGION_FILTER_OPTIONS: { id: PortalRegionFilterId; label: string }[] = [
+  { id: 'all', label: 'All Regions' },
+  { id: 'forgotten_cathedral', label: 'Forgotten Cathedral' },
+  { id: 'ironfist_camp', label: 'Ironfist Camp (Surface)' },
+  { id: 'underworld_caves', label: 'Underground Caves' },
+  { id: 'egypt_region', label: 'Egypt & North Desert' },
+  { id: 'darkwood_frontier', label: 'Darkwood Frontier' },
+  { id: 'aetherport', label: 'Aetherport' },
+  { id: 'solis_sea', label: 'Azure Sea & Solis' },
+  { id: 'eldoria_heartlands', label: 'Eldoria Heartlands' },
+];
+
 export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
   const [search, setSearch] = useState('');
-  const [zone, setZone] = useState<'all' | ZoneId>('all');
+  const [regionFilter, setRegionFilter] = useState<PortalRegionFilterId>('all');
+  const [levelBracket, setLevelBracket] = useState<'all' | '1-19' | '20-39' | '40-74' | '75+'>('all');
+  const [combatFilter, setCombatFilter] = useState<'all' | 'bosses' | 'ranged' | 'melee' | 'conditions'>('all');
   const [spawns, setSpawns] = useState<
     Record<string, { spawnCount: number; coordinates: { x: number; z: number }[] }>
   >({});
@@ -31,141 +55,247 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
       .catch(() => {});
   }, []);
 
-  const activeZoneIds = useMemo(() => {
-    const populated = new Set(Object.values(MONSTER_TEMPLATES).map((m) => m.zone));
-    return (Object.keys(ZONES) as ZoneId[]).filter((zid) => populated.has(zid));
-  }, []);
-
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
     return Object.values(MONSTER_TEMPLATES)
-      .filter((m) => (zone === 'all' ? true : m.zone === zone))
-      .filter((m) => (!q ? true : m.name.toLowerCase().includes(q) || m.id.includes(q)))
+      .filter((m) => {
+        if (regionFilter !== 'all') {
+          const r = getMonsterRegionInfo(m.id, m.zone);
+          if (r.filterId !== regionFilter) return false;
+        }
+        if (levelBracket === '1-19' && m.level >= 20) return false;
+        if (levelBracket === '20-39' && (m.level < 20 || m.level >= 40)) return false;
+        if (levelBracket === '40-74' && (m.level < 40 || m.level >= 75)) return false;
+        if (levelBracket === '75+' && m.level < 75) return false;
+
+        const profile = getMonsterCombatProfile(m);
+        if (combatFilter === 'bosses' && !m.isBoss) return false;
+        if (combatFilter === 'ranged' && profile.style !== 'Ranged') return false;
+        if (combatFilter === 'melee' && profile.style !== 'Melee') return false;
+        if (combatFilter === 'conditions' && !m.inflictsCondition) return false;
+
+        if (q) {
+          const matchesLoot = m.lootTable.some((d) =>
+            ITEMS[d.itemId]?.name.toLowerCase().includes(q)
+          );
+          if (
+            !m.name.toLowerCase().includes(q) &&
+            !m.id.toLowerCase().includes(q) &&
+            !matchesLoot
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
       .sort((a, b) => a.level - b.level);
-  }, [search, zone]);
+  }, [search, regionFilter, levelBracket, combatFilter]);
 
   return (
     <div>
       <PageBannerHeader
         kicker="Bestiary"
         title="Creatures of Eternal Realms"
-        subtitle="Complete monster stats, active world spawn counts, inflicted conditions, and verified drop tables."
+        subtitle={`All ${Object.keys(MONSTER_TEMPLATES).length} realm monsters with combat ranges, active world spawn counts, inflicted conditions, and complete drop tables.`}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0e131d] p-4">
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0e131d] p-4">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['all', ...activeZoneIds] as const).map((z) => (
+            {REGION_FILTER_OPTIONS.map((opt) => (
               <button
-                key={z}
+                key={opt.id}
                 type="button"
-                onClick={() => setZone(z)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  zone === z
+                onClick={() => setRegionFilter(opt.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  regionFilter === opt.id
                     ? 'bg-[#c5a059] text-[#0b0e14]'
                     : 'border border-slate-700 bg-[#0a0f17] text-slate-300 hover:text-white'
                 }`}
               >
-                {z === 'all' ? 'All Zones' : ZONES[z].name}
+                {opt.label}
               </button>
             ))}
           </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search creature..."
-              className="w-full rounded-lg border border-slate-700 bg-[#080c13] py-2 pl-9 pr-3 text-sm text-white outline-none focus:border-[#c5a059]"
-            />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All Lv' },
+                    { id: '1-19', label: '1–19' },
+                    { id: '20-39', label: '20–39' },
+                    { id: '40-74', label: '40–74' },
+                    { id: '75+', label: '75+' },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setLevelBracket(b.id)}
+                    className={`rounded-md px-2.5 py-1 font-mono-num text-xs font-semibold whitespace-nowrap ${
+                      levelBracket === b.id
+                        ? 'bg-[#b8914c] text-[#090c12]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All Types' },
+                    { id: 'bosses', label: 'Bosses' },
+                    { id: 'ranged', label: 'Ranged' },
+                    { id: 'melee', label: 'Melee' },
+                    { id: 'conditions', label: 'Status Effects' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setCombatFilter(t.id)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                      combatFilter === t.id
+                        ? 'bg-[#b8914c] text-[#090c12]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search creature or drop..."
+                className="w-full rounded-lg border border-slate-700 bg-[#080c13] py-2 pl-9 pr-3 text-sm text-white outline-none focus:border-[#c5a059]"
+              />
+            </div>
           </div>
         </div>
 
-        <div className="grid gap-5 md:grid-cols-2">
-          {list.map((m) => {
-            const sp = spawns[m.id];
-            return (
-              <article
-                key={m.id}
-                className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4"
-              >
-                <div className="flex items-start gap-4">
-                  <MonsterPortrait monsterId={m.id} size={68} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="font-display text-lg font-bold text-[#fff7e6] truncate">
-                        {m.name}
-                      </h2>
-                      {m.isBoss && (
-                        <span className="text-xs font-semibold text-rose-300 whitespace-nowrap">
-                          Realm Boss
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#cbbda4]">
-                      Level {m.level} · {ZONES[m.zone]?.name || m.zone}
-                      {m.inflictsCondition ? ` · Inflicts ${m.inflictsCondition}` : ''}
-                    </p>
-                    <div className="mt-2 grid grid-cols-3 gap-2 font-mono-num text-xs">
-                      <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
-                        <div className="text-[10px] text-slate-400">Health</div>
-                        <div className="font-bold text-red-300">{m.maxHp} HP</div>
+        <div className="flex items-center justify-between text-xs text-slate-400 font-mono-num">
+          <span>
+            Showing {list.length} of {Object.keys(MONSTER_TEMPLATES).length} creatures
+          </span>
+        </div>
+
+        {list.length === 0 ? (
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-8 text-center text-sm text-slate-400">
+            No creatures match your active region, level, or search filters.
+          </div>
+        ) : (
+          <div className="grid gap-5 md:grid-cols-2">
+            {list.map((m) => {
+              const sp = spawns[m.id];
+              const region = getMonsterRegionInfo(m.id, m.zone);
+              const profile = getMonsterCombatProfile(m);
+              return (
+                <article
+                  key={m.id}
+                  className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4"
+                >
+                  <div className="flex items-start gap-4">
+                    <MonsterPortrait monsterId={m.id} size={68} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display text-lg font-bold text-[#fff7e6] truncate">
+                          {m.name}
+                        </h2>
+                        {m.isBoss && (
+                          <span className="text-xs font-semibold text-rose-300 whitespace-nowrap">
+                            Realm Boss
+                          </span>
+                        )}
                       </div>
-                      <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
-                        <div className="text-[10px] text-slate-400">Experience</div>
-                        <div className="font-bold text-[#f6d365]">{m.xpReward} XP</div>
-                      </div>
-                      <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
-                        <div className="text-[10px] text-slate-400">Damage</div>
-                        <div className="font-bold text-slate-200">
-                          {m.attackMin}–{m.attackMax}
+                      <p className="text-xs text-[#cbbda4]">
+                        Level {m.level} · {region.label} · {profile.style} ({profile.rangeMeters}m)
+                        {m.inflictsCondition ? ` · Inflicts ${m.inflictsCondition}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-400">{region.floorLabel}</p>
+                      <div className="mt-2 grid grid-cols-3 gap-2 font-mono-num text-xs">
+                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                          <div className="text-[10px] text-slate-400">Health</div>
+                          <div className="font-bold text-red-300">{m.maxHp.toLocaleString()} HP</div>
+                        </div>
+                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                          <div className="text-[10px] text-slate-400">Experience</div>
+                          <div className="font-bold text-[#f6d365]">{m.xpReward.toLocaleString()} XP</div>
+                        </div>
+                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                          <div className="text-[10px] text-slate-400">Damage</div>
+                          <div className="font-bold text-slate-200">
+                            {m.attackMin}–{m.attackMax}
+                          </div>
                         </div>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-num">
-                  <span>
-                    Gold: {m.goldMin}–{m.goldMax} gp
-                  </span>
-                  <span>
-                    Spawns: {sp ? sp.spawnCount : '—'} · Respawn: {Math.round(m.respawnMs / 1000)}s
-                  </span>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-[#d5cab6]">Loot Table</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {m.lootTable.map((drop) => {
-                      const def = ITEMS[drop.itemId];
-                      if (!def) return null;
-                      return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-num">
+                    <span>
+                      Gold: {m.goldMin}–{m.goldMax} gp · {profile.dangerTier}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <span>
+                        Spawns: {sp ? sp.spawnCount : '—'} · Respawn: {Math.round(m.respawnMs / 1000)}s
+                      </span>
+                      {region.locationPath && region.locationPath !== '/world' && (
                         <button
-                          key={drop.itemId}
                           type="button"
-                          onClick={() => onNavigate('/items')}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-[#0a0f17] px-2.5 py-1.5 text-left text-xs hover:border-[#c5a059]/50"
+                          onClick={() => onNavigate(region.locationPath!)}
+                          className="text-[#f6d365] hover:underline font-sans font-semibold"
                         >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <ItemIcon itemId={def.id} size={22} />
-                            <span className="truncate text-[#e6dfd1]">{def.name}</span>
-                          </span>
-                          <span className="font-mono-num text-[11px] text-[#c5a059] shrink-0">
-                            {drop.chance * 100 < 10 && (drop.chance * 100) % 1 !== 0
-                              ? `${(drop.chance * 100).toFixed(1)}%`
-                              : `${Math.round(drop.chance * 100)}%`}
-                          </span>
+                          Region Guide
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-[#d5cab6]">Loot Table</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {m.lootTable.map((drop) => {
+                        const def = ITEMS[drop.itemId];
+                        if (!def) return null;
+                        return (
+                          <button
+                            key={drop.itemId}
+                            type="button"
+                            onClick={() =>
+                              onNavigate(`/items?q=${encodeURIComponent(def.name)}`)
+                            }
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-[#0a0f17] px-2.5 py-1.5 text-left text-xs hover:border-[#c5a059]/50"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <ItemIcon itemId={def.id} size={22} />
+                              <span className="truncate text-[#e6dfd1]">{def.name}</span>
+                            </span>
+                            <span className="font-mono-num text-[11px] text-[#c5a059] shrink-0">
+                              {drop.chance * 100 < 10 && (drop.chance * 100) % 1 !== 0
+                                ? `${(drop.chance * 100).toFixed(1)}%`
+                                : `${Math.round(drop.chance * 100)}%`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -180,16 +310,28 @@ const RARITY_COLOR: Record<ItemDef['rarity'], string> = {
   legendary: 'text-amber-300',
 };
 
-export const ItemsPage: React.FC = () => {
-  const [search, setSearch] = useState('');
+export const ItemsPage: React.FC<{ initialQuery?: string; onNavigate?: (path: string) => void }> = ({
+  initialQuery = '',
+}) => {
+  const [search, setSearch] = useState(initialQuery);
   const [category, setCategory] = useState<string>('all');
   const [rarity, setRarity] = useState<string>('all');
+  const [obtainFilter, setObtainFilter] = useState<'all' | 'shop' | 'loot_only'>('all');
+
+  useEffect(() => {
+    setSearch(initialQuery);
+  }, [initialQuery]);
 
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
     return Object.values(ITEMS)
       .filter((it) => (category === 'all' ? true : it.category === category))
       .filter((it) => (rarity === 'all' ? true : it.rarity === rarity))
+      .filter((it) => {
+        if (obtainFilter === 'all') return true;
+        const obt = getItemObtainability(it.id);
+        return obtainFilter === 'shop' ? obt.canBuyInShop : !obt.canBuyInShop;
+      })
       .filter(
         (it) =>
           !q ||
@@ -198,20 +340,21 @@ export const ItemsPage: React.FC = () => {
           it.id.toLowerCase().includes(q)
       )
       .sort((a, b) => (a.minLevel || 1) - (b.minLevel || 1) || a.price - b.price);
-  }, [search, category, rarity]);
+  }, [search, category, rarity, obtainFilter]);
 
   return (
     <div>
       <PageBannerHeader
         kicker="Armory & Relics"
         title="Items Database"
-        subtitle="Inspect every weapon, armor piece, shield, amulet, ring, backpack, consumable, and trophy in Eternal Realms."
+        subtitle={`Complete catalog of all ${Object.keys(ITEMS).length} weapons, armor sets, shields, amulets, rings, potions, tools, and loot-only relics with class restrictions and drop sources.`}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0e131d] p-4">
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="Filter items by category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               className="rounded-lg border border-slate-700 bg-[#080c13] px-3 py-2 text-xs text-white"
@@ -232,6 +375,7 @@ export const ItemsPage: React.FC = () => {
             </select>
 
             <select
+              aria-label="Filter items by rarity"
               value={rarity}
               onChange={(e) => setRarity(e.target.value)}
               className="rounded-lg border border-slate-700 bg-[#080c13] px-3 py-2 text-xs text-white"
@@ -243,6 +387,29 @@ export const ItemsPage: React.FC = () => {
               <option value="epic">Epic</option>
               <option value="legendary">Legendary</option>
             </select>
+
+            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
+              {(
+                [
+                  { id: 'all', label: 'All Sources' },
+                  { id: 'shop', label: 'Shop Available' },
+                  { id: 'loot_only', label: 'Loot & Quest Only' },
+                ] as const
+              ).map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => setObtainFilter(src.id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                    obtainFilter === src.id
+                      ? 'bg-[#c5a059] text-[#090c12]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {src.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="relative w-full sm:w-64">
@@ -262,53 +429,89 @@ export const ItemsPage: React.FC = () => {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((it) => (
-            <div key={it.id} className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex flex-col justify-between gap-3">
-              <div>
-                <div className="flex items-start gap-3">
-                  <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
-                    <ItemIcon itemId={it.id} size={38} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="font-display text-base font-bold text-[#fff7e6] truncate">
-                      {it.name}
-                    </h2>
-                    <div className="text-xs">
-                      <span className={`capitalize font-semibold ${RARITY_COLOR[it.rarity]}`}>
-                        {it.rarity}
-                      </span>
-                      <span className="text-slate-500"> · </span>
-                      <span className="capitalize text-slate-400">
-                        {it.slot ? `${it.slot} slot` : it.category}
-                      </span>
+          {items.map((it) => {
+            const statTokens = formatItemStatTokens(it);
+            const obt = getItemObtainability(it.id);
+            const drops = getItemDropSources(it.id).slice(0, 3);
+            const chests = getItemChestSources(it.id).slice(0, 2);
+            const quests = getItemQuestSources(it.id).slice(0, 2);
+            const classLabel = formatVocationsLabel(it.allowedVocations);
+            const sellVal = Math.max(0, it.sellValue || Math.round((it.price || 0) * 0.45));
+
+            return (
+              <div
+                key={it.id}
+                className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-start gap-3">
+                    <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
+                      <ItemIcon itemId={it.id} size={38} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h2 className="font-display text-base font-bold text-[#fff7e6] truncate">
+                        {it.name}
+                      </h2>
+                      <div className="text-xs">
+                        <span className={`capitalize font-semibold ${RARITY_COLOR[it.rarity]}`}>
+                          {it.rarity}
+                        </span>
+                        <span className="text-slate-500"> · </span>
+                        <span className="capitalize text-slate-400">
+                          {it.slot ? `${it.slot} slot` : it.category}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#cbbda4]">{classLabel}</div>
                     </div>
                   </div>
+                  <p className="mt-2.5 text-xs text-[#b9b2a4] leading-relaxed">{it.description}</p>
                 </div>
-                <p className="mt-2.5 text-xs text-[#b9b2a4] leading-relaxed">{it.description}</p>
-              </div>
 
-              <div className="space-y-2 border-t border-slate-800/80 pt-2.5 text-xs">
-                <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono-num text-[#e5dcc9]">
-                  {it.attack !== undefined && <span>Atk {it.attack}</span>}
-                  {it.defense !== undefined && <span>Def {it.defense}</span>}
-                  {it.armor !== undefined && <span>Arm {it.armor}</span>}
-                  {it.magicBonus !== undefined && <span className="text-sky-300">+{it.magicBonus} ML</span>}
-                  {it.bagSlots !== undefined && <span>{it.bagSlots} Slots</span>}
-                  {it.healHp !== undefined && <span className="text-emerald-300">+{it.healHp} HP</span>}
-                  {it.healMp !== undefined && <span className="text-sky-300">+{it.healMp} MP</span>}
-                  {it.range !== undefined && <span>Rng {it.range}m</span>}
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono-num">
-                  <span>
-                    {it.minLevel ? `Lv.${it.minLevel}+` : 'Any Lv'} · {it.weight} oz
-                  </span>
-                  <span>
-                    Buy {it.price} gp · Sell {getItemSellValue(it)} gp
-                  </span>
+                <div className="space-y-2 border-t border-slate-800/80 pt-2.5 text-xs">
+                  {statTokens.length > 0 && (
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono-num text-[#f6d365]">
+                      {statTokens.map((tk) => (
+                        <span key={tk}>{tk}</span>
+                      ))}
+                    </div>
+                  )}
+
+                  {drops.length > 0 && (
+                    <div className="text-[11px] text-[#d5cab6] truncate">
+                      <span className="text-slate-400">Drops: </span>
+                      {drops.map((d) => d.monsterName).join(', ')}
+                    </div>
+                  )}
+                  {chests.length > 0 && (
+                    <div className="text-[11px] text-[#d5cab6] truncate">
+                      <span className="text-slate-400">Chests: </span>
+                      {chests.map((c) => c.chestName).join(', ')}
+                    </div>
+                  )}
+                  {quests.length > 0 && (
+                    <div className="text-[11px] text-[#d5cab6] truncate">
+                      <span className="text-slate-400">Quests: </span>
+                      {quests.map((q) => q.questTitle).join(', ')}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono-num">
+                    <span>
+                      {it.minLevel ? `Lv.${it.minLevel}+` : 'Any Lv'} · {it.weight} oz
+                    </span>
+                    <span className={obt.canBuyInShop ? 'text-emerald-300' : 'inline-flex items-center gap-1 text-amber-200'}>
+                      {!obt.canBuyInShop && <Lock className="h-3 w-3 shrink-0" />}
+                      <span>
+                        {obt.canBuyInShop
+                          ? `Shop ${it.price} gp · Sell ${sellVal} gp`
+                          : `${obt.mode} · Sell ${sellVal} gp`}
+                      </span>
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>
@@ -318,10 +521,19 @@ export const ItemsPage: React.FC = () => {
 // ==================== QUESTS CODEX ====================
 interface QuestsPageProps {
   accountCharacters: AccountCharacterSummary[];
+  onNavigate?: (path: string) => void;
 }
 
-export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters }) => {
-  const [zone, setZone] = useState<'all' | ZoneId>('all');
+const QUEST_REGION_TABS: { id: PortalRegionFilterId; label: string }[] = [
+  { id: 'all', label: 'All Quests' },
+  { id: 'forgotten_cathedral', label: 'Forgotten Cathedral' },
+  { id: 'ironfist_camp', label: 'Ironfist Camp (Surface)' },
+  { id: 'egypt_region', label: 'Egypt & North Desert' },
+  { id: 'eldoria_heartlands', label: 'Eldoria & Frontiers' },
+];
+
+export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters, onNavigate }) => {
+  const [regionFilter, setRegionFilter] = useState<PortalRegionFilterId>('all');
   const [selectedCharName, setSelectedCharName] = useState('');
   const [charProfile, setCharProfile] = useState<PublicCharacterProfile | null>(null);
 
@@ -343,8 +555,12 @@ export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters }) => 
   }, [selectedCharName]);
 
   const filteredQuests = useMemo(
-    () => QUESTS.filter((q) => (zone === 'all' ? true : q.zone === zone)),
-    [zone]
+    () =>
+      QUESTS.filter((q) => {
+        if (regionFilter === 'all') return true;
+        return getQuestRegionInfo(q).filterKey === regionFilter;
+      }),
+    [regionFilter]
   );
 
   return (
@@ -352,24 +568,24 @@ export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters }) => 
       <PageBannerHeader
         kicker="Campaigns & Trials"
         title="Quests of Eternal Realms"
-        subtitle="Multi-stage story quests spanning Eldoria Temple, Mireworm Hollow, Ashen Necropolis, and Embercrag Cavern."
+        subtitle={`All ${QUESTS.length} multi-stage quests spanning Eldoria, North Desert & Egypt, The Forgotten Cathedral, and The Ironfist Giant Camp.`}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0e131d] p-4">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['all', 'eldoria', 'greenwood', 'ruins', 'dark_cave', 'frostpeak', 'venom_marsh', 'catacombs', 'infernal_abyss'] as const).map((z) => (
+            {QUEST_REGION_TABS.map((tab) => (
               <button
-                key={z}
+                key={tab.id}
                 type="button"
-                onClick={() => setZone(z)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  zone === z
+                onClick={() => setRegionFilter(tab.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  regionFilter === tab.id
                     ? 'bg-[#c5a059] text-[#0b0e14]'
                     : 'border border-slate-700 bg-[#0a0f17] text-slate-300 hover:text-white'
                 }`}
               >
-                {z === 'all' ? 'All Quests' : ZONES[z].name}
+                {tab.label}
               </button>
             ))}
           </div>
@@ -395,32 +611,29 @@ export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters }) => 
         <div className="space-y-5">
           {filteredQuests.map((q) => {
             const rewardItem = ITEMS[q.rewardItemId];
-            const charDone =
-              charProfile && charProfile.completedQuestsCount > 0
-                ? null
-                : null;
-            void charDone;
-            // PublicCharacterProfile gives completedQuestsCount; detailed per-quest progress shows on in-game drawer
-            const previewProgress = normalizeQuestProgress(q, undefined);
-            void previewProgress;
+            const regionInfo = getQuestRegionInfo(q);
+            normalizeQuestProgress(q, undefined);
 
             return (
               <article
                 key={q.id}
                 className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 sm:p-6 space-y-4"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="text-xs text-[#c5a059] font-medium">
-                      {ZONES[q.zone]?.name || q.zone} · Recommended Lv.{q.minLevel}+ · Quest Giver: {q.giver}
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-start gap-4 flex-1 min-w-[260px]">
+                    <QuestEmblemIllustration filterKey={regionInfo.filterKey} />
+                    <div>
+                      <div className="text-xs text-[#c5a059] font-medium">
+                        {regionInfo.label} · Recommended Lv.{q.minLevel}+ · Quest Giver: {q.giver}
+                      </div>
+                      <h2 className="mt-1 font-display text-xl font-bold text-[#fff7e6]">{q.title}</h2>
+                      <p className="mt-2 max-w-3xl text-sm text-[#b9b2a4] leading-relaxed">{q.story}</p>
                     </div>
-                    <h2 className="mt-1 font-display text-xl font-bold text-[#fff7e6]">{q.title}</h2>
-                    <p className="mt-2 max-w-3xl text-sm text-[#b9b2a4] leading-relaxed">{q.story}</p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-[#0a0f17] px-3.5 py-2.5 text-xs space-y-1 shrink-0">
                     <div className="text-slate-400">Rewards</div>
                     <div className="font-mono-num font-bold text-[#f6d365]">
-                      {q.rewardXp} XP · {q.rewardGold} gp
+                      {q.rewardXp.toLocaleString()} XP · {q.rewardGold.toLocaleString()} gp
                     </div>
                     {rewardItem && (
                       <div className="flex items-center gap-1.5 text-[#e6dfd1]">
@@ -455,7 +668,19 @@ export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters }) => 
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pt-1">
-                  <span>Turn-in NPC: {q.turnInNpc}</span>
+                  <div className="flex items-center gap-4">
+                    <span>Turn-in NPC: {q.turnInNpc}</span>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(regionInfo.locationPath)}
+                        className="inline-flex items-center gap-1 text-[#f6d365] hover:underline font-medium"
+                      >
+                        <span>Inspect Region</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                   {charProfile && (
                     <span className="inline-flex items-center gap-1.5 text-emerald-300">
                       <CheckCircle2 className="h-3.5 w-3.5" />

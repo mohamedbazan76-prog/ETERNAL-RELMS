@@ -186,6 +186,8 @@ const VALID_ZONES: ZoneId[] = [
   'solis_shores',
   'solis_cove',
   'solis_abyss',
+  'aetherport',
+  'darkwood_forest',
   'north_desert',
   'egypt',
   'underworld_caves',
@@ -798,14 +800,15 @@ async function executeSaveCharacterToFirestore(params: {
         existingXp,
         existingGold: Number(existingData.gold || 0),
         existingBankGold,
-        existingKeys: Object.keys(existingData),
         floor: payloadBase.floor,
+        feedSeconds: payloadBase.feedSeconds,
         ammoCount: payloadBase.ammoCount,
         soul: payloadBase.soul,
         maxSoul: payloadBase.maxSoul,
+        nextSeq,
         backpack0: payloadBase.backpack[0] ?? null,
         depot0: payloadBase.depot[0] ?? null,
-        nextSeq,
+        existingKeys: Object.keys(existingData),
       });
       writeMode = 'updateDoc';
       const { ownerUid: _omitOwner, ...updatable } = payloadBase;

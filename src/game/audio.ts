@@ -2,10 +2,12 @@ import type { CombatEffectEvent, EquipSlot, ZoneId } from '../shared/gameData';
 import type { TileKind } from '../shared/worldGrid';
 import { AudioBank, createCaveImpulseResponse } from './audioBank';
 import { AdaptiveMusicEngine, type MusicTheme } from './audioMusic';
+import { computeAudioImpactWeight, computeDamageRatio } from './combatImpact';
 
 export interface AudioSettings {
   muted: boolean;
   master: number; // 0..1
+  musicEnabled: boolean; // default false: background music never auto-starts
   music: number; // 0..1
   sfx: number; // 0..1
   ambience: number; // 0..1
@@ -16,13 +18,20 @@ export type ArmorAudioTier = 'cloth' | 'leather' | 'plate';
 
 const AUDIO_STORAGE_KEY = 'eternal_realms_audio_v2';
 
-const DEFAULT_SETTINGS: AudioSettings = {
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   muted: false,
   master: 0.75,
+  musicEnabled: false,
   music: 0.25,
   sfx: 0.5,
   ambience: 0.3,
 };
+
+const DEFAULT_SETTINGS = DEFAULT_AUDIO_SETTINGS;
+
+export function shouldStartBackgroundMusic(settings: AudioSettings): boolean {
+  return !settings.muted && Boolean(settings.musicEnabled) && settings.music > 0.01;
+}
 
 const enum SoundPriority {
   LOW = 0, // Self footsteps, soft monster collapse, distant events
@@ -44,6 +53,7 @@ function loadSettings(): AudioSettings {
     return {
       muted: Boolean(parsed.muted),
       master: parsed.master !== undefined ? clamp01(parsed.master) : DEFAULT_SETTINGS.master,
+      musicEnabled: parsed.musicEnabled === true,
       music: parsed.music !== undefined ? clamp01(parsed.music) : DEFAULT_SETTINGS.music,
       sfx: parsed.sfx !== undefined ? clamp01(parsed.sfx) : DEFAULT_SETTINGS.sfx,
       ambience: parsed.ambience !== undefined ? clamp01(parsed.ambience) : DEFAULT_SETTINGS.ambience,
@@ -169,6 +179,10 @@ class SoundEngine {
     this.settings = {
       muted: patch.muted !== undefined ? Boolean(patch.muted) : this.settings.muted,
       master: patch.master !== undefined ? clamp01(patch.master) : this.settings.master,
+      musicEnabled:
+        patch.musicEnabled !== undefined
+          ? Boolean(patch.musicEnabled)
+          : this.settings.musicEnabled,
       music: patch.music !== undefined ? clamp01(patch.music) : this.settings.music,
       sfx: patch.sfx !== undefined ? clamp01(patch.sfx) : this.settings.sfx,
       ambience: patch.ambience !== undefined ? clamp01(patch.ambience) : this.settings.ambience,
@@ -212,8 +226,10 @@ class SoundEngine {
 
   private onContextRunning() {
     if (!this.ctx) return;
-    if (!this.settings.muted && this.settings.music > 0.01) {
+    if (shouldStartBackgroundMusic(this.settings)) {
       this.music.start();
+    } else {
+      this.music.stop();
     }
     this.ensureAmbienceLoops();
   }
@@ -294,10 +310,14 @@ class SoundEngine {
     const masterVal = this.settings.muted ? 0 : this.settings.master;
     this.masterGain.gain.setTargetAtTime(masterVal, now, 0.04);
     this.sfxGain.gain.setTargetAtTime(this.settings.sfx, now, 0.04);
-    this.musicGain.gain.setTargetAtTime(this.settings.music, now, 0.06);
+    this.musicGain.gain.setTargetAtTime(
+      this.settings.musicEnabled ? this.settings.music : 0,
+      now,
+      0.06
+    );
     this.ambienceGain.gain.setTargetAtTime(this.settings.ambience, now, 0.06);
 
-    if (this.settings.muted || this.settings.music <= 0.01) {
+    if (!shouldStartBackgroundMusic(this.settings)) {
       this.music.stop();
     } else if (this.ctx.state === 'running') {
       this.music.start();
@@ -637,21 +657,45 @@ class SoundEngine {
     if (!this.canTrigger(impactTag, isSelfInvolved ? 130 : 280)) return;
 
     const key = this.resolveSpellImpactKey(fx);
+    const dmgWeight = computeAudioImpactWeight(computeDamageRatio(fx.amount, fx.isCrit), Boolean(fx.isCrit));
     this.playBuffer(key, {
-      gain: (fx.kind === 'aoe' ? 0.52 : 0.46) * baseAtten,
-      pitchMin: fx.isCrit ? 0.92 : 0.96,
-      pitchMax: fx.isCrit ? 0.97 : 1.04,
+      gain: Math.min(0.85, (fx.kind === 'aoe' ? 0.56 : 0.5) * dmgWeight.gainScale * baseAtten),
+      pitchMin: (fx.isCrit ? 0.91 : 0.95) * dmgWeight.pitchScale,
+      pitchMax: (fx.isCrit ? 0.97 : 1.05) * dmgWeight.pitchScale,
       pan,
       priority: prio,
     });
 
     if (fx.isCrit && this.canTrigger('impact_crit', 160)) {
       this.playBuffer('impact_crit', {
-        gain: 0.44 * baseAtten,
+        gain: Math.min(0.75, 0.54 * baseAtten),
+        pitchMin: 0.94,
+        pitchMax: 1.04,
         pan,
         priority: SoundPriority.HIGH,
       });
     }
+  }
+
+  public playBossDeathShockwave(x: number, z: number) {
+    const spatial = this.computeSpatial(x, z, 36);
+    const atten = spatial ? Math.max(0.45, spatial.gain) : 0.85;
+    const pan = spatial?.pan ?? 0;
+    this.playBuffer('boss_stomp', {
+      gain: Math.min(0.9, 0.82 * atten),
+      pitchMin: 0.62,
+      pitchMax: 0.7,
+      pan,
+      priority: SoundPriority.CRITICAL,
+    });
+    this.playBuffer('impact_crit', {
+      gain: Math.min(0.75, 0.62 * atten),
+      pitchMin: 0.68,
+      pitchMax: 0.76,
+      delaySec: 0.04,
+      pan,
+      priority: SoundPriority.CRITICAL,
+    });
   }
 
   public playCombatEffect(fx: CombatEffectEvent, isSelfSource: boolean, isSelfTarget: boolean) {
@@ -715,10 +759,11 @@ class SoundEngine {
       return;
     }
 
-    // Physical melee / ranged combat
+    // Physical melee / ranged combat (layered swing + weighted impact + distinct crit crack)
+    const dmgWeight = computeAudioImpactWeight(computeDamageRatio(fx.amount, fx.isCrit), Boolean(fx.isCrit));
     if (fx.combatSource === 'player_hit') {
       const cdTag = isSelfSource ? 'self_player_hit' : 'other_combat';
-      if (!this.canTrigger(cdTag, isSelfSource ? 220 : 480)) return;
+      if (!this.canTrigger(cdTag, isSelfSource ? 190 : 420)) return;
 
       const wCat = fx.weaponCategory ?? 'sword';
       const swingKey =
@@ -730,9 +775,10 @@ class SoundEngine {
           ? 'swing_bow'
           : 'swing_sword';
 
-      // Subtle lead-in swing + clean solid impact
       this.playBuffer(swingKey, {
-        gain: 0.26 * baseAtten,
+        gain: 0.28 * baseAtten,
+        pitchMin: 0.94,
+        pitchMax: 1.08,
         pan,
         priority: prio,
       });
@@ -749,24 +795,26 @@ class SoundEngine {
           : 'impact_flesh';
 
       this.playBuffer(impactKey, {
-        gain: (fx.isCrit ? 0.64 : 0.52) * baseAtten,
-        pitchMin: fx.isCrit ? 0.9 : 0.96,
-        pitchMax: fx.isCrit ? 0.95 : 1.04,
+        gain: Math.min(0.88, (fx.isCrit ? 0.68 : 0.56) * dmgWeight.gainScale * baseAtten),
+        pitchMin: (fx.isCrit ? 0.88 : 0.94) * dmgWeight.pitchScale,
+        pitchMax: (fx.isCrit ? 0.95 : 1.06) * dmgWeight.pitchScale,
         pan,
-        delaySec: wCat === 'bow' ? 0.09 : 0.04,
+        delaySec: wCat === 'bow' ? 0.04 : 0.0,
         priority: prio,
       });
-      if (fx.isCrit && this.canTrigger('impact_crit', 160)) {
+      if (fx.isCrit && this.canTrigger('impact_crit', 150)) {
         this.playBuffer('impact_crit', {
-          gain: 0.42 * baseAtten,
+          gain: Math.min(0.78, 0.54 * baseAtten),
+          pitchMin: 0.94,
+          pitchMax: 1.04,
           pan,
-          delaySec: wCat === 'bow' ? 0.09 : 0.04,
+          delaySec: wCat === 'bow' ? 0.04 : 0.0,
           priority: SoundPriority.HIGH,
         });
       }
     } else if (fx.combatSource === 'monster_hit') {
       const cdTag = isSelfTarget ? 'self_monster_hit' : 'other_combat';
-      if (!this.canTrigger(cdTag, isSelfTarget ? 250 : 480)) return;
+      if (!this.canTrigger(cdTag, isSelfTarget ? 220 : 440)) return;
 
       const hitKey = fx.blocked
         ? 'shield_block'
@@ -775,7 +823,9 @@ class SoundEngine {
         : 'monster_hit';
 
       this.playBuffer(hitKey, {
-        gain: (fx.blocked ? 0.52 : 0.46) * baseAtten,
+        gain: Math.min(0.82, (fx.blocked ? 0.54 : 0.5) * dmgWeight.gainScale * baseAtten),
+        pitchMin: 0.94 * dmgWeight.pitchScale,
+        pitchMax: 1.05 * dmgWeight.pitchScale,
         pan,
         priority: prio,
       });
@@ -1068,6 +1118,31 @@ class SoundEngine {
       this.playBuffer('npc_greet', { gain: 0.26, priority: SoundPriority.NORMAL });
     } else if (kind === 'step' && this.canTrigger('quest_step', 350)) {
       this.playBuffer('loot_pickup', { gain: 0.24, priority: SoundPriority.LOW });
+    }
+  }
+
+  public playCathedralBell(deep = false) {
+    if (!this.unlocked || !this.ctx || !this.sfxGain) return;
+    if (!this.canTrigger('cathedral_bell', 2400)) return;
+    const now = this.ctx.currentTime;
+    const baseFreq = deep ? 110 : 146.83;
+    const partials = [
+      { ratio: 1.0, gain: 0.22, dur: deep ? 3.8 : 2.9 },
+      { ratio: 2.0, gain: 0.1, dur: deep ? 2.6 : 2.0 },
+      { ratio: 2.756, gain: 0.06, dur: 1.9 },
+    ];
+    for (const p of partials) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq * p.ratio, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(p.gain, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.dur);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + p.dur + 0.05);
     }
   }
 

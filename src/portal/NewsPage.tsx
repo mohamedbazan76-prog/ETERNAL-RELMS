@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { portalApi } from '../services/portalApi';
 import type { NewsArticle } from '../shared/portalTypes';
+import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
+import { ArtworkFrame } from './PortalArtwork';
 import { PageBannerHeader, formatDateTime } from './portalHelpers';
+
+interface NewsPageProps {
+  onNavigate?: (path: string) => void;
+}
 
 const CATEGORIES: ('All' | NewsArticle['category'])[] = [
   'All',
@@ -11,30 +18,109 @@ const CATEGORIES: ('All' | NewsArticle['category'])[] = [
   'Community',
 ];
 
-const EXPANSION_NEWS_ENTRY: NewsArticle = {
-  id: 'news_north_desert_egypt_expansion',
-  category: 'Update',
-  title: 'Expansion Live: The Great North Desert, City of Egypt & Pharaoh Akhenor',
-  summary:
-    'A vast northern desert continent is now reachable on foot from Eldoria, featuring the safe city of Egypt, an animated Nile River with feluccas and twin bridges, pyramids, the Great Sphinx, 8 hunting grounds, 8 multi-floor caves (F-1 to F-3), and the Lv.100 Pharaoh Akhenor boss.',
-  content:
-    'Venture north past Eldoria through the Northern Desert Pass ("Recommended level 50+") — a 4–5 minute journey on foot across winding caravan dunes, oases, and canyon passes.\n\n' +
-    'Highlights:\n' +
-    '• Safe City of Egypt: Protection Zone with walls, Royal Palace, Temple of the Sun (respawn anchor), Depot, Bank, Market Square, Armory, Magic Shop, Bakery, residential houses, Nile Harbor, and 9 new NPCs.\n' +
-    '• Nile & Monuments: Animated Nile River ripples, sailing felucca boats, twin arched stone bridges, swaying date palms, 3 monumental pyramids, the Great Desert Sphinx, obelisks, and ruins.\n' +
-    '• 8 Hunting Grounds & 8 Large Multi-Floor Caves (F-1 to -3): Scarab Badlands, Scorpion Gulch, Sun-Bleached Ruins, Nomad Oasis Camp, Jackal Ridge, Obelisk Terrace, Sphinx Necropolis, Royal Nile Marsh — plus Sunken Scarab Warren, Scorpion Chasm, Sunless Aquifer, Buried Treasury Labyrinth, Obelisk Catacombs, Sphinx Undervault, Great Pyramid Crypts, and Forgotten Tomb of Osiris.\n' +
-    '• Classic Exploration Mechanics: Shovel dig spots, sunlit rope shafts, secret illusion walls, hidden treasure chests, and authoritative underground floor traps (spike plates and poison dart vents).\n' +
-    '• Lv.50–100+ Monsters & Boss: Sunlit Scarabs, Dune Scorpions, Desert Raiders, Dune Jackals, Crypt Mummies, Anubis Sentinels, Sandstorm Wraiths, Solar Priestesses, Obsidian Scarabs (Elite), Royal Mummies (Elite), Sphinx Guardians (Elite), and Pharaoh Akhenor (Lv.100 Boss) — each with a bespoke 3D model and matching Bestiary portrait.\n' +
-    '• New High-Tier Gear & Quests: Khopesh of the Sun, Anubis Waraxe, Ra\'s Judgment Maul, Horus Recurve Bow, Nile Archstaff, Crown of Akhenor, Scarab Carapace Plate, Sunshield Aegis, Golden Ankh Amulet, Ring of the Nile, Pharaoh\'s Signet, Supreme Potions, and the Wrath of Pharaoh Akhenor quest.\n\n' +
-    'All existing cities, accounts, characters, items, depots, gold, guilds, and legacy data remain 100% preserved and untouched.',
-  author: 'Eldoria Council',
-  publishedAt: Date.parse('2026-12-18T12:00:00.000Z'),
-  updatedAt: Date.parse('2026-12-18T12:00:00.000Z'),
-  pinned: true,
-};
+interface CuratedDispatch {
+  article: NewsArticle;
+  media: PortalMediaAsset;
+  ctaLabel?: string;
+  ctaPath?: string;
+  dispatchLabel?: string;
+}
 
-export const NewsPage: React.FC = () => {
-  const [articles, setArticles] = useState<NewsArticle[]>([]);
+const CURATED_EXPANSION_DISPATCHES: CuratedDispatch[] = [
+  {
+    dispatchLabel: 'Major Surface Expansion · Outdoor Lv. 20–40',
+    media: PORTAL_MEDIA.ironfistPanorama,
+    ctaLabel: 'Open Ironfist Camp Guide',
+    ctaPath: '/locations/ironfist-camp',
+    article: {
+      id: 'dispatch_ironfist_giant_camp',
+      category: 'Update',
+      title: 'The Ironfist Giant Camp Opens East of Darkwood Forest',
+      summary:
+        'A vast 100% outdoor surface hunting settlement (Floor 0, Lv. 20–40) expands the eastern continent with 7 camp creatures, roaring blacksmith forges, Quartermaster Bram contracts, hidden cliff boulders, and the Lv. 39 Ironfist Warlord.',
+      content:
+        'Cross the highland caravan trail east of Oathbreaker Bastion to reach the fortified timber gate of Ironfist Giant Camp—set completely outdoors on Surface Floor 0.\n\n' +
+        'Key Additions:\n' +
+        '• Seven Surface Threats (Lv. 20–39): Ember Wasps, Pale Wisps, Ironfist Giants, Ironfist Forgehands, Stoneback Maulers, Ironfist Guards, and the Ironfist Warlord Boss.\n' +
+        '• Six Interconnected Outdoor Grounds: Caravan Approach & Bram Outpost, Outer Perimeter & Livestock Pen, Ruined Caravan Battlefield, Blacksmith Forge Yard, Giant Sparring Ground, Central Encampment, and Warlord Stronghold Terrace.\n' +
+        '• Ten Loot-Only Forge Relics & Three Contracts: Including Ironfist Warlord Cleaver, Ironfist Forgehammer, Rivet-Bound Longbow, Cinder-Core Forgestaff, Ironfist Riveted Hauberk, and 4 outdoor treasure chests.',
+      author: 'Eldoria Cartography Guild',
+      publishedAt: 0,
+      updatedAt: 0,
+      pinned: true,
+    },
+  },
+  {
+    dispatchLabel: 'Major Subterranean Update · Floors 0 to -5',
+    media: PORTAL_MEDIA.cathedralExterior,
+    ctaLabel: 'Open Forgotten Cathedral Guide',
+    ctaPath: '/locations/forgotten-cathedral',
+    article: {
+      id: 'dispatch_forgotten_cathedral',
+      category: 'Update',
+      title: 'The Forgotten Cathedral Awaits Beneath Darkwood Forest',
+      summary:
+        'Step down from the Ruined Cathedral Courtyard (X:451, Z:-21) through five descending subterranean floors (-1 to -5) sealed by four ancient switches and ruled by Lv. 108 Arch-Confessor Vespera.',
+      content:
+        'Brother Lucian keeps solitary watch outside a shattered Gothic spire inside Darkwood Forest. Below lies a multi-level dungeon sanctuary built across five connected floors.\n\n' +
+        'Dungeon Highlights:\n' +
+        '• Five Descending Depths (-1 Upper Ruins to -5 The Sealed Abyss): Scaling cleanly from Lv. 20–40 cloisters down through Flooded Cisterns, Corrupted Transepts, Vampire Catacombs, and the Abyss Sea causeway.\n' +
+        '• Four Ritual Seals & Secret Masonry Walls: Ignite the Bell of Ash, Ledger of Sighs, Chalice of Veils, and Key of the Sealed Witness to unseal the Floor -5 Abyss Gate.\n' +
+        '• Ten Cathedral Foes & Six Loot-Only Relics: Confront Ash-Cloaked Acolytes, Blood Clerics, Choir Banshees, Sanctum Warlocks, and Arch-Confessor Vespera (Lv. 108).',
+      author: 'Eldoria Chroniclers',
+      publishedAt: 0,
+      updatedAt: 0,
+      pinned: true,
+    },
+  },
+  {
+    dispatchLabel: 'Subterranean Overhaul · Floors -1 to -3',
+    media: PORTAL_MEDIA.undergroundCaverns,
+    ctaLabel: 'Inspect Continent Atlas',
+    ctaPath: '/world',
+    article: {
+      id: 'dispatch_underground_overhaul',
+      category: 'Patch Notes',
+      title: 'Continuous Multi-Level Cavern Networks & Dungeon Atmosphere',
+      summary:
+        'Subterranean Floors -1, -2, and -3 now feature broad interconnected stone chambers, twisting mine rails, underground lake bridges, and curated monster ecology packs.',
+      content:
+        'Isolated pockets across the lower caverns have been seamlessly expanded into navigable subterranean arteries connecting Eldoria, Aetherport, and the northern tombs.\n\n' +
+        'Explorer Improvements:\n' +
+        '• Continuous winding passages, mushroom groves, flooded grottos, and elevated bridges spanning -1 through -3.\n' +
+        '• Preserved every original portal, stair shaft, NPC, quest reference, and existing player coordinate.',
+      author: 'Eldoria Cartography Guild',
+      publishedAt: 0,
+      updatedAt: 0,
+      pinned: false,
+    },
+  },
+  {
+    dispatchLabel: 'Northern Continent Update · Safe City of Egypt',
+    media: PORTAL_MEDIA.aetherportHarbor,
+    ctaLabel: 'Browse Bestiary & Drops',
+    ctaPath: '/creatures',
+    article: {
+      id: 'news_north_desert_egypt_expansion',
+      category: 'Update',
+      title: 'The Great North Desert, City of Egypt & Pharaoh Akhenor',
+      summary:
+        'Venture north from Eldoria into the sunlit Nile valley featuring the protected city of Egypt, pyramids, the Great Sphinx, 8 desert caves (F-1 to -3), and Lv. 100 Pharaoh Akhenor.',
+      content:
+        'Travel north past Eldoria through the Northern Desert Pass across dunes, oases, and canyon ruins to reach Egypt City and the Nile Riverfront.\n\n' +
+        'Highlights:\n' +
+        '• Safe City of Egypt with Protection Zone, Temple of the Sun respawn anchor, Nile Harbor, feluccas, bridges, and 9 merchants & quest NPCs.\n' +
+        '• Shovel dig spots, sunlit rope shafts, secret walls, buried traps, and Lv. 50–100 desert enemies culminating in Pharaoh Akhenor.',
+      author: 'Eldoria Council',
+      publishedAt: Date.parse('2026-12-18T12:00:00.000Z'),
+      updatedAt: Date.parse('2026-12-18T12:00:00.000Z'),
+      pinned: false,
+    },
+  },
+];
+
+export const NewsPage: React.FC<NewsPageProps> = ({ onNavigate }) => {
+  const [serverArticles, setServerArticles] = useState<NewsArticle[]>([]);
   const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState<'All' | NewsArticle['category']>('All');
 
@@ -44,9 +130,7 @@ export const NewsPage: React.FC = () => {
       .getNews()
       .then((res) => {
         if (!active) return;
-        const loaded = res.articles || [];
-        const hasExpansion = loaded.some((a) => a.id === EXPANSION_NEWS_ENTRY.id);
-        setArticles(hasExpansion ? loaded : [EXPANSION_NEWS_ENTRY, ...loaded]);
+        setServerArticles(res.articles || []);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -56,15 +140,28 @@ export const NewsPage: React.FC = () => {
     };
   }, []);
 
+  const curatedIds = new Set(CURATED_EXPANSION_DISPATCHES.map((d) => d.article.id));
+  const mergedEntries: CuratedDispatch[] = [
+    ...CURATED_EXPANSION_DISPATCHES,
+    ...serverArticles
+      .filter((a) => !curatedIds.has(a.id))
+      .map((article) => ({
+        article,
+        media: PORTAL_MEDIA.heroCitadel,
+      })),
+  ];
+
   const filtered =
-    category === 'All' ? articles : articles.filter((a) => a.category === category);
+    category === 'All'
+      ? mergedEntries
+      : mergedEntries.filter((e) => e.article.category === category);
 
   return (
     <div>
       <PageBannerHeader
         kicker="Realm Chronicles"
-        title="News & World Announcements"
-        subtitle="Official patches, realm events, and dispatches from Eldoria Council."
+        title="News & World Chronicles"
+        subtitle="Official dispatches, world expansions, patch updates, and regional exploration guides across Eternal Realms."
       />
 
       <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8 space-y-6">
@@ -85,40 +182,69 @@ export const NewsPage: React.FC = () => {
           ))}
         </div>
 
-        {loading ? (
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-8 text-sm text-slate-400">
-            Loading chronicles...
+        {loading && serverArticles.length === 0 ? (
+          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 text-xs text-slate-400">
+            Syncing live chronicles...
           </div>
-        ) : filtered.length === 0 ? (
+        ) : null}
+
+        {filtered.length === 0 ? (
           <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-8 text-sm text-slate-400">
             No announcements in this category yet.
           </div>
         ) : (
-          <div className="space-y-5">
-            {filtered.map((post) => (
+          <div className="space-y-6">
+            {filtered.map(({ article: post, media, ctaLabel, ctaPath, dispatchLabel }) => (
               <article
                 key={post.id}
-                className="rounded-xl border border-slate-800 bg-[#0e131d] p-6 sm:p-8 space-y-3"
+                className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]"
               >
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                  <span className="font-semibold text-[#c5a059]">{post.category}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatDateTime(post.publishedAt)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>By {post.author}</span>
-                  {post.pinned && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-[#f6d365]">Pinned Dispatch</span>
-                    </>
-                  )}
-                </div>
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-[#fff7e6]">
-                  {post.title}
-                </h2>
-                <p className="text-sm font-medium text-[#d5cab6]">{post.summary}</p>
-                <div className="border-t border-slate-800/80 pt-3 text-sm leading-relaxed text-[#b9b2a4] whitespace-pre-line">
-                  {post.content}
+                <div className="grid md:grid-cols-12 items-stretch">
+                  <div className="md:col-span-5">
+                    <ArtworkFrame
+                      src={media.src}
+                      alt={media.alt}
+                      mediaType={media.mediaType}
+                      showMediaTag
+                      scrim
+                      aspectClass="aspect-[16/9] md:aspect-auto md:h-full"
+                    />
+                  </div>
+                  <div className="md:col-span-7 p-6 space-y-3 flex flex-col justify-between">
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span className="font-semibold text-[#c5a059]">{post.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {post.publishedAt > 0
+                            ? formatDateTime(post.publishedAt)
+                            : dispatchLabel || 'Expansion Dispatch'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>By {post.author}</span>
+                      </div>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold text-[#fff7e6]">
+                        {post.title}
+                      </h2>
+                      <p className="text-sm font-medium text-[#d5cab6]">{post.summary}</p>
+                      <div className="border-t border-slate-800/80 pt-3 text-xs sm:text-sm leading-relaxed text-[#b9b2a4] whitespace-pre-line">
+                        {post.content}
+                      </div>
+                    </div>
+
+                    {ctaLabel && ctaPath && onNavigate && (
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(ctaPath)}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f6d365] hover:underline"
+                        >
+                          <span>{ctaLabel}</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </article>
             ))}

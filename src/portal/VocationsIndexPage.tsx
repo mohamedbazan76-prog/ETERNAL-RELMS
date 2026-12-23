@@ -1,118 +1,138 @@
 import React from 'react';
-import { Shield, Flame, Leaf, Crosshair, ChevronRight, Swords, Sparkles, Zap } from 'lucide-react';
-import { VOCATIONS, type VocationId } from '../shared/gameData';
+import { ChevronRight } from 'lucide-react';
+import { ITEMS, VOCATIONS, type VocationId } from '../shared/gameData';
+import { PLAYABLE_VOCATION_ORDER, getVocationDisplayName } from '../shared/portalCatalog';
+import { ItemIcon } from '../components/ItemIcon';
+import { PORTAL_MEDIA } from './mediaLibrary';
+import { ArtworkFrame, VocationIllustration } from './PortalArtwork';
 import { PageBannerHeader } from './portalHelpers';
 
 interface VocationsIndexPageProps {
   onNavigate: (path: string) => void;
 }
 
-const VOC_LIST: { id: VocationId; icon: React.ReactNode; badgeColor: string; bgGradient: string }[] = [
-  {
-    id: 'knight',
-    icon: <Shield className="h-7 w-7 text-amber-300" />,
-    badgeColor: 'border-amber-500/50 bg-amber-950/40 text-amber-300',
-    bgGradient: 'from-amber-950/30 via-[#0e131d] to-[#0b0e14]',
-  },
-  {
-    id: 'sorcerer',
-    icon: <Flame className="h-7 w-7 text-orange-400" />,
-    badgeColor: 'border-orange-500/50 bg-orange-950/40 text-orange-300',
-    bgGradient: 'from-orange-950/30 via-[#0e131d] to-[#0b0e14]',
-  },
-  {
-    id: 'druid',
-    icon: <Leaf className="h-7 w-7 text-emerald-400" />,
-    badgeColor: 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300',
-    bgGradient: 'from-emerald-950/30 via-[#0e131d] to-[#0b0e14]',
-  },
-  {
-    id: 'paladin',
-    icon: <Crosshair className="h-7 w-7 text-yellow-300" />,
-    badgeColor: 'border-yellow-500/50 bg-yellow-950/40 text-yellow-300',
-    bgGradient: 'from-yellow-950/30 via-[#0e131d] to-[#0b0e14]',
-  },
-];
+const VOC_ACCENTS: Record<VocationId, string> = {
+  knight: 'from-amber-950/25 via-[#0e131d] to-[#0b0e14]',
+  sorcerer: 'from-orange-950/25 via-[#0e131d] to-[#0b0e14]',
+  druid: 'from-emerald-950/25 via-[#0e131d] to-[#0b0e14]',
+  paladin: 'from-yellow-950/25 via-[#0e131d] to-[#0b0e14]',
+};
 
 export const VocationsIndexPage: React.FC<VocationsIndexPageProps> = ({ onNavigate }) => {
   return (
     <div>
       <PageBannerHeader
-        kicker="Character Vocations"
-        title="Choose Your Path in Eldoria"
-        subtitle="Explore the four disciplined classes of Eternal Realms, their progression stats, combat spell grimoires, exclusive weapons, and specialized gear."
+        kicker="Playable Classes"
+        title="Knight, Mage, Druid & Paladin"
+        subtitle="Master the four disciplined classes of Eternal Realms, comparing progression rates, spell grimoires, starting arsenals, and endgame gear."
       />
 
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8 space-y-8">
+        <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] grid lg:grid-cols-12 items-stretch">
+          <div className="lg:col-span-6">
+            <ArtworkFrame
+              src={PORTAL_MEDIA.vocationsHall.src}
+              alt={PORTAL_MEDIA.vocationsHall.alt}
+              mediaType="concept"
+              showMediaTag
+              scrim
+              aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
+            />
+          </div>
+          <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-center space-y-3">
+            <div className="text-xs font-medium text-[#c5a059]">Four Calling Paths · Balanced Progression</div>
+            <h2 className="font-display text-2xl font-bold text-[#fff7e6]">
+              Distinct Combat Roles Across Land &amp; Abyss
+            </h2>
+            <p className="text-sm leading-relaxed text-[#cbbda4]">
+              Every character forged in Eldoria chooses among four classic fantasy disciplines: armored Knights holding subterranean chokepoints, explosive Mages weaving flame and energy bursts, restorative Druids commanding frost and grove magic, and eagle-eyed Paladins kiting at maximum range.
+            </p>
+          </div>
+        </div>
+
         <div className="grid gap-6 md:grid-cols-2">
-          {VOC_LIST.map(({ id, icon, badgeColor, bgGradient }) => {
+          {PLAYABLE_VOCATION_ORDER.map((id) => {
             const voc = VOCATIONS[id];
+            const displayName = getVocationDisplayName(id);
+            const starterWeapon = ITEMS[voc.startingWeapon];
+            const starterArmor = ITEMS[voc.startingArmor];
+
             return (
               <div
                 key={id}
-                className={`group relative rounded-2xl border border-slate-800 bg-gradient-to-br ${bgGradient} p-6 sm:p-8 shadow-xl transition-all duration-300 hover:border-[#c5a059]/50 hover:shadow-2xl`}
+                className={`group relative rounded-xl border border-slate-800 bg-gradient-to-br ${VOC_ACCENTS[id]} p-6 sm:p-7 transition-colors hover:border-[#c5a059]/60`}
               >
                 <div className="flex items-start justify-between gap-4">
-                  <div className="flex items-center gap-3.5">
-                    <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border ${badgeColor} shadow-inner`}>
-                      {icon}
-                    </div>
+                  <div className="flex items-center gap-4">
+                    <VocationIllustration vocationId={id} className="h-16 w-16 shrink-0" />
                     <div>
-                      <h2 className="font-display text-2xl font-bold tracking-wide text-[#fff7e6] group-hover:text-[#f6d365] transition-colors">
-                        {voc.name}
+                      <div className="text-xs font-medium text-[#c5a059]">
+                        {voc.title} · {voc.primaryWeaponLabel || voc.primarySkill.toUpperCase()}
+                      </div>
+                      <h2 className="mt-0.5 font-display text-2xl font-bold tracking-wide text-[#fff7e6] group-hover:text-[#f6d365] transition-colors">
+                        {displayName}
                       </h2>
-                      <p className="text-xs uppercase tracking-widest text-[#cbbda4]">
-                        {voc.title}
-                      </p>
                     </div>
                   </div>
-                  <span className={`rounded-full border px-3 py-1 font-mono-num text-xs font-semibold ${badgeColor}`}>
-                    Primary: {voc.primarySkill.toUpperCase()}
-                  </span>
                 </div>
 
                 <p className="mt-4 text-sm leading-relaxed text-[#d5cab6]">
                   {voc.description}
                 </p>
 
-                <div className="mt-6 grid grid-cols-4 gap-2 font-mono-num text-center text-xs">
-                  <div className="rounded-xl border border-slate-800/80 bg-[#080c13] p-2.5">
+                <div className="mt-5 grid grid-cols-4 gap-2 font-mono-num text-center text-xs">
+                  <div className="rounded-lg border border-slate-800/80 bg-[#080c13] p-2.5">
                     <div className="text-[10px] text-slate-400">Base HP</div>
                     <div className="mt-0.5 font-bold text-red-400">{voc.baseHp}</div>
                     <div className="text-[9px] text-slate-500">+{voc.hpPerLevel}/lvl</div>
                   </div>
-                  <div className="rounded-xl border border-slate-800/80 bg-[#080c13] p-2.5">
+                  <div className="rounded-lg border border-slate-800/80 bg-[#080c13] p-2.5">
                     <div className="text-[10px] text-slate-400">Base MP</div>
                     <div className="mt-0.5 font-bold text-sky-400">{voc.baseMp}</div>
                     <div className="text-[9px] text-slate-500">+{voc.mpPerLevel}/lvl</div>
                   </div>
-                  <div className="rounded-xl border border-slate-800/80 bg-[#080c13] p-2.5">
+                  <div className="rounded-lg border border-slate-800/80 bg-[#080c13] p-2.5">
                     <div className="text-[10px] text-slate-400">Capacity</div>
                     <div className="mt-0.5 font-bold text-amber-300">{voc.baseCap}</div>
                     <div className="text-[9px] text-slate-500">+{voc.capPerLevel}/lvl</div>
                   </div>
-                  <div className="rounded-xl border border-slate-800/80 bg-[#080c13] p-2.5">
+                  <div className="rounded-lg border border-slate-800/80 bg-[#080c13] p-2.5">
                     <div className="text-[10px] text-slate-400">Spells</div>
                     <div className="mt-0.5 font-bold text-[#f6d365]">{voc.spells.length}</div>
                     <div className="text-[9px] text-slate-500">Grimoire</div>
                   </div>
                 </div>
 
-                <div className="mt-6 flex items-center justify-between border-t border-slate-800 pt-4">
+                <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  {starterWeapon && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <ItemIcon itemId={starterWeapon.id} size={20} />
+                      <span>{starterWeapon.name}</span>
+                    </span>
+                  )}
+                  {starterArmor && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <ItemIcon itemId={starterArmor.id} size={20} />
+                      <span>{starterArmor.name}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-5 flex items-center justify-between border-t border-slate-800 pt-4">
                   <button
                     type="button"
                     onClick={() => onNavigate(`/vocations/${id}`)}
                     className="flex items-center gap-1.5 font-display text-sm font-bold text-[#f6d365] hover:text-[#ffe189]"
                   >
-                    <span>View Complete Guide &amp; Database</span>
+                    <span>View Complete Guide &amp; Gear</span>
                     <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => onNavigate(`/play`)}
+                    onClick={() => onNavigate('/play')}
                     className="rounded-lg bg-[#c5a059] px-3.5 py-1.5 font-display text-xs font-bold text-[#090c12] hover:bg-[#d4af37]"
                   >
-                    Play as {voc.name}
+                    Play as {displayName}
                   </button>
                 </div>
               </div>

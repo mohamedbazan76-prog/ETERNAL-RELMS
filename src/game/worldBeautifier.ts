@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../shared/gameData';
+import { WorldScenicExpansion } from './worldScenicExpansion';
 
 /**
  * Pure visual beautification helpers for Eldoria & Egypt (Part b).
@@ -1270,6 +1271,7 @@ export class AmbientWorldLife {
   private drizzle?: THREE.InstancedMesh;
   private drizzleMat?: THREE.MeshBasicMaterial;
   private drizzleActors: AmbientActor[] = [];
+  private scenicExpansion: WorldScenicExpansion;
   private disposables: { geo: THREE.BufferGeometry[]; mat: THREE.Material[]; tex: THREE.Texture[] } = {
     geo: [],
     mat: [],
@@ -1609,6 +1611,11 @@ export class AmbientWorldLife {
       });
     }
     this.caveGroup.add(this.caveMotes);
+
+    // 12. Part 6 Scenic Horizon Peaks, Sun Rays, Town Banners & Cave Crystal Shimmer
+    this.scenicExpansion = new WorldScenicExpansion(quality);
+    this.group.add(this.scenicExpansion.surfaceGroup);
+    this.caveGroup.add(this.scenicExpansion.caveGroup);
   }
 
   public update(
@@ -1906,9 +1913,22 @@ export class AmbientWorldLife {
         this.drizzle.instanceMatrix.needsUpdate = true;
       }
     }
+
+    this.scenicExpansion.update(
+      focusX,
+      focusZ,
+      elapsed,
+      isSurface,
+      inDesert,
+      nightMix,
+      skyTint,
+      showLife,
+      showWeather
+    );
   }
 
   public dispose(): void {
+    this.scenicExpansion.dispose();
     this.disposables.geo.forEach((g) => g.dispose());
     this.disposables.mat.forEach((m) => m.dispose());
     this.disposables.tex.forEach((t) => t.dispose());

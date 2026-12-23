@@ -435,6 +435,9 @@ export function canSellInventoryItem(item: ItemDef | string | undefined | null):
   if (def.category === 'loot' || def.subType === 'loot') {
     return { allowed: false, reason: 'Creature trophies cannot be sold' };
   }
+  if (def.tradeable === false) {
+    return { allowed: false, reason: 'Bound or non-tradeable items cannot be sold' };
+  }
   if (isJunkItem(def)) {
     return { allowed: false, reason: 'Junk items cannot be sold' };
   }

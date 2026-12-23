@@ -4,8 +4,8 @@ import { computePredictionDeadbandMeters } from '../shared/reconnectPolicy';
 export const FIXED_MOVE_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1;
 const MAX_SUBSTEPS = 6;
-const ACCEL_RATE = 24;
-const DECEL_RATE = 24;
+const ACCEL_RATE = 18;
+const DECEL_RATE = 16;
 const TURN_RATE = 15;
 const STOP_SPEED_EPS = 0.12;
 
@@ -17,6 +17,10 @@ export interface MovementPoint {
 export interface PlayerMovementState {
   x: number;
   z: number;
+  prevX: number;
+  prevZ: number;
+  renderX: number;
+  renderZ: number;
   vx: number;
   vz: number;
   rotY: number;
@@ -61,6 +65,10 @@ export function createPlayerMovementState(x = 0, z = 8, rotY = 0): PlayerMovemen
   return {
     x,
     z,
+    prevX: x,
+    prevZ: z,
+    renderX: x,
+    renderZ: z,
     vx: 0,
     vz: 0,
     rotY,
@@ -164,6 +172,8 @@ export function stepPlayerMovementFrame(
   let hadInputInSubsteps = false;
 
   while (state.accumulator >= FIXED_MOVE_DT && substeps < MAX_SUBSTEPS) {
+    state.prevX = state.x;
+    state.prevZ = state.z;
     state.accumulator -= FIXED_MOVE_DT;
     substeps++;
 
@@ -207,8 +217,8 @@ export function stepPlayerMovementFrame(
       const targetVx = desDirX * desSpeed;
       const targetVz = desDirZ * desSpeed;
       // Instant start response when beginning from standstill, then smooth exponential ramp
-      if (curSpeed < desSpeed * 0.25) {
-        const kickSpeed = desSpeed * 0.48;
+      if (curSpeed < desSpeed * 0.22) {
+        const kickSpeed = desSpeed * 0.38;
         const kickVx = desDirX * kickSpeed;
         const kickVz = desDirZ * kickSpeed;
         if (Math.hypot(kickVx, kickVz) > curSpeed) {
@@ -266,6 +276,7 @@ export function stepPlayerMovementFrame(
 
   const velMag = Math.hypot(state.vx, state.vz);
   const activelyStepping = input.manualActive || input.clickPath.length > 0 || velMag > STOP_SPEED_EPS;
+  let hardSnapped = false;
 
   if (input.serverPos) {
     const sp = input.serverPos;
@@ -277,9 +288,12 @@ export function stepPlayerMovementFrame(
       // Teleport / floor transition / respawn correction
       state.x = sp.x;
       state.z = sp.z;
+      state.prevX = sp.x;
+      state.prevZ = sp.z;
       state.vx = 0;
       state.vz = 0;
       state.rotY = sp.rotY;
+      hardSnapped = true;
     } else if (!activelyStepping) {
       const timeSinceInput = input.nowMs - state.lastActiveInputAtMs;
       if (sp.moving && timeSinceInput > 220) {
@@ -308,6 +322,16 @@ export function stepPlayerMovementFrame(
       state.x += errX * blendAlpha;
       state.z += errZ * blendAlpha;
     }
+  }
+
+  // Smooth sub-step visual position using leftover accumulator fraction (eliminates 60Hz/120Hz beat judder)
+  if (hardSnapped || substeps === 0) {
+    state.renderX = state.x;
+    state.renderZ = state.z;
+  } else {
+    const remAlpha = clampVal(state.accumulator / FIXED_MOVE_DT, 0, 1);
+    state.renderX = state.prevX + (state.x - state.prevX) * remAlpha;
+    state.renderZ = state.prevZ + (state.z - state.prevZ) * remAlpha;
   }
 
   const totalMoved = Math.hypot(state.x - startX, state.z - startZ);

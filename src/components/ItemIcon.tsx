@@ -8,18 +8,28 @@ interface ItemIconProps {
 }
 
 const RARITY_GLOW: Record<string, string> = {
-  common: 'rgba(148, 163, 184, 0.14)',
-  uncommon: 'rgba(52, 211, 153, 0.2)',
-  rare: 'rgba(56, 189, 248, 0.28)',
-  epic: 'rgba(192, 132, 252, 0.34)',
-  legendary: 'rgba(249, 115, 22, 0.4)',
+  common: 'rgba(148, 163, 184, 0.16)',
+  uncommon: 'rgba(52, 211, 153, 0.24)',
+  rare: 'rgba(56, 189, 248, 0.34)',
+  epic: 'rgba(192, 132, 252, 0.42)',
+  legendary: 'rgba(245, 158, 11, 0.5)',
+};
+
+const TIER_BORDER: Record<string, { stroke: string; accent: string; inner: string }> = {
+  common: { stroke: 'rgba(148,163,184,0.35)', accent: '#94a3b8', inner: 'rgba(30,41,59,0.55)' },
+  uncommon: { stroke: 'rgba(52,211,153,0.52)', accent: '#6ee7b7', inner: 'rgba(6,78,59,0.34)' },
+  rare: { stroke: 'rgba(56,189,248,0.68)', accent: '#7dd3fc', inner: 'rgba(12,74,110,0.38)' },
+  epic: { stroke: 'rgba(234,179,8,0.78)', accent: '#c084fc', inner: 'rgba(59,7,100,0.42)' },
+  legendary: { stroke: 'rgba(253,224,71,0.94)', accent: '#fb923c', inner: 'rgba(120,53,15,0.46)' },
 };
 
 export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className = '' }) => {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const item = itemId ? ITEMS[itemId] : undefined;
-  const glow = item ? RARITY_GLOW[item.rarity] || RARITY_GLOW.common : 'transparent';
+  const rarity = item?.rarity || 'common';
+  const glow = item ? RARITY_GLOW[rarity] || RARITY_GLOW.common : 'transparent';
+  const tierStyle = TIER_BORDER[rarity] || TIER_BORDER.common;
 
   if (!itemId || !item) {
     return (
@@ -605,6 +615,18 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <path d="M10 10 Q20 26 30 10" stroke="#facc15" strokeWidth="2.4" fill="none" />
             <circle cx="20" cy="24" r="6.8" fill="#064e3b" stroke="#facc15" strokeWidth="1.6" />
             <polygon points="20,19 23.5,24 20,29 16.5,24" fill="#34d399" stroke="#fef08a" strokeWidth="0.9" />
+          </g>
+        );
+      case 'amulet_of_safeguard':
+        return (
+          <g>
+            <circle cx="20" cy="24" r="10.5" fill="rgba(56,189,248,0.18)" />
+            <path d="M9 9 Q20 25 31 9" stroke="#f6d365" strokeWidth="2.5" fill="none" />
+            <path d="M11 21 L6.5 18 L10 26 Z" fill="#f6d365" opacity="0.92" />
+            <path d="M29 21 L33.5 18 L30 26 Z" fill="#f6d365" opacity="0.92" />
+            <circle cx="20" cy="24" r="7.4" fill="#0c2d5e" stroke="#f6d365" strokeWidth="1.8" />
+            <polygon points="20,17.5 25,24 20,30.5 15,24" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.0" />
+            <circle cx="20" cy="24" r="2.2" fill="#fef08a" />
           </g>
         );
       case 'wolf_tooth_amulet':
@@ -1432,6 +1454,443 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
           </g>
         );
       }
+      // ===================== PART 5: EGYPT UNDERGROUND CAVE LOOT =====================
+      case 'lapis_dust':
+        return (
+          <g>
+            <path d="M9 28 Q20 14 31 28 Z" fill="#1d4ed8" stroke="#93c5fd" strokeWidth="1" />
+            <circle cx="16" cy="24" r="1.4" fill="#67e8f9" />
+            <circle cx="22" cy="21" r="1.2" fill="#facc15" />
+            <circle cx="25" cy="25" r="1.3" fill="#60a5fa" />
+          </g>
+        );
+      case 'turquoise_shard':
+        return (
+          <g>
+            <polygon points="20,6 29,18 24,33 14,31 11,17" fill="#0d9488" stroke="#99f6e4" strokeWidth="1.2" />
+            <polygon points="20,9 25,18 20,28 15,18" fill="#2dd4bf" opacity="0.85" />
+          </g>
+        );
+      case 'cursed_canopic_core':
+        return (
+          <g>
+            <circle cx="20" cy="21" r="9.5" fill="rgba(45,212,191,0.22)" />
+            <path d="M13 15 H27 L25 32 H15 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.5" />
+            <ellipse cx="20" cy="15" rx="7" ry="3" fill="#f5b324" />
+            <circle cx="20" cy="23" r="3.4" fill="#2dd4bf" stroke="#fef08a" strokeWidth="0.9" />
+          </g>
+        );
+      case 'khem_turquoise_khopesh':
+        return (
+          <g>
+            <path d="M12 32 L17 25" stroke="#78350f" strokeWidth="3.2" strokeLinecap="round" />
+            <path d="M16 25 Q24 20 23 11 Q26 7 30 9 Q28 19 22 25 Z" fill="#2dd4bf" stroke="#f6d365" strokeWidth="1.6" />
+            <line x1="13" y1="24" x2="21" y2="29" stroke="#f6d365" strokeWidth="2.4" strokeLinecap="round" />
+          </g>
+        );
+      case 'lapis_sun_staff':
+        return (
+          <g>
+            <line x1="12" y1="33" x2="24" y2="12" stroke="#b45309" strokeWidth="3.0" strokeLinecap="round" />
+            <circle cx="26" cy="10" r="6.2" fill="#1d4ed8" stroke="#f6d365" strokeWidth="1.8" />
+            <circle cx="26" cy="10" r="2.7" fill="#67e8f9" />
+            <path d="M19 10 L14 8 M26 3 L26 6 M33 10 L36 8" stroke="#fde047" strokeWidth="1.3" strokeLinecap="round" />
+          </g>
+        );
+      case 'dune_falcon_bow':
+        return (
+          <g>
+            <path d="M13 8 Q28 20 13 32" stroke="#f6d365" strokeWidth="2.8" fill="none" />
+            <path d="M15 11 Q23 20 15 29" stroke="#2dd4bf" strokeWidth="1.6" fill="none" />
+            <line x1="13" y1="8" x2="13" y2="32" stroke="#e2e8f0" strokeWidth="1" />
+            <line x1="8" y1="20" x2="29" y2="20" stroke="#facc15" strokeWidth="1.4" />
+            <polygon points="31,20 26,17 26,23" fill="#67e8f9" />
+          </g>
+        );
+      case 'osiris_reaper_blade':
+        return (
+          <g>
+            <circle cx="22" cy="17" r="11" fill="rgba(45,212,191,0.18)" />
+            <line x1="9" y1="33" x2="18" y2="23" stroke="#1e293b" strokeWidth="3.4" strokeLinecap="round" />
+            <path d="M16 24 Q24 17 25 7 Q30 7 32 13 Q28 22 20 28 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.7" />
+            <path d="M22 20 Q27 14 27 9" stroke="#5eead4" strokeWidth="1.5" fill="none" />
+          </g>
+        );
+      case 'turquoise_scarab_shield':
+        return (
+          <g>
+            <path d="M20 5 L32 10 V22 Q29 31 20 35 Q11 31 8 22 V10 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="2.2" />
+            <ellipse cx="20" cy="20" rx="5.5" ry="7" fill="#2dd4bf" stroke="#fef08a" strokeWidth="1.2" />
+            <circle cx="20" cy="14" r="2.2" fill="#f6d365" />
+          </g>
+        );
+      case 'lapis_sanctum_helm':
+        return (
+          <g>
+            <path d="M10 26 L12 13 Q20 7 28 13 L30 26 L25 30 H15 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.8" />
+            <path d="M11 19 H29" stroke="#f6d365" strokeWidth="2" />
+            <polygon points="20,9 23,15 17,15" fill="#2dd4bf" />
+          </g>
+        );
+      case 'lapis_sanctum_cuirass':
+        return (
+          <g>
+            <path d="M11 10 H29 L33 17 L28 20 V31 H12 V20 L7 17 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.8" />
+            <path d="M14 14 H26 M14 20 H26 M14 26 H26" stroke="#f6d365" strokeWidth="1.4" />
+            <polygon points="20,14 23.5,19 20,24 16.5,19" fill="#2dd4bf" />
+          </g>
+        );
+      case 'lapis_sanctum_greaves':
+        return (
+          <g>
+            <path d="M11 9 H29 V32 H22 V20 H18 V32 H11 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.8" />
+            <line x1="11" y1="14" x2="29" y2="14" stroke="#f6d365" strokeWidth="1.8" />
+            <circle cx="14.5" cy="24" r="1.8" fill="#2dd4bf" />
+            <circle cx="25.5" cy="24" r="1.8" fill="#2dd4bf" />
+          </g>
+        );
+      case 'lapis_sanctum_sandals':
+        return (
+          <g>
+            <path d="M10 13 H19 V24 L30 26 V31 H10 Z" fill="#1e3a8a" stroke="#f6d365" strokeWidth="1.6" />
+            <path d="M10 17 H19" stroke="#2dd4bf" strokeWidth="2" />
+            <path d="M9 13 L5 9 L8 18 Z" fill="#f6d365" />
+          </g>
+        );
+      case 'turquoise_ankh_amulet':
+        return (
+          <g>
+            <circle cx="20" cy="23" r="9.5" fill="rgba(45,212,191,0.22)" />
+            <path d="M10 9 Q20 22 30 9" stroke="#f6d365" strokeWidth="2.2" fill="none" />
+            <ellipse cx="20" cy="18" rx="4" ry="4.5" fill="none" stroke="#2dd4bf" strokeWidth="2.2" />
+            <line x1="20" y1="22.5" x2="20" y2="33" stroke="#2dd4bf" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="14.5" y1="25" x2="25.5" y2="25" stroke="#f6d365" strokeWidth="2.2" strokeLinecap="round" />
+          </g>
+        );
+      case 'lapis_scarab_ring':
+        return (
+          <g>
+            <circle cx="20" cy="22" r="8.2" fill="none" stroke="#f6d365" strokeWidth="3.2" />
+            <ellipse cx="20" cy="13.5" rx="4.5" ry="3.2" fill="#1d4ed8" stroke="#67e8f9" strokeWidth="1.1" />
+          </g>
+        );
+      // ===================== TOOLS & SUPREME POTIONS =====================
+      case 'shovel':
+        return (
+          <g>
+            <path d="M10 30 L24 16" stroke="#92400e" strokeWidth="3.2" strokeLinecap="round" />
+            <path d="M8 29 L11 32 L14 29 L11 26 Z" fill="none" stroke="#d97706" strokeWidth="2.1" />
+            <path d="M22 14 L29 7 Q34 11 31 18 L24 20 Z" fill={`url(#steel_${uid})`} stroke="#e2e8f0" strokeWidth="1" />
+            <line x1="25" y1="15" x2="30" y2="10" stroke="#475569" strokeWidth="1" />
+          </g>
+        );
+      case 'rope':
+        return (
+          <g>
+            <ellipse cx="20" cy="21" rx="10" ry="7.5" fill="none" stroke="#b45309" strokeWidth="3.4" />
+            <ellipse cx="20" cy="20" rx="7.5" ry="5.5" fill="none" stroke="#eab308" strokeWidth="2.4" strokeDasharray="4 2" />
+            <ellipse cx="20" cy="19" rx="5" ry="3.5" fill="none" stroke="#d97706" strokeWidth="2" />
+            <path d="M27 25 Q31 30 28 34" fill="none" stroke="#eab308" strokeWidth="2.5" strokeLinecap="round" />
+            <circle cx="28" cy="34" r="1.8" fill="#92400e" />
+          </g>
+        );
+      case 'supreme_health_potion':
+        return (
+          <g>
+            <polygon points="16,6 24,6 22.5,10.5 17.5,10.5" fill={`url(#gold_${uid})`} />
+            <path d="M16 11 H24 L31 20 L27 33 H13 L9 20 Z" fill="#7f1d1d" stroke="#fde047" strokeWidth="1.4" />
+            <path d="M10.8 20.5 H29.2 L26 31.5 H14 Z" fill="#ef4444" />
+            <polygon points="20,16 24,22 20,28 16,22" fill="#fecaca" opacity="0.45" />
+            <line x1="14" y1="12" x2="26" y2="12" stroke="#facc15" strokeWidth="1.6" />
+          </g>
+        );
+      case 'supreme_mana_potion':
+        return (
+          <g>
+            <polygon points="16,6 24,6 22.5,10.5 17.5,10.5" fill={`url(#silver_${uid})`} stroke="#facc15" strokeWidth="0.6" />
+            <path d="M16 11 H24 L31 20 L27 33 H13 L9 20 Z" fill="#1e3a8a" stroke="#7dd3fc" strokeWidth="1.4" />
+            <path d="M10.8 20.5 H29.2 L26 31.5 H14 Z" fill="#3b82f6" />
+            <polygon points="20,16 24,22 20,28 16,22" fill="#bae6fd" opacity="0.5" />
+            <line x1="14" y1="12" x2="26" y2="12" stroke="#facc15" strokeWidth="1.6" />
+          </g>
+        );
+      // ===================== EGYPT DESERT & PHARAOH AKHENOR =====================
+      case 'khopesh_of_the_sun':
+        return (
+          <g>
+            <line x1="8" y1="33" x2="15" y2="26" stroke="#78350f" strokeWidth="3.3" strokeLinecap="round" />
+            <circle cx="15.5" cy="25.5" r="2.6" fill="#facc15" stroke="#92400e" strokeWidth="0.8" />
+            <path d="M15 24 Q24 21 24 12 Q25 6 31 6 Q32 16 24 24 Q20 27 17 26 Z" fill={`url(#gold_${uid})`} stroke="#fef08a" strokeWidth="1.2" />
+            <circle cx="27" cy="11" r="2.1" fill="#f97316" />
+          </g>
+        );
+      case 'anubis_waraxe':
+        return (
+          <g>
+            <line x1="7" y1="34" x2="31" y2="8" stroke="#1e293b" strokeWidth="3.5" strokeLinecap="round" />
+            <path d="M21 7 Q36 5 35 20 Q27 23 22 15 Z" fill="#1e1b4b" stroke="#facc15" strokeWidth="1.3" />
+            <path d="M20 11 Q9 8 10 21 Q16 22 21 16 Z" fill="#1e1b4b" stroke="#facc15" strokeWidth="1.1" />
+            <polygon points="23,11 26,15 22,18 19,14" fill="#fbbf24" />
+          </g>
+        );
+      case 'ra_judgment_maul':
+        return (
+          <g>
+            <line x1="7" y1="34" x2="29" y2="11" stroke="#b45309" strokeWidth="3.5" strokeLinecap="round" />
+            <circle cx="26.5" cy="12.5" r="8" fill={`url(#gold_${uid})`} stroke="#fef08a" strokeWidth="1.3" />
+            <circle cx="26.5" cy="12.5" r="3.6" fill="#f97316" stroke="#fef9c3" strokeWidth="0.9" />
+            <path d="M26.5 3.5 V6 M35.5 12.5 H33 M17.5 12.5 H20" stroke="#fde047" strokeWidth="1.5" strokeLinecap="round" />
+          </g>
+        );
+      case 'horus_recurve_bow':
+        return (
+          <g>
+            <path d="M11 6 Q24 9 20 20 Q24 31 11 34" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="3.4" strokeLinecap="round" />
+            <path d="M15 9 L26 11 L20 15 M15 31 L26 29 L20 25" fill="#0284c7" opacity="0.85" />
+            <line x1="11.5" y1="6.5" x2="11.5" y2="33.5" stroke="#fef08a" strokeWidth="1.1" />
+            <line x1="8" y1="20" x2="32" y2="20" stroke="#fde047" strokeWidth="1.8" />
+            <polygon points="35,20 29,17 29,23" fill="#38bdf8" stroke="#fef9c3" strokeWidth="0.7" />
+          </g>
+        );
+      case 'nile_archstaff':
+        return (
+          <g>
+            <line x1="9" y1="34" x2="25" y2="15" stroke="#92400e" strokeWidth="3.3" strokeLinecap="round" />
+            <path d="M22 15 Q26 6 33 10 Q32 16 26 17" fill="none" stroke="#facc15" strokeWidth="2.4" strokeLinecap="round" />
+            <circle cx="28.5" cy="11.5" r="3.4" fill="#38bdf8" stroke="#fef08a" strokeWidth="1.1" />
+          </g>
+        );
+      case 'pharaoh_crown':
+        return (
+          <g>
+            <path d="M10 29 L13 12 Q20 7 27 12 L30 29 H10 Z" fill="#1d4ed8" stroke="#facc15" strokeWidth="1.5" />
+            <path d="M13 17 H27 M12 22 H28 M11 27 H29" stroke="#facc15" strokeWidth="1.5" />
+            <path d="M20 6 Q23 10 20 15" fill="none" stroke="#fde047" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="20" cy="8" r="2.2" fill="#ef4444" stroke="#fef08a" strokeWidth="0.8" />
+          </g>
+        );
+      case 'scarab_carapace_plate':
+        return (
+          <g>
+            <path d="M10 9 L16 8 L20 11 L24 8 L30 9 L33 16 L28 19 V32 H12 V19 L7 16 Z" fill="#064e3b" stroke="#facc15" strokeWidth="1.5" />
+            <ellipse cx="20" cy="21" rx="4.5" ry="6" fill="#10b981" stroke="#fde047" strokeWidth="1.1" />
+            <line x1="20" y1="15" x2="20" y2="27" stroke="#064e3b" strokeWidth="1.2" />
+          </g>
+        );
+      case 'sunshield_aegis':
+        return (
+          <g>
+            <circle cx="20" cy="20" r="12.5" fill={`url(#gold_${uid})`} stroke="#fef08a" strokeWidth="1.5" />
+            <circle cx="20" cy="20" r="7.5" fill="#b45309" stroke="#fde047" strokeWidth="1.2" />
+            <circle cx="20" cy="20" r="3.5" fill="#38bdf8" stroke="#fef9c3" strokeWidth="0.9" />
+            <path d="M20 9 V12 M20 28 V31 M9 20 H12 M28 20 H31" stroke="#fef08a" strokeWidth="1.4" />
+          </g>
+        );
+      case 'ankh_amulet':
+        return (
+          <g>
+            <path d="M11 9 Q20 20 29 9" fill="none" stroke="#facc15" strokeWidth="2" />
+            <ellipse cx="20" cy="17.5" rx="3.8" ry="4.4" fill="none" stroke="#facc15" strokeWidth="2.3" />
+            <line x1="20" y1="22" x2="20" y2="33" stroke="#facc15" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="14" y1="24.5" x2="26" y2="24.5" stroke="#facc15" strokeWidth="2.3" strokeLinecap="round" />
+            <circle cx="20" cy="17.5" r="1.4" fill="#ef4444" />
+          </g>
+        );
+      case 'ring_of_the_nile':
+        return (
+          <g>
+            <ellipse cx="20" cy="22" rx="9" ry="7.5" fill="none" stroke={`url(#gold_${uid})`} strokeWidth="4" />
+            <polygon points="20,9.5 24.5,14 20,18.5 15.5,14" fill="#0ea5e9" stroke="#fef08a" strokeWidth="1" />
+          </g>
+        );
+      case 'pharaoh_signet':
+        return (
+          <g>
+            <ellipse cx="20" cy="22" rx="9" ry="7.5" fill="none" stroke="#f59e0b" strokeWidth="4.4" />
+            <rect x="15.5" y="10" width="9" height="8" rx="2" fill="#dc2626" stroke="#fef08a" strokeWidth="1.1" />
+            <circle cx="20" cy="14" r="1.8" fill="#fef08a" />
+          </g>
+        );
+      case 'scarab_gem':
+        return (
+          <g>
+            <ellipse cx="20" cy="20" rx="8.5" ry="11" fill="#f59e0b" stroke="#fef08a" strokeWidth="1.4" />
+            <line x1="20" y1="10" x2="20" y2="30" stroke="#78350f" strokeWidth="1.3" />
+            <path d="M13 17 H27" stroke="#78350f" strokeWidth="1.2" />
+            <circle cx="17.5" cy="14" r="1.4" fill="#fef9c3" />
+          </g>
+        );
+      case 'mummy_linen':
+        return (
+          <g>
+            <rect x="11" y="11" width="18" height="17" rx="3" fill="#e7dec8" stroke="#b45309" strokeWidth="1.2" />
+            <path d="M11 16 L29 18 M11 22 L29 24" stroke="#a89878" strokeWidth="1.5" />
+            <path d="M24 27 Q29 31 32 28" fill="none" stroke="#e7dec8" strokeWidth="3" strokeLinecap="round" />
+          </g>
+        );
+      case 'canopic_urn':
+        return (
+          <g>
+            <path d="M13 16 H27 L25 32 H15 Z" fill="#e7dec8" stroke="#ca8a04" strokeWidth="1.4" />
+            <path d="M15 16 L17 9 L20 12 L23 9 L25 16 Z" fill="#facc15" stroke="#92400e" strokeWidth="0.9" />
+            <line x1="15" y1="22" x2="25" y2="22" stroke="#1d4ed8" strokeWidth="1.8" />
+          </g>
+        );
+      case 'pharaoh_ankh_relic':
+        return (
+          <g>
+            <path d="M7 18 L15 15 L14 23 Z M33 18 L25 15 L26 23 Z" fill="#f59e0b" />
+            <ellipse cx="20" cy="14" rx="4.2" ry="4.8" fill="none" stroke="#fde047" strokeWidth="2.5" />
+            <line x1="20" y1="19" x2="20" y2="34" stroke="#fde047" strokeWidth="2.8" strokeLinecap="round" />
+            <line x1="13" y1="22" x2="27" y2="22" stroke="#fde047" strokeWidth="2.6" strokeLinecap="round" />
+            <circle cx="20" cy="14" r="1.8" fill="#38bdf8" />
+          </g>
+        );
+      // ===================== THE FORGOTTEN CATHEDRAL =====================
+      case 'cathedral_seal_sigil':
+        return (
+          <g>
+            <polygon points="20,7 29,12 32,21 27,30 13,30 8,21 11,12" fill="#3b0764" stroke="#c084fc" strokeWidth="1.4" />
+            <circle cx="20" cy="20" r="6" fill="#7f1d1d" stroke="#f0abfc" strokeWidth="1.1" />
+            <path d="M20 16 V24 M17 19 H23" stroke="#fef08a" strokeWidth="1.5" strokeLinecap="round" />
+          </g>
+        );
+      case 'cathedral_ash_rosary':
+        return (
+          <g>
+            <ellipse cx="20" cy="16" rx="8.5" ry="7.5" fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="2.2 2.2" />
+            <line x1="20" y1="23.5" x2="20" y2="33" stroke="#cbd5e1" strokeWidth="2.1" strokeLinecap="round" />
+            <line x1="16.5" y1="27" x2="23.5" y2="27" stroke="#c084fc" strokeWidth="2" strokeLinecap="round" />
+            <circle cx="20" cy="23.5" r="1.6" fill="#e879f9" />
+          </g>
+        );
+      case 'cathedral_stained_blade':
+        return (
+          <g>
+            <polygon points="34.5,4.5 33,8.5 19,24.5 15,20.5 30.5,5.5" fill="#1e293b" stroke="#e2e8f0" strokeWidth="0.9" />
+            <line x1="18.5" y1="21" x2="31.5" y2="8" stroke="#f43f5e" strokeWidth="1.8" />
+            <line x1="22" y1="17.5" x2="28" y2="11.5" stroke="#c084fc" strokeWidth="1.2" />
+            <path d="M10.5 16.5 Q16.5 22 23.5 29.5" stroke="#cbd5e1" strokeWidth="2.7" strokeLinecap="round" fill="none" />
+            <polygon points="17.5,20 19.5,22 17.5,24 15.5,22" fill="#e11d48" />
+            <line x1="15" y1="25" x2="8.5" y2="31.5" stroke="#3b0764" strokeWidth="3.1" strokeLinecap="round" />
+          </g>
+        );
+      case 'cathedral_abyssal_crossbow':
+        return (
+          <g>
+            <line x1="8" y1="32" x2="31" y2="9" stroke="#3b0764" strokeWidth="3.5" strokeLinecap="round" />
+            <path d="M14 9 Q26 11 31 25" stroke="#94a3b8" strokeWidth="2.8" strokeLinecap="round" fill="none" />
+            <line x1="14" y1="9" x2="17" y2="23" stroke="#e879f9" strokeWidth="1.2" />
+            <line x1="17" y1="23" x2="31" y2="25" stroke="#e879f9" strokeWidth="1.2" />
+            <polygon points="34,6 28,8.5 31.5,12" fill="#c084fc" stroke="#f8fafc" strokeWidth="0.7" />
+          </g>
+        );
+      case 'cathedral_vesper_staff':
+        return (
+          <g>
+            <path d="M9 34 Q18 24 23 16 Q29 7 33 11 Q34 16 27 17" fill="none" stroke="#1e1b4b" strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="28" cy="14" r="4.5" fill="#7e22ce" stroke="#f0abfc" strokeWidth="1.1" />
+            <polygon points="28,10.5 30.5,14 28,17.5 25.5,14" fill="#f43f5e" />
+          </g>
+        );
+      case 'cathedral_sanctum_reliquary':
+        return (
+          <g>
+            <path d="M9 7 H31 V20 Q31 30 20 35 Q9 30 9 20 Z" fill="#18181b" stroke="#facc15" strokeWidth="2" />
+            <circle cx="20" cy="18" r="5.5" fill="#581c87" stroke="#f43f5e" strokeWidth="1.2" />
+            <path d="M20 12.5 V28 M14.5 18 H25.5" stroke="#fde047" strokeWidth="1.4" />
+          </g>
+        );
+      // ===================== THE IRONFIST GIANT CAMP =====================
+      case 'ironfist_knuckle_trophy':
+        return (
+          <g>
+            <path d="M10 23 Q10 13 20 13 Q30 13 30 23 V28 H10 Z" fill="#475569" stroke="#cbd5e1" strokeWidth="1.3" />
+            <polygon points="13,13 15,8 17,13" fill="#e2e8f0" />
+            <polygon points="18,12 20,7 22,12" fill="#e2e8f0" />
+            <polygon points="23,13 25,8 27,13" fill="#e2e8f0" />
+            <rect x="13" y="21" width="14" height="4" rx="1.5" fill="#1e293b" />
+          </g>
+        );
+      case 'giant_forge_slag':
+        return (
+          <g>
+            <polygon points="8,24 14,14 31,14 26,24" fill="#475569" stroke="#cbd5e1" strokeWidth="1.1" />
+            <polygon points="8,24 26,24 26,30 8,30" fill="#334155" stroke="#94a3b8" strokeWidth="1" />
+            <polygon points="26,24 31,14 31,20 26,30" fill="#1e293b" />
+            <line x1="15" y1="18" x2="25" y2="18" stroke="#fb923c" strokeWidth="1.8" strokeLinecap="round" />
+          </g>
+        );
+      case 'ember_wasp_stinger':
+        return (
+          <g>
+            <path d="M11 29 Q15 16 30 9 Q24 23 14 30 Z" fill="#d97706" stroke="#fde68a" strokeWidth="1.1" />
+            <polygon points="26,13 31,8 27,16" fill="#fef08a" />
+            <path d="M15 24 L21 19" stroke="#78350f" strokeWidth="1.4" />
+          </g>
+        );
+      case 'pale_wisp_essence':
+        return (
+          <g>
+            <rect x="17" y="7" width="6" height="4" rx="1" fill="#64748b" />
+            <circle cx="20" cy="22" r="9.5" fill="#0f172a" stroke="#7dd3fc" strokeWidth="1.3" />
+            <circle cx="20" cy="22" r="6.2" fill="#bae6fd" opacity="0.7" />
+            <circle cx="18.5" cy="20.5" r="2.4" fill="#ffffff" />
+          </g>
+        );
+      case 'ironfist_forge_hammer':
+        return (
+          <g>
+            <line x1="7" y1="33" x2="28" y2="11" stroke="#78350f" strokeWidth="3.5" strokeLinecap="round" />
+            <rect x="18" y="6.5" width="14" height="9.5" rx="1.5" transform="rotate(42 25 11.2)" fill="#334155" stroke="#fb923c" strokeWidth="1.1" />
+            <line x1="22" y1="8.5" x2="28" y2="14" stroke="#f97316" strokeWidth="1.6" />
+          </g>
+        );
+      case 'ironfist_war_cleaver':
+        return (
+          <g>
+            <line x1="6.5" y1="34" x2="27" y2="13" stroke="#451a03" strokeWidth="3.6" strokeLinecap="round" />
+            <path d="M16 14 L29 5 L34 15 L29 17 L31 22 L21 22 Z" fill="#475569" stroke="#facc15" strokeWidth="1.1" />
+            <line x1="25" y1="9" x2="31" y2="17" stroke="#dc2626" strokeWidth="1.6" />
+            <circle cx="21" cy="18" r="1.4" fill="#facc15" />
+          </g>
+        );
+      case 'ironfist_rivet_bow':
+        return (
+          <g>
+            <path d="M11 6 Q26 12 21 20 Q26 28 11 34" fill="none" stroke="#475569" strokeWidth="3.4" strokeLinecap="round" />
+            <circle cx="17" cy="11" r="1.4" fill="#f59e0b" />
+            <circle cx="17" cy="29" r="1.4" fill="#f59e0b" />
+            <line x1="11.5" y1="6.5" x2="11.5" y2="33.5" stroke="#e2e8f0" strokeWidth="1.1" />
+            <line x1="8" y1="20" x2="32" y2="20" stroke="#fb923c" strokeWidth="1.8" />
+            <polygon points="35,20 29,17 29,23" fill="#fdba74" />
+          </g>
+        );
+      case 'ironfist_cinder_rod':
+        return (
+          <g>
+            <line x1="8.5" y1="33" x2="26" y2="14" stroke="#292524" strokeWidth="3.4" strokeLinecap="round" />
+            <circle cx="29" cy="11" r="5" fill="none" stroke="#94a3b8" strokeWidth="1.4" />
+            <circle cx="29" cy="11" r="3.4" fill={`url(#fire_${uid})`} stroke="#fef08a" strokeWidth="0.9" />
+          </g>
+        );
+      case 'ironfist_girdle_plate':
+        return (
+          <g>
+            <path d="M10 9 L16 8 L20 11 L24 8 L30 9 L33.5 16 L28 19 V32 H12 V19 L6.5 16 Z" fill="#334155" stroke="#d97706" strokeWidth="1.4" />
+            <line x1="12.5" y1="22" x2="27.5" y2="22" stroke="#92400e" strokeWidth="2.4" />
+            <circle cx="15" cy="15" r="1.3" fill="#facc15" />
+            <circle cx="25" cy="15" r="1.3" fill="#facc15" />
+          </g>
+        );
+      case 'ironfist_wisp_mantle':
+        return (
+          <g>
+            <path d="M10 10 Q20 22 30 10" fill="none" stroke="#cbd5e1" strokeWidth="2" />
+            <polygon points="20,16 26,23 20,31 14,23" fill="#0c4a6e" stroke="#7dd3fc" strokeWidth="1.3" />
+            <circle cx="20" cy="23.5" r="2.6" fill="#e0f2fe" />
+          </g>
+        );
       default:
         return <circle cx="20" cy="20" r="9" fill="#94a3b8" stroke="#e2e8f0" strokeWidth="1.2" />;
     }
@@ -1473,9 +1932,70 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
           <stop offset="68%" stopColor="#dc2626" />
           <stop offset="100%" stopColor="#7f1d1d" />
         </linearGradient>
+        <linearGradient id={`sheen_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.22" />
+          <stop offset="32%" stopColor="#ffffff" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0.26" />
+        </linearGradient>
+        <radialGradient id={`halo_${uid}`} cx="50%" cy="50%" r="55%">
+          <stop offset="0%" stopColor={tierStyle.accent} stopOpacity={rarity === 'legendary' ? '0.46' : rarity === 'epic' ? '0.32' : rarity === 'rare' ? '0.24' : '0.12'} />
+          <stop offset="100%" stopColor={tierStyle.accent} stopOpacity="0" />
+        </radialGradient>
       </defs>
-      <circle cx="20" cy="20" r="15" fill={glow} />
+      {/* Forged progression tier plate */}
+      <rect
+        x="1.5"
+        y="1.5"
+        width="37"
+        height="37"
+        rx="6"
+        fill={tierStyle.inner}
+        stroke={tierStyle.stroke}
+        strokeWidth={rarity === 'legendary' ? '1.6' : rarity === 'epic' ? '1.3' : '0.9'}
+      />
+      <rect
+        x="2.5"
+        y="2.5"
+        width="35"
+        height="35"
+        rx="5"
+        fill={`url(#sheen_${uid})`}
+      />
+      <circle cx="20" cy="20" r="16" fill={`url(#halo_${uid})`} />
+      <circle cx="20" cy="20" r="13.5" fill={glow} />
+      {/* Rare+ corner rivets & filigree */}
+      {(rarity === 'uncommon' || rarity === 'rare' || rarity === 'epic' || rarity === 'legendary') && (
+        <g opacity={rarity === 'uncommon' ? 0.55 : 0.9}>
+          <circle cx="4.8" cy="4.8" r="0.95" fill={tierStyle.accent} />
+          <circle cx="35.2" cy="4.8" r="0.95" fill={tierStyle.accent} />
+          <circle cx="4.8" cy="35.2" r="0.95" fill={tierStyle.accent} />
+          <circle cx="35.2" cy="35.2" r="0.95" fill={tierStyle.accent} />
+        </g>
+      )}
+      {(rarity === 'epic' || rarity === 'legendary') && (
+        <rect
+          x="3.6"
+          y="3.6"
+          width="32.8"
+          height="32.8"
+          rx="4"
+          fill="none"
+          stroke={rarity === 'legendary' ? 'rgba(254,240,138,0.52)' : 'rgba(192,132,252,0.45)'}
+          strokeWidth="0.6"
+          strokeDasharray={rarity === 'legendary' ? '6 2' : '3 2'}
+        />
+      )}
       {renderArtwork()}
+      {/* Specular star glint on epic & legendary gear */}
+      {rarity === 'legendary' && (
+        <g fill="#fef9c3" opacity="0.95">
+          <path d="M31.5 6 L32.2 8.2 L34.5 8.9 L32.2 9.6 L31.5 11.8 L30.8 9.6 L28.5 8.9 L30.8 8.2 Z" />
+          <path d="M9 29.5 L9.5 31 L11 31.5 L9.5 32 L9 33.5 L8.5 32 L7 31.5 L8.5 31 Z" opacity="0.75" />
+        </g>
+      )}
+      {rarity === 'epic' && (
+        <circle cx="31.5" cy="8.5" r="1.25" fill="#f3e8ff" opacity="0.85" />
+      )}
     </svg>
   );
 };

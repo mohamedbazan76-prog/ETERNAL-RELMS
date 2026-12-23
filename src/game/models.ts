@@ -15,6 +15,10 @@ import {
   type ProceduralMaterialLibrary,
 } from './materials';
 import { countObjectTriangles, tryHydrateMonsterGltfRig } from './monsterManifest';
+import { getResculptSpec } from './resculptCatalog';
+import { getEgyptCaveResculptSpec } from './egyptCaveModels';
+import { getIronfistResculptSpec } from './ironfistModels';
+import { buildResculptedMonsterRig } from './resculptGeo';
 import {
   createBatWingMembraneGeo,
   createBeveledAxeBladeGeo,
@@ -693,15 +697,29 @@ function buildMonsterLodGeos(
       horn1.translate(center.x + s * sx * 0.2, minY + sy * 1.02, center.z);
       parts1.push(paintVertexColor(wing1, 0x240b12), paintVertexColor(horn1, 0x201d29));
     }
-    const core1 = new THREE.OctahedronGeometry(sx * 0.14, 0);
+    const core1 = new THREE.BoxGeometry(sx * 0.08, sy * 0.24, sz * 0.08);
     core1.translate(center.x, minY + sy * 0.62, center.z + sz * 0.22);
     parts1.push(paintVertexColor(core1, 0xff5500));
-    const d2Body = new THREE.OctahedronGeometry(sx * 0.32, 0);
-    d2Body.scale(1.0, 1.4, 0.8);
-    d2Body.translate(center.x, minY + sy * 0.54, center.z);
-    const d2Wings = new THREE.BoxGeometry(sx * 1.45, sy * 0.34, sz * 0.08);
-    d2Wings.translate(center.x, minY + sy * 0.68, center.z - sz * 0.14);
-    parts2.push(paintVertexColor(d2Body, 0x4a1219), paintVertexColor(d2Wings, 0x240b12));
+    const d2Body = createOrganicLoftGeo(
+      [
+        { pos: [center.x, minY + sy * 0.08, center.z], rx: sx * 0.22, rz: sz * 0.18 },
+        { pos: [center.x, minY + sy * 0.58, center.z], rx: sx * 0.34, rz: sz * 0.22 },
+        { pos: [center.x, minY + sy * 0.88, center.z], rx: sx * 0.2, rz: sz * 0.18 },
+      ],
+      6
+    );
+    const d2Head = new THREE.SphereGeometry(sx * 0.17, 6, 5);
+    d2Head.translate(center.x, minY + sy * 0.96, center.z);
+    parts2.push(paintVertexColor(d2Body, 0x3b1018), paintVertexColor(d2Head, 0x2c0c12));
+    for (const s of [-1, 1]) {
+      const d2Wing = new THREE.BoxGeometry(sx * 0.62, sy * 0.36, sz * 0.06);
+      d2Wing.rotateZ(s * 0.28);
+      d2Wing.translate(center.x + s * sx * 0.52, minY + sy * 0.68, center.z - sz * 0.14);
+      const d2Horn = new THREE.ConeGeometry(sx * 0.06, sy * 0.28, 4);
+      d2Horn.rotateZ(-s * 0.32);
+      d2Horn.translate(center.x + s * sx * 0.16, minY + sy * 1.12, center.z);
+      parts2.push(paintVertexColor(d2Wing, 0x200a10), paintVertexColor(d2Horn, 0x1a1722));
+    }
   } else if (isQuadruped) {
     const torso = createOrganicLoftGeo(
       [
@@ -2603,25 +2621,57 @@ function getOrCreateMonsterPrototype(
     ? buildRedesigned8Monster(canonicalId, tpl, body, libs, detailLevel)
     : buildRemainingRedesignedMonster(canonicalId, tpl, body, libs, detailLevel);
 
-  const torso = built.torso;
-  const head = built.head;
-  const leftLeg = built.leftLeg;
-  const rightLeg = built.rightLeg;
-  const leftKnee = built.leftKnee;
-  const rightKnee = built.rightKnee;
-  const leftArm = built.leftArm;
-  const rightArm = built.rightArm;
-  const leftElbow = built.leftElbow;
-  const rightElbow = built.rightElbow;
-  const leftHand = built.leftHand;
-  const rightHand = built.rightHand;
-  const wings = built.wings;
-  const tail = built.tail;
+  let torso = built.torso;
+  let head = built.head;
+  const leftLegBase = built.leftLeg;
+  const rightLegBase = built.rightLeg;
+  let leftLeg = leftLegBase;
+  let rightLeg = rightLegBase;
+  let leftKnee = built.leftKnee;
+  let rightKnee = built.rightKnee;
+  let leftArm = built.leftArm;
+  let rightArm = built.rightArm;
+  let leftElbow = built.leftElbow;
+  let rightElbow = built.rightElbow;
+  let leftHand = built.leftHand;
+  let rightHand = built.rightHand;
+  let wings = built.wings;
+  let tail = built.tail;
   const lodArchetype: MonsterLodArchetype = built.lodArchetype;
   const speciesAnim: MonsterSpeciesAnim | undefined = built.speciesAnim;
   const hitMaterials: THREE.MeshStandardMaterial[] = [...built.hitMaterials];
 
-  // Batch 1 & Batch 2 additive realism upgrades (kept separate from "classic" cache key)
+  // Additive Realistic-mode 3D geometry re-sculpt for all 98 remaining monsters (Classic stays 100% untouched!)
+  const resculptSpec =
+    activeStyle === 'realistic'
+      ? getResculptSpec(templateId) ?? getEgyptCaveResculptSpec(templateId) ?? getIronfistResculptSpec(templateId)
+      : getEgyptCaveResculptSpec(templateId) ?? getIronfistResculptSpec(templateId);
+  let resculptExtras: THREE.Object3D[] | null = null;
+  if (resculptSpec) {
+    while (body.children.length > 0) {
+      body.remove(body.children[0]);
+    }
+    const sculpted = buildResculptedMonsterRig(resculptSpec, body, detailLevel);
+    torso = sculpted.torso;
+    head = sculpted.head;
+    leftLeg = sculpted.leftLeg;
+    rightLeg = sculpted.rightLeg;
+    leftKnee = undefined;
+    rightKnee = undefined;
+    leftArm = sculpted.leftArm;
+    rightArm = sculpted.rightArm;
+    leftElbow = undefined;
+    rightElbow = undefined;
+    leftHand = undefined;
+    rightHand = undefined;
+    wings = sculpted.wings;
+    tail = sculpted.tail;
+    hitMaterials.length = 0;
+    hitMaterials.push(...sculpted.hitMaterials);
+    resculptExtras = sculpted.extraAnimated ?? [];
+  }
+
+  // Batch 1–10 additive realism upgrades (applied to the 6 hero sculpted monsters; skipped for newly resculpted rigs so no legacy scar/eye/sphere overlays collide)
   const realisticRefs = {
     body,
     torso,
@@ -2635,18 +2685,20 @@ function getOrCreateMonsterPrototype(
   };
   const realisticAnimatedExtras =
     activeStyle === 'realistic'
-      ? [
-          ...applyRealisticMonsterBatch1Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch2Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch3Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch4Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch5Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch6Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch7Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch8Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch9Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-          ...applyRealisticMonsterBatch10Upgrade(canonicalId, realisticRefs, libs, detailLevel),
-        ]
+      ? resculptExtras !== null
+        ? resculptExtras
+        : [
+            ...applyRealisticMonsterBatch1Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch2Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch3Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch4Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch5Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch6Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch7Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch8Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch9Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+            ...applyRealisticMonsterBatch10Upgrade(canonicalId, realisticRefs, libs, detailLevel),
+          ]
       : [];
 
   // Also preserve any named cloth strips added inside torso/body for swaying animation
@@ -2657,6 +2709,32 @@ function getOrCreateMonsterPrototype(
         extraSkip.push(obj);
       }
     });
+  }
+
+  // Subtle top-down rim light + darker underside shading in Realistic mode (preserves Classic untouched!)
+  if (activeStyle === 'realistic') {
+    for (let i = 0; i < hitMaterials.length; i++) {
+      const hm = hitMaterials[i];
+      if (hm.userData?.monsterRimInjected) continue;
+      hm.userData = { ...hm.userData, monsterRimInjected: true };
+      const prevCompile = hm.onBeforeCompile;
+      hm.onBeforeCompile = (shader, renderer) => {
+        if (prevCompile) prevCompile(shader, renderer);
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          `
+          // Darker underside + crisp Fresnel rim pop for top-down monster readability
+          float erUp = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+          float erUnder = mix(0.68, 1.06, erUp);
+          vec3 erView = normalize(vViewPosition);
+          float erFres = pow(1.0 - clamp(abs(dot(normalize(normal), erView)), 0.0, 1.0), 2.4);
+          gl_FragColor.rgb = gl_FragColor.rgb * erUnder + mix(vec3(0.18, 0.22, 0.30), vec3(1.0, 0.96, 0.86), erUp) * erFres * 0.22;
+          #include <dithering_fragment>
+          `
+        );
+      };
+      hm.customProgramCacheKey = () => 'er_monster_rim_v1';
+    }
   }
 
   body.scale.setScalar(tpl.scale);
@@ -2881,7 +2959,7 @@ export function createLootBagModel(
 /**
  * Sculpted Eldoria & Port Solis NPCs (Quest Master, Merchant, Banker, Vaultkeeper, Ship Captain, Trainer).
  */
-export type NpcRole = 'quest' | 'merchant' | 'banker' | 'depot' | 'captain' | 'trainer';
+export type NpcRole = 'quest' | 'merchant' | 'banker' | 'depot' | 'captain' | 'trainer' | 'dummy';
 
 export function createNpcModel(
   role: NpcRole,
@@ -2892,6 +2970,94 @@ export function createNpcModel(
   const group = new THREE.Group();
   if (!skipContactShadow) {
     addContactShadow(group, 0.92, libs.contactShadow);
+  }
+
+  if (role === 'dummy') {
+    const strawMat = new THREE.MeshStandardMaterial({ color: 0xd4b472, roughness: 0.94, metalness: 0.0 });
+    const burlapMat = new THREE.MeshStandardMaterial({ color: 0x9b7a4b, roughness: 0.92, metalness: 0.02 });
+    const paintRedMat = new THREE.MeshStandardMaterial({ color: 0xb42318, roughness: 0.72, metalness: 0.04 });
+    const paintGoldMat = new THREE.MeshStandardMaterial({ color: 0xe6be5c, roughness: 0.52, metalness: 0.35 });
+    const basePlank = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.12, 0.92), libs.timber);
+    basePlank.position.y = 0.06;
+    const baseCross = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.08, 0.76), libs.timber);
+    baseCross.position.y = 0.14;
+    baseCross.rotation.y = Math.PI / 4;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 1.95, 8), libs.timber);
+    post.position.y = 1.05;
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.25, 0.82, 12), burlapMat);
+    torso.position.y = 1.18;
+    const bandTop = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.028, 6, 14), libs.steelMetal);
+    bandTop.rotation.x = Math.PI / 2;
+    bandTop.position.y = 1.44;
+    const bandMid = new THREE.Mesh(new THREE.TorusGeometry(0.285, 0.032, 6, 14), libs.leatherMat);
+    bandMid.rotation.x = Math.PI / 2;
+    bandMid.position.y = 1.06;
+    const bandBot = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.026, 6, 14), libs.steelMetal);
+    bandBot.rotation.x = Math.PI / 2;
+    bandBot.position.y = 0.82;
+    const armBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.24, 8), libs.timber);
+    armBar.rotation.z = Math.PI / 2;
+    armBar.position.y = 1.42;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 10), strawMat);
+    head.scale.set(0.95, 1.08, 0.92);
+    head.position.y = 1.82;
+    const helmetRim = new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.024, 6, 12), libs.steelMetal);
+    helmetRim.rotation.x = Math.PI / 2;
+    helmetRim.position.y = 1.89;
+    // Front bullseye target plate
+    const targetOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.04, 14), paintRedMat);
+    targetOuter.rotation.x = Math.PI / 2;
+    targetOuter.position.set(0, 1.24, 0.295);
+    const targetRing = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.046, 14), strawMat);
+    targetRing.rotation.x = Math.PI / 2;
+    targetRing.position.set(0, 1.24, 0.302);
+    const targetCenter = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.052, 12), paintGoldMat);
+    targetCenter.rotation.x = Math.PI / 2;
+    targetCenter.position.set(0, 1.24, 0.308);
+    // Side training shield pad
+    const shieldPad = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.07), libs.timber);
+    shieldPad.position.set(-0.56, 1.38, 0.08);
+    shieldPad.rotation.y = 0.28;
+    const shieldRim = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.02, 6, 10), paintGoldMat);
+    shieldRim.position.set(-0.56, 1.38, 0.12);
+    shieldRim.rotation.y = 0.28;
+    // Subtle floating marker above dummy
+    const markerGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const markerMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.75,
+      roughness: 0.35,
+    });
+    const marker = new THREE.Mesh(markerGeo, markerMat);
+    marker.name = 'npcMarker';
+    marker.position.y = 2.48;
+    const hitProxy = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.55, 2.2, 8),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.y = 1.1;
+    hitProxy.userData = { entityType: 'npc', entityId: entityId || 'npc-dummy-eldoria' };
+    group.add(
+      basePlank,
+      baseCross,
+      post,
+      torso,
+      bandTop,
+      bandMid,
+      bandBot,
+      armBar,
+      head,
+      helmetRim,
+      targetOuter,
+      targetRing,
+      targetCenter,
+      shieldPad,
+      shieldRim,
+      marker,
+      hitProxy
+    );
+    return { group, hitProxy };
   }
 
   const robeColor =

@@ -27,8 +27,10 @@ const COMMUNITY_LINKS = [
 ];
 
 const LIBRARY_LINKS = [
-  { path: '/world', label: 'World Information' },
-  { path: '/vocations', label: 'Vocations' },
+  { path: '/world', label: 'World Atlas' },
+  { path: '/locations/forgotten-cathedral', label: 'Forgotten Cathedral' },
+  { path: '/locations/ironfist-camp', label: 'Ironfist Camp' },
+  { path: '/vocations', label: 'Classes' },
   { path: '/creatures', label: 'Creatures' },
   { path: '/items', label: 'Items Database' },
   { path: '/quests', label: 'Quests' },
@@ -50,7 +52,10 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   const isCommunityActive = COMMUNITY_LINKS.some(
     (l) => currentPath === l.path || currentPath.startsWith(`${l.path}/`)
   );
-  const isLibraryActive = LIBRARY_LINKS.some((l) => currentPath === l.path);
+  const isLibraryActive =
+    LIBRARY_LINKS.some((l) => currentPath === l.path) ||
+    currentPath.startsWith('/vocations/') ||
+    currentPath.startsWith('/locations/');
 
   const go = (path: string) => {
     setOpenMenu(null);
@@ -283,7 +288,9 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                 { path: '/characters', label: 'Characters' },
                 { path: '/guilds', label: 'Guilds' },
                 { path: '/world', label: 'World Atlas' },
-                { path: '/vocations', label: 'Vocations' },
+                { path: '/locations/forgotten-cathedral', label: 'Forgotten Cathedral' },
+                { path: '/locations/ironfist-camp', label: 'Ironfist Camp' },
+                { path: '/vocations', label: 'Classes' },
                 { path: '/creatures', label: 'Creatures' },
                 { path: '/items', label: 'Items Database' },
                 { path: '/quests', label: 'Quests' },
@@ -324,7 +331,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
             <div className="col-span-2 sm:col-span-1 space-y-2">
               <div className="font-display text-base font-bold text-[#f6d365]">Eternal Realms</div>
               <p className="text-slate-400 leading-relaxed">
-                Persistent dark fantasy 3D MMORPG spanning {worldName} Citadel, Port Solis, Aetherport Maritime City, Darkwood Forest, and the Subterranean Underworld.
+                Persistent dark fantasy 3D MMORPG spanning {worldName} Citadel, Darkwood Forest, The Ironfist Giant Camp, Egypt &amp; North Desert, The Forgotten Cathedral, and six vertical cavern depths.
               </p>
             </div>
             <div className="space-y-2">
@@ -375,14 +382,34 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                     News &amp; Chronicles
                   </button>
                 </li>
+                <li>
+                  <button type="button" onClick={() => go('/support')} className="hover:text-[#f6d365]">
+                    Support &amp; Spells
+                  </button>
+                </li>
               </ul>
             </div>
             <div className="space-y-2">
-              <div className="font-semibold text-[#d5cab6]">Encyclopedia</div>
+              <div className="font-semibold text-[#d5cab6]">World &amp; Codex</div>
               <ul className="space-y-1.5">
                 <li>
                   <button type="button" onClick={() => go('/world')} className="hover:text-[#f6d365]">
-                    World Information
+                    World Atlas (6 Floors)
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => go('/locations/forgotten-cathedral')} className="hover:text-[#f6d365]">
+                    The Forgotten Cathedral
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => go('/locations/ironfist-camp')} className="hover:text-[#f6d365]">
+                    The Ironfist Giant Camp
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => go('/vocations')} className="hover:text-[#f6d365]">
+                    Playable Classes
                   </button>
                 </li>
                 <li>
@@ -398,11 +425,6 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                 <li>
                   <button type="button" onClick={() => go('/quests')} className="hover:text-[#f6d365]">
                     Quests
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => go('/support')} className="hover:text-[#f6d365]">
-                    Support &amp; Guides
                   </button>
                 </li>
                 <li>

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronRight,
   Compass,
   Globe,
   Layers,
@@ -12,7 +13,7 @@ import {
   Shield,
   Skull,
 } from 'lucide-react';
-import { MONSTER_TEMPLATES, ZONES } from '../shared/gameData';
+import { MONSTER_TEMPLATES, ZONES, type ZoneId } from '../shared/gameData';
 import {
   FLOOR_IDS,
   GRID_HEIGHT,
@@ -38,6 +39,8 @@ import {
 } from '../game/atlasRenderer';
 import { portalApi } from '../services/portalApi';
 import type { RealmSummary } from '../shared/portalTypes';
+import { PORTAL_MEDIA } from './mediaLibrary';
+import { ArtworkFrame } from './PortalArtwork';
 import { PageBannerHeader } from './portalHelpers';
 
 interface WorldPageProps {
@@ -51,12 +54,27 @@ const FLOOR_LABELS: Record<FloorId, string> = {
   [-1]: 'Depth -1',
   [-2]: 'Depth -2',
   [-3]: 'Depth -3',
+  [-4]: 'Catacombs (-4)',
+  [-5]: 'Sealed Abyss (-5)',
 };
 
 const WORLD_WIDTH_M = WORLD_MAX_X - WORLD_MIN_X;
 const WORLD_HEIGHT_M = WORLD_MAX_Z - WORLD_MIN_Z;
 const WORLD_CENTER_X = (WORLD_MIN_X + WORLD_MAX_X) * 0.5;
 const WORLD_CENTER_Z = (WORLD_MIN_Z + WORLD_MAX_Z) * 0.5;
+
+const UNDERGROUND_ZONES = new Set<ZoneId>([
+  'dark_cave',
+  'catacombs',
+  'infernal_abyss',
+  'solis_abyss',
+  'underworld_caves',
+]);
+
+function parseMinZoneLevel(rec: string): number {
+  const m = /\d+/.exec(rec);
+  return m ? Number(m[0]) : 1;
+}
 
 export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPlayNow }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -85,6 +103,8 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     cz: WORLD_CENTER_Z,
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [surfaceFilter, setSurfaceFilter] = useState<'all' | 'surface' | 'underground'>('all');
+  const [levelBracket, setLevelBracket] = useState<'all' | 'starter' | 'mid' | 'high'>('all');
   const [spawns, setSpawns] = useState<
     Record<string, { spawnCount: number; coordinates: { x: number; z: number }[] }>
   >({});
@@ -107,7 +127,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     return () => ro.disconnect();
   }, [isFullscreen]);
 
-  // Fit entire world cleanly with 1:1 proportions regardless of viewport aspect ratio
   const computeViewWindow = useCallback(
     (zLevel: number, center: { cx: number; cz: number }, canvasW: number, canvasH: number) => {
       const safeW = Math.max(1, canvasW);
@@ -181,11 +200,9 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     const spanX = halfSpanX * 2;
     const spanZ = halfSpanZ * 2;
 
-    // 1. Living ocean / cavern stone backdrop filling edge-to-edge (no black void)
     ctx.fillStyle = getAtlasBackdropColor(selectedFloor);
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Subtle ocean latitude/longitude ripple lines across extended sea backdrop
     if (selectedFloor === 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(130, 185, 224, 0.08)';
@@ -205,7 +222,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
       ctx.restore();
     }
 
-    // 2. Blit cached rich painted continent bitmap (blended biomes, relief, Nile, pyramids, dotted Road to Egypt)
     const bitmap = getAtlasTerrainCanvas(selectedFloor);
     const sx = ((minX - WORLD_MIN_X) / WORLD_WIDTH_M) * bitmap.width;
     const sy = ((minZ - WORLD_MIN_Z) / WORLD_HEIGHT_M) * bitmap.height;
@@ -221,7 +237,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
 
     const iconAvoidBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
 
-    // 3. Clustered Creature Spawns (clean & readable at every zoom)
     if (showSpawns && selectedFloor === 0) {
       const spawnPoints: { data: { isBoss: boolean }; px: number; py: number }[] = [];
       for (const [tid, info] of Object.entries(spawns)) {
@@ -264,7 +279,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
       }
     }
 
-    // 4. Clustered NPC Markers (keeps city labels unobstructed when zoomed out)
     if (showNpcs) {
       const npcPts: { data: string; px: number; py: number }[] = [];
       for (const npc of WORLD_NPCS) {
@@ -303,7 +317,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
       }
     }
 
-    // 5. Landmarks (diamond cartographic markers + selected highlight)
     const labelItems: LabelPlacementItem[] = [];
     for (const lm of WORLD_LANDMARKS) {
       if (lm.floor !== selectedFloor) continue;
@@ -343,7 +356,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
       }
     }
 
-    // 6. Importance-Tiered Region & City Labels with Collision Avoidance
     if (selectedFloor === 0) {
       const mobileScale = cssW < 520 ? 0.86 : 1.0;
       for (const lbl of ATLAS_REGION_LABELS) {
@@ -365,7 +377,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
       }
     }
 
-    // Reserve compass rose corner from label collision
     const compassR = Math.max(20, Math.min(30, cssW * 0.036));
     const compassX = cssW - compassR - 22;
     const compassY = cssH - compassR - 22;
@@ -377,8 +388,6 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     });
 
     drawLabelsWithCollision(ctx, labelItems, iconAvoidBoxes, cssW, cssH);
-
-    // 7. Parchment-style double border & ornate compass rose
     drawParchmentBorder(ctx, cssW, cssH, true);
     drawCompassRose(ctx, compassX, compassY, compassR);
 
@@ -550,6 +559,21 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     if (closest) setSelectedLandmarkId(closest.id);
   };
 
+  const filteredZones = useMemo(() => {
+    return Object.values(ZONES).filter((z) => {
+      const isUnder = UNDERGROUND_ZONES.has(z.id);
+      if (surfaceFilter === 'surface' && isUnder) return false;
+      if (surfaceFilter === 'underground' && !isUnder) return false;
+      if (levelBracket !== 'all') {
+        const lvl = z.safeZone ? 1 : parseMinZoneLevel(z.recommendedLevel);
+        if (levelBracket === 'starter' && lvl >= 20) return false;
+        if (levelBracket === 'mid' && (lvl < 20 || lvl >= 45)) return false;
+        if (levelBracket === 'high' && lvl < 45) return false;
+      }
+      return true;
+    });
+  }, [surfaceFilter, levelBracket]);
+
   const totalMetersW = GRID_WIDTH * TILE_SIZE;
   const totalMetersH = GRID_HEIGHT * TILE_SIZE;
 
@@ -557,12 +581,18 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     ? 'fixed inset-0 z-[95] flex flex-col bg-[#080d14] p-2 sm:p-3 gap-2'
     : 'rounded-xl border border-[#c5a059]/40 bg-[#0e131d] p-2.5 sm:p-3.5 space-y-2.5';
 
+  const landmarkGuidePath = activeLandmark.id.startsWith('cathedral_')
+    ? '/locations/forgotten-cathedral'
+    : activeLandmark.id.startsWith('ironfist_')
+      ? '/locations/ironfist-camp'
+      : null;
+
   return (
     <div>
       <PageBannerHeader
         kicker="Atlas & Lore"
         title="World Information"
-        subtitle={`Explore the ${GRID_WIDTH}×${GRID_HEIGHT} tile (${totalMetersW}m × ${totalMetersH}m) continent of Eternal Realms across four vertical floors, safe harbor cities, and high-level hunting grounds.`}
+        subtitle={`Explore the ${GRID_WIDTH}×${GRID_HEIGHT} tile (${totalMetersW}m × ${totalMetersH}m) continent of Eternal Realms across ${FLOOR_IDS.length} vertical floors (Surface 0 down to Abyss -5), safe harbor cities, and high-level hunting grounds.`}
         rightSlot={
           <button
             type="button"
@@ -603,6 +633,84 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
           </div>
         </section>
 
+        {/* Featured Regional Expansion Guides */}
+        <section className="grid gap-4 md:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('/locations/forgotten-cathedral')}
+            className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
+          >
+            <ArtworkFrame
+              src={PORTAL_MEDIA.cathedralExterior.src}
+              alt={PORTAL_MEDIA.cathedralExterior.alt}
+              mediaType="concept"
+              showMediaTag
+              scrim
+              aspectClass="aspect-[16/9]"
+              imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+            <div className="p-4 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-[#c5a059]">Subterranean · Floors 0 to -5</div>
+                <div className="font-display text-base font-bold text-[#fff7e6]">
+                  The Forgotten Cathedral Guide
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/locations/ironfist-camp')}
+            className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
+          >
+            <ArtworkFrame
+              src={PORTAL_MEDIA.ironfistPanorama.src}
+              alt={PORTAL_MEDIA.ironfistPanorama.alt}
+              mediaType="concept"
+              showMediaTag
+              scrim
+              aspectClass="aspect-[16/9]"
+              imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+            <div className="p-4 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-emerald-300">Outdoor Surface · Floor 0 · Lv. 20–40</div>
+                <div className="font-display text-base font-bold text-[#fff7e6]">
+                  Ironfist Giant Camp Guide
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/creatures')}
+            className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
+          >
+            <ArtworkFrame
+              src={PORTAL_MEDIA.undergroundCaverns.src}
+              alt={PORTAL_MEDIA.undergroundCaverns.alt}
+              mediaType="concept"
+              showMediaTag
+              scrim
+              aspectClass="aspect-[16/9]"
+              imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+            <div className="p-4 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-sky-300">Cavern Network · Floors -1 to -3</div>
+                <div className="font-display text-base font-bold text-[#fff7e6]">
+                  Underground Bestiary &amp; Drops
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
+            </div>
+          </button>
+        </section>
+
         {/* Interactive World Map (Edge-to-Edge Atlas) */}
         <section className="space-y-6">
           <div className={atlasFrameClass}>
@@ -618,14 +726,14 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1">
-                  <Layers className="h-3.5 w-3.5 text-[#c5a059] ml-1 mr-0.5" />
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-1 overflow-x-auto max-w-full">
+                  <Layers className="h-3.5 w-3.5 text-[#c5a059] ml-1 mr-0.5 shrink-0" />
                   {FLOOR_IDS.map((fid) => (
                     <button
                       key={fid}
                       type="button"
                       onClick={() => setSelectedFloor(fid)}
-                      className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                         selectedFloor === fid
                           ? 'bg-[#c5a059] text-[#090c12]'
                           : 'text-slate-300 hover:text-white'
@@ -747,7 +855,7 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                 </span>
               </div>
               <span className="font-mono-num text-[10.5px] text-slate-400">
-                Pinch / scroll to zoom · drag to pan · zoom in for small labels &amp; individual pins
+                Pinch / scroll to zoom · drag to pan · click any pin for details
               </span>
             </div>
           </div>
@@ -765,6 +873,16 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
               </div>
               <h2 className="font-display text-xl font-bold text-[#fff7e6]">{activeLandmark.name}</h2>
               <p className="text-sm text-[#cbbda4]">{activeLandmark.levelHint}</p>
+              {landmarkGuidePath && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate(landmarkGuidePath)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#f6d365] hover:underline"
+                >
+                  <span>Open Regional Guide</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="lg:col-span-8 rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-3">
@@ -794,14 +912,68 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
           </div>
         </section>
 
-        {/* All Regions Breakdown */}
+        {/* All Regions Breakdown with Filter Controls */}
         <section className="space-y-4">
-          <h2 className="font-display text-2xl font-bold text-[#fff7e6]">
-            Regions &amp; Hunting Grounds ({Object.keys(ZONES).length})
-          </h2>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+            <h2 className="font-display text-2xl font-bold text-[#fff7e6]">
+              Regions &amp; Hunting Grounds ({filteredZones.length})
+            </h2>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0e131d] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All Elevation' },
+                    { id: 'surface', label: 'Surface' },
+                    { id: 'underground', label: 'Underground' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSurfaceFilter(tab.id)}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                      surfaceFilter === tab.id
+                        ? 'bg-[#c5a059] text-[#090c12]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0e131d] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All Levels' },
+                    { id: 'starter', label: '1–19' },
+                    { id: 'mid', label: '20–44' },
+                    { id: 'high', label: '45+' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setLevelBracket(tab.id)}
+                    className={`rounded-md px-2.5 py-1 font-mono-num font-semibold transition-colors whitespace-nowrap ${
+                      levelBracket === tab.id
+                        ? 'bg-[#c5a059] text-[#090c12]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {Object.values(ZONES).map((z) => (
-              <div key={z.id} className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-2 flex flex-col justify-between">
+            {filteredZones.map((z) => (
+              <div
+                key={z.id}
+                className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-2 flex flex-col justify-between"
+              >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-display text-lg font-bold text-[#fff7e6]">{z.name}</h3>
@@ -822,7 +994,9 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                   <p className="text-sm text-[#b9b2a4]">{z.subtitle}</p>
                 </div>
                 <div className="pt-2 flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-mono-num">Center: X:{z.center[0]} / Z:{z.center[1]}</span>
+                  <span className="font-mono-num">
+                    Center: X:{z.center[0]} / Z:{z.center[1]}
+                  </span>
                   <button
                     type="button"
                     onClick={() => onNavigate('/creatures')}

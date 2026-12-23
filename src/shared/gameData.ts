@@ -5,6 +5,23 @@ import {
   tileElevationY,
   type FloorId,
 } from './worldGrid.ts';
+import { EGYPT_CAVE_ITEMS, EGYPT_CAVE_MONSTERS } from './egyptCaveExpansion.ts';
+import {
+  CATHEDRAL_ITEMS,
+  CATHEDRAL_MONSTERS,
+  CATHEDRAL_QUESTS,
+} from './forgottenCathedral.ts';
+import {
+  IRONFIST_ITEMS,
+  IRONFIST_MONSTERS,
+  IRONFIST_QUESTS,
+} from './ironfistCamp.ts';
+import {
+  getSkillTriesMultiplier,
+  getTriesNeededForSkill,
+  SKILL_CURVE_CONFIG,
+  SKILL_RATE_LIMITS,
+} from './skillConfig.ts';
 
 export { getLandmarkAt, normalizeFloor, type FloorId };
 
@@ -255,6 +272,8 @@ export interface VocationConfig {
   attackRange: number;
   attackIntervalMs: number;
   primarySkill: SkillKey;
+  primaryWeaponLabel?: string;
+  primaryArchetypeLabel?: string;
   startingWeapon: string;
   startingShield?: string;
   startingArmor: string;
@@ -266,7 +285,7 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     id: 'knight',
     name: 'Knight',
     title: 'Vanguard of Eldoria',
-    description: 'Master of steel and shield. High HP and Carry Capacity, auto-chasing enemies into melee range.',
+    description: 'Master of melee weapons — swords, axes, and clubs — paired with heavy shields. High HP and Carry Capacity, auto-chasing enemies into close combat.',
     accentHex: '#d97706',
     cloakColor: 0x8b1e24,
     armorColor: 0x7a8594,
@@ -281,6 +300,8 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackRange: 1.9,
     attackIntervalMs: 2000,
     primarySkill: 'sword',
+    primaryWeaponLabel: 'MELEE',
+    primaryArchetypeLabel: 'Melee (Swords, Axes & Clubs)',
     startingWeapon: 'spike_sword',
     startingShield: 'dwarven_shield',
     startingArmor: 'plate_armor',
@@ -305,6 +326,8 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackRange: 6.6,
     attackIntervalMs: 2000,
     primarySkill: 'magic',
+    primaryWeaponLabel: 'MAGIC',
+    primaryArchetypeLabel: 'Magic (Wands & Staves)',
     startingWeapon: 'wand_of_vortex',
     startingShield: 'wooden_shield',
     startingArmor: 'blue_robe',
@@ -329,6 +352,8 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackRange: 6.6,
     attackIntervalMs: 2000,
     primarySkill: 'magic',
+    primaryWeaponLabel: 'MAGIC',
+    primaryArchetypeLabel: 'Magic (Rods & Staves)',
     startingWeapon: 'snakebite_rod',
     startingShield: 'wooden_shield',
     startingArmor: 'blue_robe',
@@ -353,6 +378,8 @@ export const VOCATIONS: Record<VocationId, VocationConfig> = {
     attackRange: 7.6,
     attackIntervalMs: 2000,
     primarySkill: 'distance',
+    primaryWeaponLabel: 'DISTANCE',
+    primaryArchetypeLabel: 'Distance (Bows, Crossbows & Spears)',
     startingWeapon: 'elvish_bow',
     startingArmor: 'studded_armor',
     spells: ['exura', 'exori_con', 'utani_hur', 'exori_san', 'exevo_mas_san', 'utamo_san', 'exori_gran_con'],
@@ -540,6 +567,7 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // Amulets & Rings
   amulet_of_loss: { id: 'amulet_of_loss', name: 'Amulet of Loss', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 1, minLevel: 1, rarity: 'rare', price: 1000, sellValue: 500, weight: 2.0, tradeable: true, droppable: true, description: 'Sacred golden-jade pendant consumed upon death to protect your equipment and backpack from dropping.' },
+  amulet_of_safeguard: { id: 'amulet_of_safeguard', name: 'Amulet of Safeguard', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 1, minLevel: 1, rarity: 'epic', price: 10000, sellValue: 5000, weight: 2.0, tradeable: true, droppable: true, description: 'Warded gilded-sapphire amulet (10,000 gp). While worn in the amulet slot, protects your equipped gear, backpack, items inside it, and carried backpack gold from dropping on death. Consumed once on death.' },
   wolf_tooth_amulet: { id: 'wolf_tooth_amulet', name: 'Wolf Tooth Amulet', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 2, minLevel: 1, rarity: 'uncommon', price: 140, weight: 1.8, description: 'Braided leather cord bearing a carved wolf fang charm.' },
   platinum_amulet: { id: 'platinum_amulet', name: 'Platinum Amulet', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 4, magicBonus: 2, minLevel: 6, rarity: 'rare', price: 820, weight: 2.5, description: 'Warded platinum pendant reducing incoming blows.' },
   dragon_amulet: { id: 'dragon_amulet', name: 'Dragonfire Amulet', category: 'amulet', subType: 'amulet', slot: 'amulet', armor: 5, magicBonus: 3, minLevel: 12, rarity: 'epic', price: 1900, weight: 3.0, description: 'Ruby-hearted drake medallion radiating ember wards.' },
@@ -696,6 +724,9 @@ export const ITEMS: Record<string, ItemDef> = {
   bulwark_of_aetherport: { id: 'bulwark_of_aetherport', name: 'Bulwark of Aetherport', category: 'shield', subType: 'shield', slot: 'shield', defense: 52, magicBonus: 2, minLevel: 50, rarity: 'legendary', price: 6800, weight: 58, description: 'Ceremonial gilded tower-kite shield bearing the golden harbor trident crest.' },
   shadow_wolf_pelt: { id: 'shadow_wolf_pelt', name: 'Dread Shadow Pelt', category: 'loot', subType: 'loot', rarity: 'rare', price: 240, weight: 4.5, stackable: true, maxStack: 100, description: 'Smoky midnight-fur pelt shed by Darkwood Shadow Wolves.' },
   ironcrown_seal: { id: 'ironcrown_seal', name: 'Ironcrown War Seal', category: 'loot', subType: 'loot', rarity: 'epic', price: 450, weight: 3.5, stackable: true, maxStack: 100, description: 'Heavy spiked bronze insignia claimed from Warlord Vorak Ironcrown.' },
+  ...EGYPT_CAVE_ITEMS,
+  ...CATHEDRAL_ITEMS,
+  ...IRONFIST_ITEMS,
 };
 
 // Normalize explicit item metadata defaults on every ItemDef
@@ -4673,6 +4704,9 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
       { itemId: 'sunshield_aegis', chance: 0.016 },
     ],
   },
+  ...EGYPT_CAVE_MONSTERS,
+  ...CATHEDRAL_MONSTERS,
+  ...IRONFIST_MONSTERS,
 };
 
 export type QuestStepType =
@@ -5703,6 +5737,8 @@ export const QUESTS: QuestDef[] = [
     rewardItemId: 'supreme_health_potion',
     rewardItemQty: 8,
   },
+  ...CATHEDRAL_QUESTS,
+  ...IRONFIST_QUESTS,
 ];
 
 export interface ZoneInfo {
@@ -5949,27 +5985,24 @@ export type SkillMap = Record<SkillKey, SkillEntry>;
 export type EquipmentMap = Partial<Record<EquipSlot, string>>;
 
 export function triesNeededForSkill(skill: SkillKey, level: number): number {
-  const lv = Math.max(1, Math.floor(level));
-  if (skill === 'magic') {
-    return Math.round(45 * Math.pow(1.42, Math.min(80, lv - 1)));
-  }
-  if (skill === 'fishing') {
-    return Math.round(12 * Math.pow(1.16, Math.min(120, Math.max(0, lv - 10))));
-  }
-  return Math.round(18 * Math.pow(1.18, Math.min(120, Math.max(0, lv - 10))));
+  return getTriesNeededForSkill(skill, level);
 }
 
 export function applySkillTries(
   entry: SkillEntry,
   skill: SkillKey,
-  tries: number
+  tries: number,
+  vocation?: VocationId
 ): { next: SkillEntry; leveledUp: number } {
+  const maxLv = SKILL_CURVE_CONFIG[skill]?.maxLevel ?? 200;
   let level = Math.max(1, Math.floor(entry?.level || 1));
   let progress = Number.isFinite(entry?.progress) ? Math.max(0, entry.progress) : 0;
-  let remainingTries = Math.max(0, tries);
+  const clampedTries = Math.min(SKILL_RATE_LIMITS.maxTriesPerEvent, Math.max(0, tries));
+  const multiplier = vocation ? getSkillTriesMultiplier(vocation, skill) : 1;
+  let remainingTries = clampedTries * multiplier;
   let leveledUp = 0;
 
-  while (remainingTries > 0 && level < 200) {
+  while (remainingTries > 0 && level < maxLv) {
     const needed = triesNeededForSkill(skill, level);
     const currentTries = (progress / 100) * needed;
     const totalTries = currentTries + remainingTries;
@@ -6536,12 +6569,43 @@ export interface DeathSummary {
   droppedItems: { itemId: string; name: string; qty: number }[];
   droppedGold?: number;
   amuletOfLossUsed?: boolean;
+  amuletOfSafeguardUsed?: boolean;
   bagCreated?: boolean;
   isPvpDeath?: boolean;
   blessingsUsed: number;
   remainingBlessings: number;
   respawnX: number;
   respawnZ: number;
+}
+
+export function resolveDeathAmuletProtection(amuletItemId?: string | null): {
+  protected: boolean;
+  amuletOfLossUsed: boolean;
+  amuletOfSafeguardUsed: boolean;
+  consumedItemId: 'amulet_of_loss' | 'amulet_of_safeguard' | null;
+} {
+  if (amuletItemId === 'amulet_of_safeguard') {
+    return {
+      protected: true,
+      amuletOfLossUsed: false,
+      amuletOfSafeguardUsed: true,
+      consumedItemId: 'amulet_of_safeguard',
+    };
+  }
+  if (amuletItemId === 'amulet_of_loss') {
+    return {
+      protected: true,
+      amuletOfLossUsed: true,
+      amuletOfSafeguardUsed: false,
+      consumedItemId: 'amulet_of_loss',
+    };
+  }
+  return {
+    protected: false,
+    amuletOfLossUsed: false,
+    amuletOfSafeguardUsed: false,
+    consumedItemId: null,
+  };
 }
 
 export interface NpcDialoguePacket {

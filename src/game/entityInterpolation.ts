@@ -193,3 +193,35 @@ export function stepEntityAnimMotion(
     : (hintMoving && targetSpeed > 0.05) || speed > 0.42;
   return { speed, moving };
 }
+
+/**
+ * Prevents sudden mesh pops when an entity snapshot buffer exits extrapolation or catches a late packet.
+ * True teleports (> teleportThreshold) or explicit snap flags snap immediately; normal deltas blend exponentially.
+ */
+export function dampRemoteRenderPosition(
+  curX: number,
+  curY: number,
+  curZ: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  dtSec: number,
+  snapped: boolean,
+  teleportThreshold = 4.5
+): { x: number; y: number; z: number } {
+  if (snapped || !Number.isFinite(curX) || !Number.isFinite(curY) || !Number.isFinite(curZ)) {
+    return { x: targetX, y: targetY, z: targetZ };
+  }
+  const dist = Math.hypot(targetX - curX, targetZ - curZ);
+  if (dist > teleportThreshold || Math.abs(targetY - curY) > teleportThreshold) {
+    return { x: targetX, y: targetY, z: targetZ };
+  }
+  const safeDt = Math.max(0, Math.min(0.1, dtSec));
+  const xzAlpha = 1 - Math.exp(-24 * safeDt);
+  const yAlpha = 1 - Math.exp(-18 * safeDt);
+  return {
+    x: curX + (targetX - curX) * xzAlpha,
+    y: curY + (targetY - curY) * yAlpha,
+    z: curZ + (targetZ - curZ) * xzAlpha,
+  };
+}

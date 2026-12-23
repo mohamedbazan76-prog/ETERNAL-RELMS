@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Search, Trophy } from 'lucide-react';
-import { VOCATIONS } from '../shared/gameData';
+import { getVocationDisplayName } from '../shared/portalCatalog';
 import type { HighscoreCategory, HighscoreEntry } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { PageBannerHeader, VocationGlyph } from './portalHelpers';
@@ -131,10 +131,10 @@ export const HighscoresPage: React.FC<HighscoresPageProps> = ({ onNavigate }) =>
               }}
               className="min-h-[40px] rounded-lg border border-slate-700 bg-[#0b0f17] px-3 text-xs text-slate-200 outline-none focus:border-[#f6d365]"
             >
-              <option value="all">All Vocations</option>
+              <option value="all">All Classes</option>
               <option value="knight">Knights</option>
               <option value="paladin">Paladins</option>
-              <option value="sorcerer">Sorcerers</option>
+              <option value="sorcerer">Mages</option>
               <option value="druid">Druids</option>
             </select>
 
@@ -219,7 +219,7 @@ export const HighscoresPage: React.FC<HighscoresPageProps> = ({ onNavigate }) =>
                       <td className="px-4 py-3 text-slate-300">
                         <span className="inline-flex items-center gap-1.5">
                           <VocationGlyph vocation={row.vocation} className="h-3.5 w-3.5" />
-                          {VOCATIONS[row.vocation].name}
+                          {getVocationDisplayName(row.vocation)}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-300">

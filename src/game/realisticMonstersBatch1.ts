@@ -249,28 +249,31 @@ export function applyRealisticMonsterBatch1Upgrade(
   }
 
   if (monsterId === 'skeleton_warrior') {
-    // Exposed curved ribcage arches + sternum + rusted chainmail tatters
-    const ribGeo = new THREE.TorusGeometry(0.22, 0.024, 5, 10, Math.PI * 1.15);
-    for (let i = 0; i < 4; i++) {
-      const rib = new THREE.Mesh(ribGeo, p.agedBoneMat);
-      rib.position.set(0, 0.2 - i * 0.11, 0.02);
-      rib.rotation.x = Math.PI * 0.5;
-      rib.rotation.z = Math.PI * 0.92;
-      torso.add(rib);
-    }
-    const sternum = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.05), p.agedBoneMat);
-    sternum.position.set(0, 0.04, 0.23);
+    // Dark recessed ribcage interior cavity so the ivory ribs read sharply instead of a solid white blob
+    const cavity = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.11, 0.46, 8),
+      p.darkChainMat
+    );
+    cavity.position.set(0, 0.52, -0.01);
+    torso.add(cavity);
+    // Rusted iron breast-strap & dark chain tatters for strong value contrast against ivory bone
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.48, 0.34), p.rustedIronMat);
+    strap.position.set(-0.08, 0.54, 0.04);
+    strap.rotation.z = 0.48;
+    torso.add(strap);
+    const sternum = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), p.agedBoneMat);
+    sternum.position.set(0, 0.54, 0.21);
     torso.add(sternum);
     if (refs.leftArm && detailLevel >= 2) {
       addChainLinkStrip(refs.leftArm, p.darkChainMat, 0, -0.42, 0.08, 3, 0.05);
     }
-    // Cracked skull cleave fissure + icy spectral pinpoint glints
-    addScarStreak(head, p.darkChainMat, 0.07, 0.14, 0.2, 0.22, -0.32);
-    const eyeGeo = new THREE.SphereGeometry(0.034, 6, 5);
+    // Cracked skull cleave fissure + icy spectral pinpoint glints inside deep dark sockets
+    addScarStreak(head, p.darkChainMat, 0.07, 0.26, 0.21, 0.2, -0.32);
+    const eyeGeo = new THREE.SphereGeometry(0.036, 7, 5);
     const eL = new THREE.Mesh(eyeGeo, p.cyanSoulGlowMat);
-    eL.position.set(-0.085, 0.04, 0.2);
+    eL.position.set(-0.09, 0.22, 0.245);
     const eR = new THREE.Mesh(eyeGeo, p.cyanSoulGlowMat);
-    eR.position.set(0.085, 0.04, 0.2);
+    eR.position.set(0.09, 0.22, 0.245);
     head.add(eL, eR);
     return animatedExtras;
   }
@@ -336,38 +339,74 @@ export function applyRealisticMonsterBatch1Upgrade(
   }
 
   if (monsterId === 'shadow_demon') {
-    // Cracked magma-veined obsidian chest core
-    const chestPlate = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), p.obsidianCrackMat);
-    chestPlate.position.set(0, 0.12, 0.16);
-    chestPlate.scale.set(1.15, 0.92, 0.65);
-    torso.add(chestPlate);
-    // Asymmetric jagged snapped right horn with glowing magma core
-    const hornGeo = new THREE.ConeGeometry(0.095, 0.56, 6);
-    const hL = new THREE.Mesh(hornGeo, p.obsidianCrackMat);
-    hL.position.set(-0.22, 0.34, 0.04);
-    hL.rotation.set(0.28, 0, 0.42);
+    // Sculpted obsidian pectoral ridges & smoldering magma chest fissures (no flat hexagon/diamond!)
+    for (const s of [-1, 1]) {
+      const pecRidge = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), p.obsidianCrackMat);
+      pecRidge.scale.set(0.95, 0.56, 0.3);
+      pecRidge.position.set(s * 0.21, 0.64, 0.41);
+      pecRidge.rotation.y = s * 0.22;
+      torso.add(pecRidge);
+
+      const pecCrack = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.028, 0.05), p.crimsonGlowMat);
+      pecCrack.position.set(s * 0.19, 0.56, 0.485);
+      pecCrack.rotation.z = s * 0.24;
+      torso.add(pecCrack);
+
+      const abSeam = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.026, 0.05), p.crimsonGlowMat);
+      abSeam.position.set(s * 0.12, 0.41, 0.435);
+      abSeam.rotation.z = s * 0.18;
+      torso.add(abSeam);
+    }
+    const sternumCrack = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.38, 0.06), p.crimsonGlowMat);
+    sternumCrack.position.set(0, 0.52, 0.495);
+    torso.add(sternumCrack);
+
+    // Floating smoldering ember shards orbiting near demon shoulders
+    const emberGeo = new THREE.OctahedronGeometry(0.048, 0);
+    for (let i = 0; i < 4; i++) {
+      const emb = new THREE.Mesh(emberGeo, p.emberAuraMat);
+      const a = (i / 4) * Math.PI * 2;
+      emb.position.set(Math.cos(a) * 0.85, 1.05 + (i % 2) * 0.24, Math.sin(a) * 0.48);
+      emb.name = 'realisticEmber';
+      emb.userData.spinSpeed = 1.6;
+      torso.add(emb);
+      animatedExtras.push(emb);
+    }
+
+    // Asymmetric jagged snapped right horn with glowing molten core
+    const hornGeo = new THREE.ConeGeometry(0.078, 0.42, 7);
     const hR = new THREE.Mesh(hornGeo, p.obsidianCrackMat);
-    hR.position.set(0.22, 0.26, 0.04);
-    hR.scale.y = 0.54; // broken horn!
-    hR.rotation.set(0.25, 0, -0.38);
-    const hCore = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5), p.crimsonGlowMat);
-    hCore.position.set(0.28, 0.36, 0.06);
-    // Molten ember eyes visible from afar
-    const eyeGeo = new THREE.SphereGeometry(0.052, 6, 5);
+    hR.position.set(0.24, 0.46, 0.06);
+    hR.scale.y = 0.58;
+    hR.rotation.set(0.25, 0, -0.44);
+    const hCore = new THREE.Mesh(new THREE.SphereGeometry(0.048, 7, 5), p.crimsonGlowMat);
+    hCore.position.set(0.32, 0.56, 0.08);
+
+    // Fierce molten eyes under dark brow
+    const eyeGeo = new THREE.SphereGeometry(0.048, 7, 6);
     const eL = new THREE.Mesh(eyeGeo, p.crimsonGlowMat);
-    eL.position.set(-0.12, 0.08, 0.29);
+    eL.position.set(-0.12, 0.26, 0.285);
     const eR = new THREE.Mesh(eyeGeo, p.crimsonGlowMat);
-    eR.position.set(0.12, 0.08, 0.29);
-    head.add(hL, hR, hCore, eL, eR);
-    // Broken iron shackles + chains hanging from wrists
+    eR.position.set(0.12, 0.26, 0.285);
+    head.add(hR, hCore, eL, eR);
+
+    // Broken iron shackles + dangling chains from wrists
     if (refs.leftArm && detailLevel >= 2) {
-      addChainLinkStrip(refs.leftArm, p.darkChainMat, -0.06, -0.52, 0.08, 4, -0.1);
+      const cuffL = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.032, 6, 12), p.rustedIronMat);
+      cuffL.rotation.x = Math.PI * 0.5;
+      cuffL.position.set(0, -0.66, 0.05);
+      refs.leftArm.add(cuffL);
+      addChainLinkStrip(refs.leftArm, p.darkChainMat, -0.06, -0.68, 0.08, 4, -0.1);
     }
     if (refs.rightArm && detailLevel >= 2) {
-      addChainLinkStrip(refs.rightArm, p.darkChainMat, 0.06, -0.52, 0.08, 3, 0.14);
+      const cuffR = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.032, 6, 12), p.rustedIronMat);
+      cuffR.rotation.x = Math.PI * 0.5;
+      cuffR.position.set(0, -0.62, 0.05);
+      refs.rightArm.add(cuffR);
+      addChainLinkStrip(refs.rightArm, p.darkChainMat, 0.06, -0.64, 0.08, 3, 0.14);
     }
     // Rotating smoky ember ground aura ring (kept separate for live rotation!)
-    const aura = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.38, 20), p.shadowAuraMat);
+    const aura = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.38, 24), p.shadowAuraMat);
     aura.rotation.x = -Math.PI * 0.5;
     aura.position.y = 0.09;
     aura.name = 'realisticBossAura';

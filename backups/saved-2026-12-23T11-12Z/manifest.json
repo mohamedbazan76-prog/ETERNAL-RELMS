@@ -1,0 +1,35 @@
+{
+  "createdAt": "2026-12-23T11:12:02.618Z",
+  "files": [
+    {
+      "name": "portal-state.json",
+      "bytes": 5286,
+      "sha256": "4ba5d3359e95b0b43149f52ac1c366256612f69b7ac6d7179291e65eee04b730"
+    },
+    {
+      "name": "world-state.json",
+      "bytes": 21154,
+      "sha256": "d7726b9f458149d6d78f407b5a87f0734a76c60753ae760e060b97d6df95335e"
+    },
+    {
+      "name": "audit-log.jsonl",
+      "bytes": 2439,
+      "sha256": "6d4e81dbc3d44db5346b4b13f4003a6a7eaff64d7c1200bb85635872463e8808"
+    },
+    {
+      "name": "firebase-applet-config.json",
+      "bytes": 520,
+      "sha256": "56fde1739cf8342f564eacbfab8b1d0923df39e53b527260cc835082ac888e8b"
+    },
+    {
+      "name": "firebase-blueprint.json",
+      "bytes": 9750,
+      "sha256": "13f1c46cf2d570e8b18a62f6bbda8ab4d5a19dffd1eeb0d2e718394181c787ab"
+    },
+    {
+      "name": "firestore.rules",
+      "bytes": 13163,
+      "sha256": "fdf8ad82c3c925f5e09b7a8c0ad986317c995226aea57d2eb9738b3bed463d1d"
+    }
+  ]
+}

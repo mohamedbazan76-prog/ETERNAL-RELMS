@@ -54,8 +54,8 @@ test('automatic item cleanup is disabled and preserves legacy items, backpack, d
 });
 
 test('Egypt expansion adds 10 walkable safe-zone NPCs, 3 quests, 3 vaults, and keeps world proportions intact', () => {
-  // Full world grid covers Eldoria, Port Solis, Aetherport, Darkwood AND North Desert / Egypt
-  assert.equal(GRID_WIDTH, 337);
+  // Full world grid covers Eldoria, Port Solis, Aetherport, Darkwood, North Desert / Egypt (337+) AND additive eastern expansions
+  assert.ok(GRID_WIDTH >= 337, `Expected GRID_WIDTH >= 337 (got ${GRID_WIDTH})`);
   assert.equal(GRID_HEIGHT, 336);
 
   // 10 new citizen NPCs stand on walkable tiles inside Egypt safe zone

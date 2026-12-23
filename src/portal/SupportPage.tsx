@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, LifeBuoy, Send, ShieldCheck } from 'lucide-react';
-import { SPELLS, VOCATIONS } from '../shared/gameData';
+import { SPELLS } from '../shared/gameData';
+import { formatVocationsLabel } from '../shared/portalCatalog';
 import type { PublicAccount, SupportTicket } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { formatDateTime, PageBannerHeader } from './portalHelpers';
@@ -163,7 +164,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({ account, onNavigate })
                     <td className="px-4 py-2.5 font-medium text-white whitespace-nowrap">{sp.name}</td>
                     <td className="px-4 py-2.5 font-mono-num text-[#f6d365] whitespace-nowrap">{sp.words}</td>
                     <td className="px-4 py-2.5 text-xs text-[#cbbda4]">
-                      {sp.vocations.map((v) => VOCATIONS[v]?.name || v).join(', ')}
+                      {formatVocationsLabel(sp.vocations)}
                     </td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-slate-300">{sp.minLevel}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-sky-300">{sp.manaCost}</td>

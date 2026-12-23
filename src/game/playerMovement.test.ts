@@ -266,3 +266,28 @@ test('high-latency jitter does not rubber-band predicted player backwards mid-st
   assert.ok(sDesync.x < 10.1, `Expected gentle reconciliation pull toward wall, got x=${sDesync.x}`);
 });
 
+test('sub-step render coordinates interpolate smoothly across non-60Hz frame intervals', () => {
+  const s = createPlayerMovementState(0, 0, 0);
+  // Step at ~40 FPS (25ms): 1 substep (16.67ms) + 8.33ms remainder
+  stepPlayerMovementFrame(
+    s,
+    {
+      dtSec: 0.025,
+      nowMs: 1000,
+      maxSpeed: 7.8,
+      manualActive: true,
+      manualDirX: 1,
+      manualDirZ: 0,
+      manualMag: 1,
+      clickPath: [],
+      minX: -500,
+      maxX: 500,
+      minZ: -500,
+      maxZ: 500,
+    },
+    openWorld
+  );
+  assert.ok(s.renderX >= s.prevX && s.renderX <= s.x, `Expected renderX in [${s.prevX}, ${s.x}], got ${s.renderX}`);
+});
+
+

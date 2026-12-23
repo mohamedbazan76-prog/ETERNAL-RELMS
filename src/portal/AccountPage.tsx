@@ -20,8 +20,10 @@ import {
   type SkinToneId,
   type VocationId,
 } from '../shared/gameData';
+import { getVocationDisplayName } from '../shared/portalCatalog';
 import type { AccountCharacterSummary, PublicAccount } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
+import { auth, saveCharacterToFirestore } from '../services/firebase';
 import { PageBannerHeader, VocationGlyph, formatDateTime, formatShortDate } from './portalHelpers';
 
 interface AccountPageProps {
@@ -117,14 +119,58 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await portalApi.createCharacter({
+      const created = await portalApi.createCharacter({
         name: newName.trim(),
         vocation: newVoc,
         appearance: newAppearance,
       });
+      const fbUser = auth.currentUser;
+      let cloudMsg = '';
+      if (fbUser && created?.character?.id) {
+        const backupKey = `er_unsaved_cloud_backup_v1:${fbUser.uid}:${created.character.id}`;
+        const queueLocalRetry = () => {
+          try {
+            window.localStorage.setItem(
+              backupKey,
+              JSON.stringify({
+                uid: fbUser.uid,
+                docId: created.character.id,
+                savedAt: Date.now(),
+                character: created.character,
+              })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        };
+        try {
+          const saved = await saveCharacterToFirestore(
+            fbUser.uid,
+            created.character,
+            created.character.id,
+            { allowNew: true }
+          );
+          if (saved) {
+            try {
+              window.localStorage.removeItem(backupKey);
+            } catch {
+              // ignore
+            }
+            cloudMsg = ' Cloud backup confirmed in Firestore.';
+          } else {
+            queueLocalRetry();
+            cloudMsg = ' Saved on server; queued for automatic Firestore retry when entering the game.';
+          }
+        } catch (cloudErr) {
+          queueLocalRetry();
+          cloudMsg = ` Saved on server; queued for Firestore retry (${
+            cloudErr instanceof Error ? cloudErr.message : 'retry on play'
+          }).`;
+        }
+      }
       setNewName('');
       setShowCreateForm(false);
-      setNotice('New hero forged and ready to enter Eldoria.');
+      setNotice(`New hero forged and ready to enter Eldoria.${cloudMsg}`);
       await onRefreshAccount();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create character.');
@@ -140,7 +186,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     try {
       await portalApi.deleteCharacter(charId);
       setDeleteConfirmId(null);
-      setNotice('Character permanently removed.');
+      setNotice('Character archived safely. Administrators can restore it with its original ID and progress.');
       await onRefreshAccount();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete character.');
@@ -389,7 +435,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     >
                       <div className="flex items-center gap-2 font-display text-sm font-bold text-[#fff7e6]">
                         <VocationGlyph vocation={vid} />
-                        <span>{voc.name}</span>
+                        <span>{getVocationDisplayName(vid)}</span>
                       </div>
                       <p className="mt-1.5 text-[11px] text-slate-400 line-clamp-2">{voc.description}</p>
                     </button>
@@ -533,7 +579,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           )}
                         </div>
                         <div className="text-xs text-slate-400">
-                          Level {c.level} {VOCATIONS[c.vocation].name} · {ZONES[c.zone]?.name || c.zone}
+                          Level {c.level} {getVocationDisplayName(c.vocation)} · {ZONES[c.zone]?.name || c.zone}
                         </div>
                         {c.guildName && (
                           <div className="text-[11px] text-[#c5a059] mt-0.5">

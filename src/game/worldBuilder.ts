@@ -3,6 +3,8 @@ import {
   ELDORIA_SAFE_RADIUS,
   type GraphicsQuality,
 } from '../shared/gameData';
+import { buildCathedralFloorProps } from './cathedralProps';
+import { buildIronfistCampProps } from './ironfistProps';
 import {
   FLOOR_IDS,
   GRID_HEIGHT,
@@ -1560,6 +1562,7 @@ function buildStairPortalVisual(
 }
 
 function npcIdToRole(id: string): NpcRole {
+  if (id.startsWith('npc-dummy-')) return 'dummy';
   if (id.includes('quest') || id === 'npc-nile-anubis' || id === 'npc-nile-isis' || id === 'npc-nile-scribe' || id === 'npc-road-healer') return 'quest';
   if (id.includes('merchant') || id.includes('magic') || id.includes('food') || id === 'npc-nile-bazaar' || id === 'npc-road-trader') return 'merchant';
   if (id.includes('banker')) return 'banker';
@@ -1612,18 +1615,24 @@ export function buildFantasyWorld(
     [-1]: new THREE.Group(),
     [-2]: new THREE.Group(),
     [-3]: new THREE.Group(),
+    [-4]: new THREE.Group(),
+    [-5]: new THREE.Group(),
   };
   const collidableMeshesByFloor: Record<FloorId, THREE.Object3D[]> = {
     0: [],
     [-1]: [],
     [-2]: [],
     [-3]: [],
+    [-4]: [],
+    [-5]: [],
   };
   const torchPositionsByFloor: Record<FloorId, THREE.Vector3[]> = {
     0: [],
     [-1]: [],
     [-2]: [],
     [-3]: [],
+    [-4]: [],
+    [-5]: [],
   };
   const caveLampGroups: Partial<Record<FloorId, THREE.Group>> = {};
 
@@ -1632,12 +1641,16 @@ export function buildFantasyWorld(
     [-1]: [],
     [-2]: [],
     [-3]: [],
+    [-4]: [],
+    [-5]: [],
   };
   const chunkMapsByFloor: Record<FloorId, Map<string, WorldChunkEntry>> = {
     0: new Map(),
     [-1]: new Map(),
     [-2]: new Map(),
     [-3]: new Map(),
+    [-4]: new Map(),
+    [-5]: new Map(),
   };
   const builtFloors = new Set<FloorId>();
 
@@ -1815,13 +1828,34 @@ export function buildFantasyWorld(
   const palmTrunkGeo = createPalmTrunkGeo(quality === 'low' ? 5 : 7);
   const palmCanopyGeo = createPalmCanopyGeo();
 
-  const frostCrystalMat = new THREE.MeshStandardMaterial({
-    color: 0xbae6fd,
-    emissive: 0x0284c7,
-    emissiveIntensity: 1.45,
-    roughness: 0.18,
-    metalness: 0.25,
+  const frostCrystalMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdff6ff,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.92,
+    roughness: 0.12,
+    metalness: 0.08,
+    transmission: 0.18,
+    thickness: 0.9,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    transparent: true,
+    opacity: 0.9,
   });
+  const frostSnowCapMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f9ff,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const hexIceShardGeo = new THREE.CylinderGeometry(0.06, 0.25, 1.32, 6);
+  hexIceShardGeo.translate(0, 0.66, 0);
+  const hexIceTipGeo = new THREE.ConeGeometry(0.18, 0.48, 6);
+  hexIceTipGeo.translate(0, 1.46, 0);
+  const frostClusterGeo = mergeGeometryGroup([hexIceShardGeo, hexIceTipGeo]);
+  hexIceShardGeo.dispose();
+  hexIceTipGeo.dispose();
+  const frostSnowCapGeo = new THREE.SphereGeometry(0.22, 6, 4);
+  frostSnowCapGeo.scale(1.15, 0.42, 1.05);
+  frostSnowCapGeo.translate(0, 0.12, 0);
   const calderaCrystalMat = new THREE.MeshStandardMaterial({
     color: 0xfdba74,
     emissive: 0xea580c,
@@ -1842,6 +1876,8 @@ export function buildFantasyWorld(
     cragGeo,
     buttressGeo,
     bioGeo,
+    frostClusterGeo,
+    frostSnowCapGeo,
     colGeo,
     spireGeo,
     merlonGeo,
@@ -1857,7 +1893,7 @@ export function buildFantasyWorld(
     graveGeo
   );
   if (pineTrunkGeo !== trunkGeo) disposableGeos.push(pineTrunkGeo);
-  disposableMats.push(bioMat, tuftMat, frostCrystalMat, calderaCrystalMat);
+  disposableMats.push(bioMat, tuftMat, frostCrystalMat, frostSnowCapMat, calderaCrystalMat);
 
   // Rolling multi-biome mountain-ring horizon terrain skirt on surface floor 0 beyond playable mainland/ocean/desert
   const skirtSegX = quality === 'low' ? 30 : quality === 'medium' ? 44 : 68;
@@ -2039,6 +2075,7 @@ export function buildFantasyWorld(
     const floorDirt: TileInstance[] = [];
     const floorSandstone: TileInstance[] = [];
     const floorBasalt: TileInstance[] = [];
+    const floorFrostSnow: TileInstance[] = [];
     const stairsList: TileInstance[] = [];
     const waterList: TileInstance[] = [];
     const cityWallList: TileInstance[] = [];
@@ -2113,6 +2150,18 @@ export function buildFantasyWorld(
 
         switch (cell.kind) {
           case 'cobble': {
+            const isFrostFloor =
+              !isUnderground &&
+              (cell.landmark === 'Frostpeak Glacier' || cell.landmark === 'Throne of Ymir');
+            if (isFrostFloor) {
+              const drift = Math.sin(tx * 0.38 - tz * 0.29) * 0.5 + 0.5;
+              const shade = 0.9 + rnd * 0.08 + drift * 0.07;
+              const r = Math.min(255, Math.round(220 * shade));
+              const gC = Math.min(255, Math.round(237 * shade));
+              const b = Math.min(255, Math.round(252 * shade));
+              floorFrostSnow.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
+              break;
+            }
             const distCenter = Math.hypot(x, z);
             const onRoad = Math.min(Math.abs(x), Math.abs(z)) < 4.5 || distCenter < 8.5;
             const wave = Math.sin(tx * 0.45 + tz * 0.25) * 0.5 + 0.5;
@@ -2450,6 +2499,7 @@ export function buildFantasyWorld(
     addFloorInst(floorDirt, libs.dirtGround, true);
     addFloorInst(floorSandstone, libs.sandGround, true);
     addFloorInst(floorBasalt, libs.basaltGround, true);
+    addFloorInst(floorFrostSnow, libs.frostSnowFloor, true);
 
     // Underground Cave Ceilings (solid dark rock overhead sealing out surface/sky)
     if (caveCeilingList.length > 0) {
@@ -2632,35 +2682,60 @@ export function buildFantasyWorld(
     addButtressesFor(frostButtressList, libs.frostRockMat);
     addButtressesFor(magmaButtressList, libs.magmaRockMat);
 
-    const addCrystalsFor = (list: TileInstance[], mat: THREE.Material) => {
+    const addCrystalsFor = (
+      list: TileInstance[],
+      mat: THREE.Material,
+      geo: THREE.BufferGeometry = bioGeo,
+      addSnowCaps = false
+    ) => {
       if (list.length === 0 || (quality === 'low' && !isUnderground)) return;
       for (const bucket of bucketByChunk(list)) {
         const sector = bucket.items;
-        const bioInst = new THREE.InstancedMesh(bioGeo, mat, sector.length * 2);
+        const bioInst = new THREE.InstancedMesh(geo, mat, sector.length * 3);
+        const capInst = addSnowCaps
+          ? new THREE.InstancedMesh(frostSnowCapGeo, frostSnowCapMat, sector.length)
+          : null;
         let k = 0;
         for (let idx = 0; idx < sector.length; idx++) {
           const bc = sector[idx];
           const s = bc.scale ?? 0.9;
-          dummy.position.set(bc.x, bc.y, bc.z);
-          dummy.rotation.set(0.35, bc.rot ?? 0, -0.2);
-          dummy.scale.set(s, s, s);
+          const rot = bc.rot ?? 0;
+          dummy.position.set(bc.x, bc.y - 0.12, bc.z);
+          dummy.rotation.set(0.24, rot, -0.18);
+          dummy.scale.set(s * 0.95, s * 1.12, s * 0.95);
           dummy.updateMatrix();
           bioInst.setMatrixAt(k++, dummy.matrix);
 
-          dummy.position.set(bc.x + 0.18, bc.y - 0.14, bc.z + 0.14);
-          dummy.rotation.set(-0.28, (bc.rot ?? 0) + 0.8, 0.32);
-          dummy.scale.set(s * 0.7, s * 0.72, s * 0.7);
+          dummy.position.set(bc.x + 0.22 * s, bc.y - 0.18, bc.z + 0.16 * s);
+          dummy.rotation.set(-0.32, rot + 1.1, 0.36);
+          dummy.scale.set(s * 0.68, s * 0.78, s * 0.68);
           dummy.updateMatrix();
           bioInst.setMatrixAt(k++, dummy.matrix);
+
+          dummy.position.set(bc.x - 0.18 * s, bc.y - 0.2, bc.z + 0.12 * s);
+          dummy.rotation.set(0.18, rot - 1.35, 0.42);
+          dummy.scale.set(s * 0.56, s * 0.62, s * 0.56);
+          dummy.updateMatrix();
+          bioInst.setMatrixAt(k++, dummy.matrix);
+
+          if (capInst) {
+            dummy.position.set(bc.x, bc.y - 0.08, bc.z);
+            dummy.rotation.set(0, rot * 0.5, 0);
+            dummy.scale.set(s * 1.35, s * 0.95, s * 1.35);
+            dummy.updateMatrix();
+            capInst.setMatrixAt(idx, dummy.matrix);
+          }
+
           if (idx % 3 === 0) {
             fTorches.push(new THREE.Vector3(bc.x, bc.y + 0.6, bc.z));
           }
         }
         finalizeChunkInst(bioInst, bucket.chunkX, bucket.chunkZ);
+        if (capInst) finalizeChunkInst(capInst, bucket.chunkX, bucket.chunkZ);
       }
     };
     addCrystalsFor(bioCrystalList, bioMat);
-    addCrystalsFor(frostCrystalList, frostCrystalMat);
+    addCrystalsFor(frostCrystalList, frostCrystalMat, frostClusterGeo, true);
     addCrystalsFor(calderaCrystalList, calderaCrystalMat);
 
     if (ruinColumnList.length > 0) {
@@ -2934,6 +3009,7 @@ export function buildFantasyWorld(
         ? Math.floor(rockList.length * 0.25)
         : rockList.length;
     if (rockCap > 0) {
+      const rockPalette = [0xc9c4b8, 0xb6beb0, 0xbfb3a2, 0xa8aeb6, 0xc3b9a8];
       for (const bucket of bucketByChunk(rockList.slice(0, rockCap))) {
         const sector = bucket.items;
         const rockInst = new THREE.InstancedMesh(rockGeo, libs.rockMat, sector.length);
@@ -2942,11 +3018,16 @@ export function buildFantasyWorld(
         for (let idx = 0; idx < sector.length; idx++) {
           const rk = sector[idx];
           const s = rk.scale ?? 0.65;
-          dummy.position.set(rk.x, rk.y, rk.z);
-          dummy.rotation.set(0.08, rk.rot ?? idx, 0.05);
-          dummy.scale.set(s, s * (0.78 + (idx % 3) * 0.14), s * 1.08);
+          dummy.position.set(rk.x, rk.y - 0.04, rk.z);
+          dummy.rotation.set((idx % 3 - 1) * 0.05, rk.rot ?? idx, (idx % 2 === 0 ? 1 : -1) * 0.04);
+          const wRatio = 0.92 + (idx % 4) * 0.06;
+          const hRatio = 0.84 + (idx % 3) * 0.09;
+          const dRatio = 0.94 + ((idx + 1) % 3) * 0.06;
+          dummy.scale.set(s * wRatio, s * hRatio, s * dRatio);
           dummy.updateMatrix();
           rockInst.setMatrixAt(idx, dummy.matrix);
+          cTmp.setHex(rockPalette[(idx + Math.abs(Math.floor(rk.x))) % rockPalette.length]);
+          rockInst.setColorAt(idx, cTmp);
         }
         finalizeChunkInst(rockInst, bucket.chunkX, bucket.chunkZ);
       }
@@ -3098,6 +3179,18 @@ export function buildFantasyWorld(
         console.warn(`Skipped cave beautification on floor ${floorId}:`, err);
       }
       freezeFloorTransforms(fGroup);
+    }
+    try {
+      const catBundle = buildCathedralFloorProps(floorId);
+      if (catBundle) {
+        catBundle.group.name = `forgottenCathedral_floor_${floorId}`;
+        fGroup.add(catBundle.group);
+        disposableGeos.push(...catBundle.disposableGeos);
+        disposableMats.push(...catBundle.disposableMats);
+        disposableTexs.push(...catBundle.disposableTexs);
+      }
+    } catch (err) {
+      console.warn(`Skipped cathedral architecture on floor ${floorId}:`, err);
     }
     return true;
   };
@@ -5051,6 +5144,16 @@ export function buildFantasyWorld(
   }
 
   // Surface NPCs already spawned by ensureFloorBuilt(0); underground NPCs spawn lazily per floor.
+
+  try {
+    const ifBundle = buildIronfistCampProps();
+    darkwoodArchGroup.add(ifBundle.group);
+    disposableGeos.push(...ifBundle.disposableGeos);
+    disposableMats.push(...ifBundle.disposableMats);
+    disposableTexs.push(...ifBundle.disposableTexs);
+  } catch (err) {
+    console.warn('Skipped Ironfist Giant Camp props:', err);
+  }
 
   trackDynamicMaterialsIn(staticArchGroup);
   trackDynamicMaterialsIn(farArchGroup);

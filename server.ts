@@ -9,6 +9,16 @@ import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { computeMonsterRespawnDelayMs } from './src/shared/respawnTuning.ts';
 import {
+  buildNocturnalOutdoorSpawns,
+  generateAdditionalCaveSpawns,
+  type BaseSpawnDef,
+} from './src/shared/caveDensity.ts';
+import {
+  clampDayNightCycleSeconds,
+  computeDayNightState,
+  computeServerCycleElapsedSec,
+} from './src/game/dayNightCycle.ts';
+import {
   type ActiveCondition,
   type BackpackSlot,
   type CharacterData,
@@ -75,6 +85,22 @@ import {
   sanitizeDailyClaimDate,
   sanitizeRuneCompensationNotice,
 } from './src/shared/gameData.ts';
+import { EGYPT_CAVE_EXTRA_SPAWNS } from './src/shared/egyptCaveExpansion.ts';
+import { buildUndergroundOverhaulSpawns } from './src/shared/undergroundOverhaul.ts';
+import {
+  buildCathedralSpawns,
+  CATHEDRAL_SEAL_GATE_ID,
+  CATHEDRAL_SEAL_MECHANISMS,
+} from './src/shared/forgottenCathedral.ts';
+import { buildIronfistSpawns } from './src/shared/ironfistCamp.ts';
+import { getShopRejectionReason } from './src/shared/shopPolicy.ts';
+import {
+  SKILL_RATE_LIMITS,
+  checkSkillTrainRateLimit,
+  formatSkillBonusLabel,
+  isPracticeDummyId,
+  type SkillRateLimitBucket,
+} from './src/shared/skillConfig.ts';
 import {
   addItemToList as addInventoryItemToList,
   canFitItemsInList,
@@ -107,21 +133,39 @@ import {
   setSecretPassageState,
 } from './src/shared/worldGrid.ts';
 import {
+  PLAYER_COLLISION_RADIUS,
+  canStepPastEntities,
+  createEntityObstaclePredicate,
+  findNearestFreeEntitySpot,
+  getMonsterCollisionRadius,
+  isSpotFreeOfEntities,
+  resolveEntityStep,
+  type BlockingEntity,
+} from './src/shared/entityCollision.ts';
+import {
   appendAuditLog,
+  attachCharacterToAccount,
+  createAutomatedBackupSnapshot,
   findGuildForCharacter,
+  findLatestVerifiedBackupFile,
   flushPortalStateAsync,
   flushPortalStateSync,
   getOrInitCharacterMeta,
   getWorldConfig,
+  cloudBackupService,
   isCharacterBanned,
+  listBackupSnapshots,
   loadPortalStateSync,
   recordCharacterDeath,
   recordCharacterMonsterKill,
+  recordPersistenceEvent,
   schedulePortalPersist,
+  trackCharacterCountSnapshot,
   updateCharacterFistSkill,
   updateCharacterLoginTimestamp,
   verifyAuthToken,
 } from './src/server/portalStore.ts';
+import { getEnvironmentIdentity } from './src/server/envIdentity.ts';
 import { createPortalRouter, parseCookieHeader } from './src/server/portalRoutes.ts';
 import {
   canSellInventoryItem,
@@ -222,6 +266,7 @@ interface ServerPlayer {
   lastSoulRegenAt: number;
   lastMoveAt: number;
   moveCreditSec: number;
+  recentSellTokens?: string[];
   lastMoveAckSeq: number;
   clickMoveTimestamps: number[];
   dirtySync: boolean;
@@ -260,6 +305,7 @@ interface ServerMonster {
   lastDotTickAt?: number;
   slowUntil?: number;
   rootUntil?: number;
+  nocturnalOnly?: boolean;
 }
 
 interface ServerParty {
@@ -309,6 +355,29 @@ let persistTimer: NodeJS.Timeout | null = null;
 let worldStateDirty = false;
 let worldAsyncFlushPromise: Promise<void> | null = null;
 let worldAsyncRerun = false;
+let lastSuccessfulWorldSaveAt: number | null = null;
+
+function countNonGuestSessionsInMemory(): number {
+  let count = 0;
+  for (const id of savedSessions.keys()) {
+    if (!id.startsWith('guest_')) count += 1;
+  }
+  return count;
+}
+
+function wouldOverwriteNonEmptyWorldWithEmpty(): boolean {
+  if (countNonGuestSessionsInMemory() > 0) return false;
+  try {
+    if (!fs.existsSync(WORLD_STATE_FILE)) return false;
+    const raw = fs.readFileSync(WORLD_STATE_FILE, 'utf8');
+    if (!raw.trim()) return false;
+    const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
+    if (!parsed.sessions || typeof parsed.sessions !== 'object') return false;
+    return Object.keys(parsed.sessions).some((id) => !id.startsWith('guest_'));
+  } catch {
+    return false;
+  }
+}
 
 interface PersistedWorldSnapshot {
   version: 1;
@@ -338,12 +407,17 @@ function buildWorldSnapshotSerialized(): string {
   return JSON.stringify(payload);
 }
 
-function flushWorldStateSync(force = false) {
+function flushWorldStateSync(force = false): boolean {
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
+  if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return true;
+  if (wouldOverwriteNonEmptyWorldWithEmpty()) {
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked overwriting non-empty world-state.json with 0 player sessions');
+    appendAuditLog('empty_overwrite_blocked', 'system', 'Refused to overwrite non-empty world-state.json with empty state', 'security');
+    return false;
+  }
   try {
     fs.mkdirSync(WORLD_DATA_DIR, { recursive: true });
     const serialized = buildWorldSnapshotSerialized();
@@ -358,8 +432,13 @@ function flushWorldStateSync(force = false) {
     }
     fs.renameSync(tmpFile, WORLD_STATE_FILE);
     worldStateDirty = false;
+    lastSuccessfulWorldSaveAt = Date.now();
+    return true;
   } catch (err) {
+    worldStateDirty = true;
+    recordPersistenceEvent('saveAckFailures', `world-state sync flush error: ${err instanceof Error ? err.message : 'unknown'}`);
     console.error('Failed to persist world state:', err);
+    return false;
   }
 }
 
@@ -369,6 +448,10 @@ async function flushWorldStateAsync(force = false): Promise<void> {
     persistTimer = null;
   }
   if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
+  if (wouldOverwriteNonEmptyWorldWithEmpty()) {
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty world-state.json with 0 player sessions');
+    return;
+  }
   if (worldAsyncFlushPromise) {
     worldAsyncRerun = true;
     return worldAsyncFlushPromise;
@@ -388,9 +471,11 @@ async function flushWorldStateAsync(force = false): Promise<void> {
           // non-fatal backup copy failure
         }
         await fs.promises.rename(tmpFile, WORLD_STATE_FILE);
+        lastSuccessfulWorldSaveAt = Date.now();
       } while (worldAsyncRerun || worldStateDirty);
     } catch (err) {
       worldStateDirty = true;
+      recordPersistenceEvent('saveAckFailures', `world-state async flush error: ${err instanceof Error ? err.message : 'unknown'}`);
       console.error('Failed to persist world state (async):', err);
     } finally {
       worldAsyncFlushPromise = null;
@@ -409,13 +494,18 @@ function scheduleWorldPersist() {
 }
 
 function loadWorldStateSync() {
-  const candidates = [WORLD_STATE_FILE, WORLD_BACKUP_FILE];
+  const verifiedSnapshot = findLatestVerifiedBackupFile('world-state.json');
+  const candidates = [WORLD_STATE_FILE, WORLD_BACKUP_FILE, ...(verifiedSnapshot ? [verifiedSnapshot] : [])];
+  let primaryCorrupted = false;
   for (const filePath of candidates) {
     try {
       if (!fs.existsSync(filePath)) continue;
       const raw = fs.readFileSync(filePath, 'utf8');
-      if (!raw) continue;
+      if (!raw || !raw.trim()) continue;
       const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Invalid world snapshot structure');
+      }
       const now = Date.now();
       if (parsed.sessions && typeof parsed.sessions === 'object') {
         for (const [id, char] of Object.entries(parsed.sessions)) {
@@ -463,14 +553,25 @@ function loadWorldStateSync() {
       console.log(
         `Loaded persisted world state from ${path.basename(filePath)}: ${savedSessions.size} characters, ${lootBags.size} world items, ${tradeHistory.length} trades.`
       );
-      if (filePath === WORLD_BACKUP_FILE) {
-        console.warn('Recovered world state from backup snapshot.');
+      if (filePath !== WORLD_STATE_FILE) {
+        console.warn(`Recovered world state from backup snapshot: ${filePath}`);
         flushWorldStateSync(true);
       }
       return;
     } catch (err) {
+      if (filePath === WORLD_STATE_FILE) primaryCorrupted = true;
+      recordPersistenceEvent('corruptedSnapshotsRejected', `Unreadable world snapshot: ${path.basename(filePath)}`);
       console.error(`Failed to load persisted world state from ${filePath}:`, err);
     }
+  }
+  if (primaryCorrupted) {
+    const quarantinePath = `${WORLD_STATE_FILE}.corrupt.${Date.now()}`;
+    try {
+      fs.copyFileSync(WORLD_STATE_FILE, quarantinePath);
+    } catch {
+      // ignore
+    }
+    console.error(`Quarantined corrupt world-state.json to ${quarantinePath}; refusing empty overwrite.`);
   }
 }
 
@@ -1159,14 +1260,152 @@ function canStepTransition(
   return true;
 }
 
+function getMonsterRadiusByTemplateId(templateId: string): number {
+  const tpl = MONSTER_TEMPLATES[templateId];
+  return getMonsterCollisionRadius(tpl ? { id: tpl.id, isBoss: tpl.isBoss } : { id: templateId, isBoss: false });
+}
+
+function collectBlockingEntitiesNear(
+  floor: FloorId,
+  centerX: number,
+  centerZ: number,
+  range: number,
+  ignoreId?: string
+): BlockingEntity[] {
+  const blockers: BlockingEntity[] = [];
+  const rangeSq = range * range;
+  for (const pl of players.values()) {
+    if (pl.floor !== floor || pl.char.hp <= 0) continue;
+    if (ignoreId && pl.id === ignoreId) continue;
+    const dx = pl.x - centerX;
+    const dz = pl.z - centerZ;
+    if (dx * dx + dz * dz > rangeSq) continue;
+    blockers.push({
+      id: pl.id,
+      kind: 'player',
+      x: pl.x,
+      z: pl.z,
+      floor,
+      radius: PLAYER_COLLISION_RADIUS,
+      alive: true,
+    });
+  }
+  for (const m of monsters.values()) {
+    if (m.floor !== floor || m.state === 'dead' || m.hp <= 0) continue;
+    if (ignoreId && m.id === ignoreId) continue;
+    const dx = m.x - centerX;
+    const dz = m.z - centerZ;
+    if (dx * dx + dz * dz > rangeSq) continue;
+    blockers.push({
+      id: m.id,
+      kind: 'monster',
+      x: m.x,
+      z: m.z,
+      floor,
+      radius: getMonsterRadiusByTemplateId(m.templateId),
+      alive: true,
+    });
+  }
+  return blockers;
+}
+
+function resolveActorStep(
+  actorId: string,
+  actorRadius: number,
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  floor: FloorId
+): { x: number; z: number; blocked: boolean; blockedByEntity: boolean } {
+  const blockers = collectBlockingEntitiesNear(floor, fromX, fromZ, 6.5, actorId);
+  return resolveEntityStep(
+    fromX,
+    fromZ,
+    toX,
+    toZ,
+    actorRadius,
+    floor,
+    (fx, fz, tx, tz) => canStepTransition(fx, fz, tx, tz, floor),
+    blockers,
+    actorId
+  );
+}
+
+function canStepActor(
+  actorId: string,
+  actorRadius: number,
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  floor: FloorId
+): boolean {
+  if (!canStepTransition(fromX, fromZ, toX, toZ, floor)) return false;
+  const blockers = collectBlockingEntitiesNear(floor, fromX, fromZ, 6.5, actorId);
+  return canStepPastEntities(fromX, fromZ, toX, toZ, actorRadius, floor, blockers, actorId);
+}
+
+const EXTRA_CAVE_SPAWN_DEFINITIONS: BaseSpawnDef[] = generateAdditionalCaveSpawns(
+  SPAWN_DEFINITIONS,
+  MONSTER_TEMPLATES
+);
+const NOCTURNAL_SPAWN_DEFINITIONS: BaseSpawnDef[] =
+  buildNocturnalOutdoorSpawns(MONSTER_TEMPLATES);
+const EXPANDED_BASE_SPAWNS: BaseSpawnDef[] = [
+  ...SPAWN_DEFINITIONS,
+  ...EXTRA_CAVE_SPAWN_DEFINITIONS,
+  ...EGYPT_CAVE_EXTRA_SPAWNS.map((s) => ({
+    templateId: s.templateId,
+    x: s.x,
+    z: s.z,
+    floor: s.floor,
+  })),
+  ...NOCTURNAL_SPAWN_DEFINITIONS,
+];
+const UNDERGROUND_OVERHAUL_SPAWNS: BaseSpawnDef[] = buildUndergroundOverhaulSpawns(
+  EXPANDED_BASE_SPAWNS,
+  MONSTER_TEMPLATES,
+  isWalkableWorld,
+  (x, z, floor) => getTileAtWorld(x, z, floor).kind,
+  isInSafeZone
+);
+const CATHEDRAL_SPAWNS: BaseSpawnDef[] = buildCathedralSpawns({
+  templates: MONSTER_TEMPLATES,
+  isWalkable: isWalkableWorld,
+  isStairNear: (x, z, floor, radius) => Boolean(findStairPortalNear(x, z, floor, radius)),
+  existingSpawns: [...EXPANDED_BASE_SPAWNS, ...UNDERGROUND_OVERHAUL_SPAWNS],
+});
+const IRONFIST_SPAWNS: BaseSpawnDef[] = buildIronfistSpawns({
+  templates: MONSTER_TEMPLATES,
+  isWalkable: isWalkableWorld,
+  existingSpawns: [...EXPANDED_BASE_SPAWNS, ...UNDERGROUND_OVERHAUL_SPAWNS, ...CATHEDRAL_SPAWNS],
+});
+const EXPANDED_SPAWN_DEFINITIONS: BaseSpawnDef[] = [
+  ...EXPANDED_BASE_SPAWNS,
+  ...UNDERGROUND_OVERHAUL_SPAWNS,
+  ...CATHEDRAL_SPAWNS,
+  ...IRONFIST_SPAWNS,
+];
+
 function initMonsters() {
   monstersByFloor.clear();
-  SPAWN_DEFINITIONS.forEach((sp, idx) => {
+  const initialNow = Date.now();
+  const cycleSec = clampDayNightCycleSeconds(getWorldConfig().dayNightCycleSeconds);
+  const initialDn = computeDayNightState(
+    computeServerCycleElapsedSec(initialNow, cycleSec),
+    { cycleSeconds: cycleSec, isSurface: true }
+  );
+  const initialNocturnalActive = initialDn.phase === 'night' || initialDn.phase === 'dusk';
+
+  EXPANDED_SPAWN_DEFINITIONS.forEach((sp, idx) => {
     const tpl = MONSTER_TEMPLATES[sp.templateId];
     if (!tpl) return;
     const floor = normalizeFloor(sp.floor ?? 0);
     const safePos = snapToWalkable(sp.x, sp.z, floor);
     const id = `mob-${idx + 1}`;
+    const isNocturnal = Boolean(sp.nocturnalOnly);
+    const startHidden = isNocturnal && !initialNocturnalActive;
     const mob: ServerMonster = {
       id,
       templateId: sp.templateId,
@@ -1176,17 +1415,18 @@ function initMonsters() {
       x: safePos.x,
       z: safePos.z,
       rotY: Math.random() * Math.PI * 2,
-      hp: tpl.maxHp,
+      hp: startHidden ? 0 : tpl.maxHp,
       maxHp: tpl.maxHp,
-      state: 'idle',
+      state: startHidden ? 'dead' : 'idle',
       targetPlayerId: null,
       lastAttackAt: 0,
-      respawnAt: 0,
+      respawnAt: startHidden ? initialNow + 5000 : 0,
       wanderTargetX: safePos.x,
       wanderTargetZ: safePos.z,
-      nextWanderAt: Date.now() + randInt(1500, 5000),
+      nextWanderAt: initialNow + randInt(1500, 5000),
       chasePath: [],
       lastRepathAt: 0,
+      nocturnalOnly: isNocturnal,
     };
     monsters.set(id, mob);
     let floorList = monstersByFloor.get(floor);
@@ -1650,16 +1890,34 @@ function getArmorAudioTier(p: ServerPlayer): 'cloth' | 'leather' | 'plate' {
   return 'cloth';
 }
 
-function advanceSkill(p: ServerPlayer, skillKey: SkillKey, tries = 1) {
+const playerSkillRateBuckets = new Map<string, Partial<Record<SkillKey, SkillRateLimitBucket>>>();
+const playerDummyCooldowns = new Map<string, number>();
+
+function advanceSkill(p: ServerPlayer, skillKey: SkillKey, tries = 1, bypassRateLimit = false) {
   const entry = p.char.skills[skillKey];
   if (!entry || typeof entry !== 'object' || typeof entry.level !== 'number') return;
-  const { next, leveledUp } = applySkillTries(entry, skillKey, tries);
+  if (!Number.isFinite(tries) || tries <= 0) return;
+
+  if (!bypassRateLimit) {
+    const nowMs = Date.now();
+    let perPlayer = playerSkillRateBuckets.get(p.id);
+    if (!perPlayer) {
+      perPlayer = {};
+      playerSkillRateBuckets.set(p.id, perPlayer);
+    }
+    const check = checkSkillTrainRateLimit(perPlayer[skillKey], skillKey, nowMs);
+    perPlayer[skillKey] = check.nextBucket;
+    if (!check.allowed) return;
+  }
+
+  const { next, leveledUp } = applySkillTries(entry, skillKey, tries, p.char.vocation);
   p.char.skills[skillKey] = next;
   if (leveledUp > 0) {
     const label = SKILL_LABELS[skillKey] || skillKey;
     pendingEffects.push({
       id: nextId('fx'),
       kind: 'skillup',
+      floor: p.floor,
       fromX: p.x,
       fromZ: p.z,
       toX: p.x,
@@ -1741,6 +1999,9 @@ function grantXp(p: ServerPlayer, amount: number) {
     p.char.posZ = Number(p.z.toFixed(2));
     p.char.floor = p.floor;
     p.char.zone = getZoneAt(p.x, p.z, p.floor);
+    savedSessions.set(p.id, cloneCharacterData(p.char));
+    flushWorldStateSync(true);
+  } else {
     savedSessions.set(p.id, cloneCharacterData(p.char));
     scheduleWorldPersist();
   }
@@ -1877,7 +2138,8 @@ function completeQuestAtomically(p: ServerPlayer, qDef: QuestDef): boolean {
   p.dirtySync = true;
   p.char.saveSeq = (p.char.saveSeq || 0) + 1;
   savedSessions.set(p.id, cloneCharacterData(p.char));
-  scheduleWorldPersist();
+  flushWorldStateSync(true);
+  flushPortalStateSync(true);
   return true;
 }
 
@@ -2115,7 +2377,8 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   m.targetPlayerId = null;
   const cfgRate = getWorldConfig();
   const respawnRate = Math.max(0.5, Math.min(5, cfgRate.respawnRate ?? 1.5));
-  m.respawnAt = Date.now() + computeMonsterRespawnDelayMs(tpl, respawnRate);
+  m.respawnAt =
+    Date.now() + computeMonsterRespawnDelayMs(tpl, respawnRate, { floor: m.floor });
   recordCharacterMonsterKill(killer.id);
 
   // Generate authoritative Loot Bag in 3D world with real instance UIDs
@@ -2387,18 +2650,22 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
   }
 
   // Atomic equipment (10% chance reduced by blessings), full backpack & gold transfer into corpse bag
-  // unless Amulet of Loss is equipped (in which case the Amulet of Loss is consumed instead)
-  const hasAmuletOfLoss = victim.char.equipment.amulet === 'amulet_of_loss';
+  // unless Amulet of Safeguard or Amulet of Loss is equipped (in which case the amulet is consumed instead)
+  const amuletItemId = victim.char.equipment.amulet;
+  const hasAmuletOfSafeguard = amuletItemId === 'amulet_of_safeguard';
+  const hasAmuletOfLoss = amuletItemId === 'amulet_of_loss';
   const equipUids = getOrInitEquipUids(victim.id, victim.char);
   const droppedItems: { itemId: string; name: string; qty: number }[] = [];
   const droppedBagItems: WorldLootItem[] = [];
   let droppedGold = 0;
   let amuletOfLossUsed = false;
+  let amuletOfSafeguardUsed = false;
 
-  if (hasAmuletOfLoss) {
+  if (hasAmuletOfSafeguard || hasAmuletOfLoss) {
     delete victim.char.equipment.amulet;
     delete equipUids.amulet;
-    amuletOfLossUsed = true;
+    if (hasAmuletOfSafeguard) amuletOfSafeguardUsed = true;
+    else amuletOfLossUsed = true;
   } else {
     const equipDropChance =
       blessingsUsed > 0
@@ -2546,6 +2813,7 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
     droppedItems,
     droppedGold,
     amuletOfLossUsed,
+    amuletOfSafeguardUsed,
     bagCreated,
     isPvpDeath,
     blessingsUsed,
@@ -2565,9 +2833,11 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
     });
     sendSystemMessage(
       victim,
-      `You died (${droppedItems.length} dropped items${droppedGold > 0 ? `, ${droppedGold} gp` : ''}${
-        amuletOfLossUsed ? ' — Amulet of Loss consumed!' : ''
-      }) and awakened at ${templeName} with ${victim.char.hp} HP.`,
+      amuletOfSafeguardUsed
+        ? `You died, but your Amulet of Safeguard shattered to protect your gear, backpack, and carried gold! Awakened at ${templeName} with ${victim.char.hp} HP.`
+        : `You died (${droppedItems.length} dropped items${droppedGold > 0 ? `, ${droppedGold} gp` : ''}${
+            amuletOfLossUsed ? ' — Amulet of Loss consumed!' : ''
+          }) and awakened at ${templeName} with ${victim.char.hp} HP.`,
       'combat'
     );
   }
@@ -3444,14 +3714,18 @@ function executeCastSpell(p: ServerPlayer, spellId: string) {
 }
 
 function advanceAlongPath(
-  actor: { x: number; z: number; rotY: number },
+  actor: { id?: string; x: number; z: number; rotY: number },
   path: { x: number; z: number }[],
   maxDist: number,
   forbidSafeZone = false,
-  floor: FloorId = 0
+  floor: FloorId = 0,
+  actorRadius = PLAYER_COLLISION_RADIUS
 ): boolean {
   let remaining = maxDist;
   let moved = false;
+  const blockers = actor.id
+    ? collectBlockingEntitiesNear(floor, actor.x, actor.z, 8.5, actor.id)
+    : [];
   while (remaining > 0.01 && path.length > 0) {
     const wp = path[0];
     const dx = wp.x - actor.x;
@@ -3468,17 +3742,41 @@ function advanceAlongPath(
       path.length = 0;
       break;
     }
-    if (!canStepTransition(actor.x, actor.z, nx, nz, floor)) {
+    const resolved = actor.id
+      ? resolveEntityStep(
+          actor.x,
+          actor.z,
+          nx,
+          nz,
+          actorRadius,
+          floor,
+          (fx, fz, tx, tz) => canStepTransition(fx, fz, tx, tz, floor),
+          blockers,
+          actor.id
+        )
+      : canStepTransition(actor.x, actor.z, nx, nz, floor)
+      ? { x: nx, z: nz, blocked: false, blockedByEntity: false }
+      : { x: actor.x, z: actor.z, blocked: true, blockedByEntity: false };
+    if (resolved.blocked) {
       path.length = 0;
       break;
     }
-    actor.x = nx;
-    actor.z = nz;
+    const stepMoved = Math.hypot(resolved.x - actor.x, resolved.z - actor.z);
+    if (stepMoved < 1e-4) {
+      path.length = 0;
+      break;
+    }
+    actor.x = resolved.x;
+    actor.z = resolved.z;
     actor.rotY = Math.atan2(dx, dz);
     moved = true;
-    remaining -= step;
+    remaining -= stepMoved;
     if (d <= step + 0.05) {
       path.shift();
+    } else if (resolved.blockedByEntity) {
+      // Clear stale path segment so callers can reroute around the blocking entity
+      path.length = 0;
+      break;
     }
   }
   return moved;
@@ -3647,7 +3945,7 @@ function serverTick() {
         sendJson(p.ws, { type: 'path_preview', path: [], stoppedReason: 'combat_proximity' });
         sendSystemMessage(p, 'Auto-walk stopped before combat — hostile creature nearby!', 'combat');
       } else {
-        autoMoved = advanceAlongPath(p, p.clickPath, playerSpeed * dt, false, p.floor);
+        autoMoved = advanceAlongPath(p, p.clickPath, playerSpeed * dt, false, p.floor, PLAYER_COLLISION_RADIUS);
         p.moving = autoMoved && p.clickPath.length > 0;
         if (autoMoved) {
           p.char.floor = p.floor;
@@ -3665,6 +3963,33 @@ function serverTick() {
     }
 
     // B) Server-Authoritative Targeting, Knight Chase / Ranged Kiting & Auto-Attack Loop
+    // Always validate locked targets even when autoAttack is false so cross-floor/far targets never linger
+    if (p.targetId && !p.autoAttack) {
+      let lockedInvalid = false;
+      if (p.targetKind === 'monster') {
+        const m = monsters.get(p.targetId);
+        if (!m || m.state === 'dead' || m.floor !== p.floor || Math.hypot(m.x - p.x, m.z - p.z) > 42) {
+          lockedInvalid = true;
+        }
+      } else if (p.targetKind === 'player') {
+        const victim = players.get(p.targetId);
+        if (
+          !victim ||
+          victim.id === p.id ||
+          victim.char.hp <= 0 ||
+          victim.floor !== p.floor ||
+          Math.hypot(victim.x - p.x, victim.z - p.z) > 42
+        ) {
+          lockedInvalid = true;
+        }
+      }
+      if (lockedInvalid) {
+        p.targetId = null;
+        p.targetKind = null;
+        p.chasePath = [];
+        p.dirtySync = true;
+      }
+    }
     if (p.autoAttack && p.targetId) {
       const wStats = getPlayerWeaponStats(p);
       let targetX = 0;
@@ -3675,7 +4000,7 @@ function serverTick() {
 
       if (p.targetKind === 'monster') {
         const m = monsters.get(p.targetId);
-        if (!m || m.state === 'dead' || m.floor !== p.floor) {
+        if (!m || m.state === 'dead' || m.floor !== p.floor || Math.hypot(m.x - p.x, m.z - p.z) > 42) {
           p.autoAttack = false;
           p.targetId = null;
           p.targetKind = null;
@@ -3720,9 +4045,16 @@ function serverTick() {
             if (dist > wStats.range - 0.1 || !los) {
               if (now - p.lastRepathAt >= 280 || p.chasePath.length === 0) {
                 p.lastRepathAt = now;
-                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor);
+                const blockers = collectBlockingEntitiesNear(p.floor, p.x, p.z, 24, p.id);
+                const ignoreIds = p.targetId ? new Set<string>([p.id, p.targetId]) : new Set<string>([p.id]);
+                const pred = createEntityObstaclePredicate(blockers, PLAYER_COLLISION_RADIUS, p.floor, {
+                  ignoreIds,
+                  allowStartX: p.x,
+                  allowStartZ: p.z,
+                });
+                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor, pred);
               }
-              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor);
+              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor, PLAYER_COLLISION_RADIUS);
               p.moving = autoMoved;
               if (autoMoved) {
                 p.char.zone = getZoneAt(p.x, p.z, p.floor);
@@ -3740,9 +4072,16 @@ function serverTick() {
             if (dist > wStats.range - 0.35 || !los) {
               if (now - p.lastRepathAt >= 320 || p.chasePath.length === 0) {
                 p.lastRepathAt = now;
-                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor);
+                const blockers = collectBlockingEntitiesNear(p.floor, p.x, p.z, 24, p.id);
+                const ignoreIds = p.targetId ? new Set<string>([p.id, p.targetId]) : new Set<string>([p.id]);
+                const pred = createEntityObstaclePredicate(blockers, PLAYER_COLLISION_RADIUS, p.floor, {
+                  ignoreIds,
+                  allowStartX: p.x,
+                  allowStartZ: p.z,
+                });
+                p.chasePath = findPathWorld(p.x, p.z, targetX, targetZ, 480, p.floor, pred);
               }
-              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor);
+              autoMoved = advanceAlongPath(p, p.chasePath, playerSpeed * dt, false, p.floor, PLAYER_COLLISION_RADIUS);
               p.moving = autoMoved;
               if (autoMoved) {
                 p.char.zone = getZoneAt(p.x, p.z, p.floor);
@@ -3750,7 +4089,7 @@ function serverTick() {
                 p.char.posZ = round2(p.z);
               }
             } else if (dist < kiteMinDist && dist > 0.05) {
-              // Back up slightly to keep distance (kite) onto walkable tile
+              // Back up slightly to keep distance (kite) onto walkable, unoccupied tile
               p.chasePath = [];
               const awayAngle = Math.atan2(p.x - targetX, p.z - targetZ);
               const candidateOffsets = [0, 0.55, -0.55, 1.1, -1.1];
@@ -3759,7 +4098,7 @@ function serverTick() {
                 const a = awayAngle + off;
                 const nx = p.x + Math.sin(a) * stepDist;
                 const nz = p.z + Math.cos(a) * stepDist;
-                if (canStepTransition(p.x, p.z, nx, nz, p.floor) && !isInSafeZone(nx, nz, p.floor)) {
+                if (canStepActor(p.id, PLAYER_COLLISION_RADIUS, p.x, p.z, nx, nz, p.floor) && !isInSafeZone(nx, nz, p.floor)) {
                   p.x = nx;
                   p.z = nz;
                   p.rotY = Math.atan2(targetX - p.x, targetZ - p.z);
@@ -3944,6 +4283,14 @@ function serverTick() {
   }
 
   // 2. Monster AI & Respawn Loop (indexed by active player floors to skip empty subterranean/idle scans)
+  const worldDayNightSec = clampDayNightCycleSeconds(getWorldConfig().dayNightCycleSeconds);
+  const surfaceDn = computeDayNightState(
+    computeServerCycleElapsedSec(now, worldDayNightSec),
+    { cycleSeconds: worldDayNightSec, isSurface: true }
+  );
+  const isNightSurface = surfaceDn.phase === 'night';
+  const nocturnalSpawnsActive = surfaceDn.phase === 'night' || surfaceDn.phase === 'dusk';
+
   const simPlayersByFloor = new Map<FloorId, ServerPlayer[]>();
   for (const pl of players.values()) {
     let list = simPlayersByFloor.get(pl.floor);
@@ -3958,9 +4305,30 @@ function serverTick() {
   for (const m of monsters.values()) {
     const tpl = MONSTER_TEMPLATES[m.templateId];
     const floorPlayers = simPlayersByFloor.get(m.floor) ?? emptySimPlayers;
+    if (m.nocturnalOnly && !nocturnalSpawnsActive) {
+      // Nocturnal ambushers retreat quietly at dawn/day if not actively engaged
+      if (m.state !== 'dead' && !m.targetPlayerId) {
+        m.state = 'dead';
+        m.hp = 0;
+        m.chasePath = [];
+        m.respawnAt = now + 5000;
+      }
+      if (m.state === 'dead') {
+        m.respawnAt = now + 5000;
+        continue;
+      }
+    }
     if (m.state === 'dead') {
       if (now >= m.respawnAt) {
-        // Stage 4 Tibia-style respawn: desert/cave monsters wait if a player stands right on the spawn point
+        const mRadius = getMonsterRadiusByTemplateId(m.templateId);
+        // Prevent duplicate/stacked spawns directly on top of ANY living player or monster
+        const nearbyBlockers = collectBlockingEntitiesNear(m.floor, m.spawnX, m.spawnZ, 7.0, m.id);
+        const anchorClear = isSpotFreeOfEntities(m.spawnX, m.spawnZ, mRadius, m.floor, nearbyBlockers, m.id, 0.15);
+        if (!anchorClear) {
+          m.respawnAt = now + 2000;
+          continue;
+        }
+        // Tibia-style desert/cave player proximity spawn guard
         if (tpl && (tpl.zone === 'north_desert' || tpl.zone === 'egypt') && floorPlayers.length > 0) {
           let blockedByPlayer = false;
           for (let pi = 0; pi < floorPlayers.length; pi++) {
@@ -4044,7 +4412,11 @@ function serverTick() {
 
     // Acquire nearby aggro target on same floor (outside Safe Zone, without spawn protection, & with LOS)
     if (!target && floorPlayers.length > 0) {
-      let bestDist = tpl.aggroRadius;
+      // Subtle nocturnal prowl: outdoor surface monsters sense prey slightly further at night
+      let bestDist =
+        m.floor === 0 && (isNightSurface || m.nocturnalOnly)
+          ? tpl.aggroRadius * 1.12
+          : tpl.aggroRadius;
       for (let pi = 0; pi < floorPlayers.length; pi++) {
         const pl = floorPlayers[pi];
         if (isInSafeZone(pl.x, pl.z, pl.floor) || pl.respawnProtectedUntil > now) continue;
@@ -4089,11 +4461,18 @@ function serverTick() {
       if (dist > tpl.attackRange || !los) {
         m.state = 'chase';
         if (!isRooted) {
+          const mRadius = getMonsterRadiusByTemplateId(m.templateId);
           if (now - m.lastRepathAt >= 450 || m.chasePath.length === 0) {
             m.lastRepathAt = now;
-            m.chasePath = findPathWorld(m.x, m.z, target.x, target.z, 260, m.floor);
+            const blockers = collectBlockingEntitiesNear(m.floor, m.x, m.z, 20, m.id);
+            const pred = createEntityObstaclePredicate(blockers, mRadius, m.floor, {
+              ignoreIds: new Set<string>([m.id, target.id]),
+              allowStartX: m.x,
+              allowStartZ: m.z,
+            });
+            m.chasePath = findPathWorld(m.x, m.z, target.x, target.z, 260, m.floor, pred);
           }
-          advanceAlongPath(m, m.chasePath, effectiveSpeed * dt, true, m.floor);
+          advanceAlongPath(m, m.chasePath, effectiveSpeed * dt, true, m.floor, mRadius);
         } else {
           m.chasePath = [];
         }
@@ -4177,19 +4556,27 @@ function serverTick() {
       // Idle patrol near spawn anchor (walkable tiles on same floor only)
       const distHome = Math.hypot(m.x - m.spawnX, m.z - m.spawnZ);
       if (distHome > 6) {
+        const mRadius = getMonsterRadiusByTemplateId(m.templateId);
         if (now - m.lastRepathAt >= 600 || m.chasePath.length === 0) {
           m.lastRepathAt = now;
-          m.chasePath = findPathWorld(m.x, m.z, m.spawnX, m.spawnZ, 200, m.floor);
+          const blockers = collectBlockingEntitiesNear(m.floor, m.x, m.z, 18, m.id);
+          const pred = createEntityObstaclePredicate(blockers, mRadius, m.floor, {
+            ignoreId: m.id,
+            allowStartX: m.x,
+            allowStartZ: m.z,
+          });
+          m.chasePath = findPathWorld(m.x, m.z, m.spawnX, m.spawnZ, 200, m.floor, pred);
         }
-        advanceAlongPath(m, m.chasePath, tpl.moveSpeed * 0.65 * dt, true, m.floor);
+        advanceAlongPath(m, m.chasePath, tpl.moveSpeed * 0.65 * dt, true, m.floor, mRadius);
       } else {
+        const mRadius = getMonsterRadiusByTemplateId(m.templateId);
         if (now >= m.nextWanderAt) {
           m.nextWanderAt = now + randInt(2500, 6000);
           const angle = Math.random() * Math.PI * 2;
           const r = randRange(1.5, 4.5);
           const cx = m.spawnX + Math.cos(angle) * r;
           const cz = m.spawnZ + Math.sin(angle) * r;
-          if (!isInSafeZone(cx, cz, m.floor) && canStepTransition(m.x, m.z, cx, cz, m.floor)) {
+          if (!isInSafeZone(cx, cz, m.floor) && canStepActor(m.id, mRadius, m.x, m.z, cx, cz, m.floor)) {
             m.wanderTargetX = cx;
             m.wanderTargetZ = cz;
           }
@@ -4201,7 +4588,7 @@ function serverTick() {
           const step = Math.min(wd, tpl.moveSpeed * 0.45 * dt);
           const nx = m.x + (wdx / wd) * step;
           const nz = m.z + (wdz / wd) * step;
-          if (!isInSafeZone(nx, nz, m.floor) && canStepTransition(m.x, m.z, nx, nz, m.floor)) {
+          if (!isInSafeZone(nx, nz, m.floor) && canStepActor(m.id, mRadius, m.x, m.z, nx, nz, m.floor)) {
             m.x = nx;
             m.z = nz;
             m.rotY = Math.atan2(wdx, wdz);
@@ -4492,8 +4879,8 @@ function handlePlayerDisconnect(leaving: ServerPlayer, expectedWs?: RealtimeSock
   const inCombat = leaving.combatLockUntil > nowClose;
   if (leaving.logoutRequested && !inCombat) {
     players.delete(playerId);
-    scheduleWorldPersist();
-    schedulePortalPersist();
+    flushWorldStateSync(true);
+    flushPortalStateSync(true);
     if (leaving.partyId) {
       const party = parties.get(leaving.partyId);
       if (party) {
@@ -4522,8 +4909,8 @@ function handlePlayerDisconnect(leaving: ServerPlayer, expectedWs?: RealtimeSock
     leaving.clickPath = [];
     leaving.chasePath = [];
     leaving.autoAttack = false;
-    scheduleWorldPersist();
-    schedulePortalPersist();
+    flushWorldStateSync(true);
+    flushPortalStateSync(true);
   }
 }
 
@@ -4658,8 +5045,10 @@ async function startServer() {
       monsters,
       lootBags,
       tradeHistory,
-      spawnDefinitions: SPAWN_DEFINITIONS,
+      spawnDefinitions: EXPANDED_SPAWN_DEFINITIONS,
       sanitizeCharacterInput,
+      getZoneAt: (x, z, floor) => getZoneAt(x, z, normalizeFloor(floor)),
+      getLastWorldSaveAt: () => lastSuccessfulWorldSaveAt,
       scheduleWorldPersist,
       flushWorldPersist: () => flushWorldStateSync(true),
       onKickPlayer: (charId, reason) => {
@@ -4697,6 +5086,7 @@ async function startServer() {
       ok: true,
       wsPath: '/ws',
       httpPollPath: '/api/rt/poll',
+      dayNightCycleSeconds: clampDayNightCycleSeconds(getWorldConfig().dayNightCycleSeconds),
       serverTime: Date.now(),
     });
   });
@@ -4943,6 +5333,19 @@ export class ErrorOverlay {}
       );
     }
     const existingAuth = !allowReset ? savedSessions.get(requestedId) : undefined;
+    // Safely auto-link an unlinked ch_* character to its verified authenticated account owner
+    if (authAccount && !charMeta.accountId && /^ch_[a-zA-Z0-9_-]{1,125}$/.test(requestedId)) {
+      const existingOwner = (existingAuth?.ownerUid || '').trim();
+      const ownerMatches =
+        !existingOwner ||
+        existingOwner === authAccount.id ||
+        Boolean(authAccount.googleUid && existingOwner === authAccount.googleUid) ||
+        Boolean(authAccount.emailVerified && existingOwner.toLowerCase() === authAccount.email.toLowerCase());
+      if (ownerMatches) {
+        attachCharacterToAccount(authAccount.id, requestedId);
+        charMeta.accountId = authAccount.id;
+      }
+    }
     if (incomingChar) {
       const rawJoinFindings = inspectRawJoinCharacterPayload(incomingChar);
       if (rawJoinFindings.length > 0) {
@@ -5101,6 +5504,23 @@ export class ErrorOverlay {}
           ? mergedChar.skull
           : 'none';
 
+      const joinBlockers = collectBlockingEntitiesNear(startFloor, mergedChar.posX, mergedChar.posZ, 8, requestedId);
+      const freeJoinSpot = findNearestFreeEntitySpot(
+        mergedChar.posX,
+        mergedChar.posZ,
+        PLAYER_COLLISION_RADIUS,
+        startFloor,
+        (wx, wz) => isWalkableWorld(wx, wz, startFloor),
+        joinBlockers,
+        requestedId,
+        6,
+        0.8
+      );
+      if (freeJoinSpot) {
+        mergedChar.posX = Number(freeJoinSpot.x.toFixed(2));
+        mergedChar.posZ = Number(freeJoinSpot.z.toFixed(2));
+      }
+
       sp = {
         id: requestedId,
         ws,
@@ -5163,8 +5583,16 @@ export class ErrorOverlay {}
       };
       refreshEffectiveSkull(sp, nowJoin);
       players.set(requestedId, sp);
+      if (authAccount && charMeta.accountId === authAccount.id && !sp.char.ownerUid) {
+        sp.char.ownerUid = authAccount.id;
+      }
       savedSessions.set(requestedId, cloneCharacterData(sp.char));
-      scheduleWorldPersist();
+      if (!existingAuth || charMeta.accountId) {
+        flushWorldStateSync(true);
+        flushPortalStateSync(true);
+      } else {
+        scheduleWorldPersist();
+      }
     }
 
     if (isVirtualHttpSocket(ws)) {
@@ -5203,6 +5631,7 @@ export class ErrorOverlay {}
       combatLockUntil: sp.combatLockUntil,
       conditions: getActiveConditions(sp, nowJoin),
       serverTime: nowJoin,
+      dayNightCycleSeconds: clampDayNightCycleSeconds(getWorldConfig().dayNightCycleSeconds),
       cooldowns: { spells: sp.spellCooldowns, groups: sp.groupCooldowns },
       shipTravelFee: getWorldConfig().shipTravelFee,
       dailyReward,
@@ -5279,7 +5708,7 @@ export class ErrorOverlay {}
             const dtWallSec = Math.max(0, (now - p.lastMoveAt) / 1000);
             p.lastMoveAt = now;
             // Leaky-bucket movement credit absorbs network jitter bunching/delays without allowing speedhacks
-            p.moveCreditSec = Math.min(0.55, p.moveCreditSec + Math.min(0.55, dtWallSec));
+            p.moveCreditSec = Math.min(0.65, p.moveCreditSec + Math.min(0.65, dtWallSec));
             const hasHaste = p.hasteUntil > now || p.char.equipment.boots === 'boots_of_haste';
             const slowCond = p.conditions.get('slow');
             const isSlowed = Boolean(slowCond && slowCond.expiresAt > now);
@@ -5302,15 +5731,10 @@ export class ErrorOverlay {}
 
             const prevX = p.x;
             const prevZ = p.z;
-            // Server-authoritative grid collision with smooth axis-sliding
-            if (canStepTransition(p.x, p.z, candX, candZ, p.floor)) {
-              p.x = candX;
-              p.z = candZ;
-            } else if (canStepTransition(p.x, p.z, candX, p.z, p.floor)) {
-              p.x = candX;
-            } else if (canStepTransition(p.x, p.z, p.x, candZ, p.floor)) {
-              p.z = candZ;
-            }
+            // Server-authoritative grid + physical entity collision (applies inside AND outside PZ) with smooth axis-sliding
+            const movedRes = resolveActorStep(p.id, PLAYER_COLLISION_RADIUS, p.x, p.z, candX, candZ, p.floor);
+            p.x = movedRes.x;
+            p.z = movedRes.z;
             const movedDist = Math.hypot(p.x - prevX, p.z - prevZ);
             const spentSec = allowedRate > 0 ? movedDist / allowedRate : 0;
             p.moveCreditSec = Math.max(0, p.moveCreditSec - spentSec);
@@ -5322,7 +5746,7 @@ export class ErrorOverlay {}
             p.char.posZ = Number(p.z.toFixed(2));
             tryTriggerStairs(p, now);
             const residual = Math.hypot(tx - p.x, tz - p.z);
-            if ((clamped || residual > 0.35) && seq > 0) {
+            if ((clamped || residual > 0.85) && seq > 0) {
               sendJson(p.ws, {
                 type: 'move_ack',
                 seq,
@@ -5345,14 +5769,9 @@ export class ErrorOverlay {}
               if (dist > 0.005 && dist <= maxSettle) {
                 const candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, tx));
                 const candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, tz));
-                if (canStepTransition(p.x, p.z, candX, candZ, p.floor)) {
-                  p.x = candX;
-                  p.z = candZ;
-                } else if (canStepTransition(p.x, p.z, candX, p.z, p.floor)) {
-                  p.x = candX;
-                } else if (canStepTransition(p.x, p.z, p.x, candZ, p.floor)) {
-                  p.z = candZ;
-                }
+                const settleRes = resolveActorStep(p.id, PLAYER_COLLISION_RADIUS, p.x, p.z, candX, candZ, p.floor);
+                p.x = settleRes.x;
+                p.z = settleRes.z;
                 if (Number.isFinite(rotY)) p.rotY = rotY;
                 p.char.floor = p.floor;
                 p.char.zone = getZoneAt(p.x, p.z, p.floor);
@@ -5411,11 +5830,17 @@ export class ErrorOverlay {}
           }
           p.clickMoveTimestamps.push(now);
 
-          // 4. Bounded A* search cost (MAX_CLICK_MOVE_ASTAR_NODES = 2400) & verified walkable route
+          // 4. Bounded A* search cost (MAX_CLICK_MOVE_ASTAR_NODES = 2400) routing around blocking entities
           p.chasePath = [];
           p.followSuspended = true;
           p.manualMovePauseUntil = now + 220;
-          const computed = findPathWorld(p.x, p.z, tx, tz, MAX_CLICK_MOVE_ASTAR_NODES, p.floor);
+          const clickBlockers = collectBlockingEntitiesNear(p.floor, p.x, p.z, 32, p.id);
+          const entityObstacle = createEntityObstaclePredicate(clickBlockers, PLAYER_COLLISION_RADIUS, p.floor, {
+            ignoreId: p.id,
+            allowStartX: p.x,
+            allowStartZ: p.z,
+          });
+          const computed = findPathWorld(p.x, p.z, tx, tz, MAX_CLICK_MOVE_ASTAR_NODES, p.floor, entityObstacle);
           const verifiedPath = computed.filter((wp) => isWalkableWorld(wp.x, wp.z, p.floor));
           p.clickPath = verifiedPath;
           p.stopBeforeCombat = Boolean(msg.stopBeforeCombat);
@@ -6156,9 +6581,9 @@ export class ErrorOverlay {}
           const itemId = typeof msg.itemId === 'string' ? msg.itemId : '';
           const def = ITEMS[itemId];
           if (!def) return;
-          const isAllowedShopTool = itemId === 'fishing_rod' || itemId === 'shovel' || itemId === 'rope';
-          if (isNonCombatExcludedItem(def) && !isAllowedShopTool) {
-            sendSystemMessage(p, `${def.name} is not available in combat shops.`, 'system');
+          const shopBlockReason = getShopRejectionReason(itemId);
+          if (shopBlockReason) {
+            sendSystemMessage(p, shopBlockReason, 'system');
             return;
           }
           const maxBatch = def.stackable ? 100 : 10;
@@ -6221,27 +6646,184 @@ export class ErrorOverlay {}
         }
 
         case 'shop_sell': {
+          const sellToken =
+            typeof msg.sellToken === 'string' && msg.sellToken.trim().length > 0 && msg.sellToken.length <= 64
+              ? msg.sellToken.trim()
+              : '';
+          if (sellToken) {
+            if (!p.recentSellTokens) p.recentSellTokens = [];
+            if (p.recentSellTokens.includes(sellToken)) {
+              return;
+            }
+          }
+          const emitSellResult = (payload: Record<string, unknown>) => {
+            sendJson(p.ws, { type: 'shop_sell_result', ...payload });
+          };
+          const recordSellToken = () => {
+            if (!sellToken) return;
+            if (!p.recentSellTokens) p.recentSellTokens = [];
+            p.recentSellTokens.push(sellToken);
+            if (p.recentSellTokens.length > 24) {
+              p.recentSellTokens.shift();
+            }
+          };
+
+          const rawQty = msg.qty;
+          if (rawQty !== undefined && (typeof rawQty !== 'number' || !Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty < 1)) {
+            sendSystemMessage(p, 'Invalid sell quantity.', 'system');
+            emitSellResult({ ok: false, reason: 'Invalid sell quantity.' });
+            return;
+          }
+          const requestedQty = typeof rawQty === 'number' ? rawQty : 1;
+
+          const source = msg.source === 'equip' ? 'equip' : 'bag';
+          const validEquipSlots: readonly EquipSlot[] = [
+            'head',
+            'armor',
+            'legs',
+            'boots',
+            'weapon',
+            'shield',
+            'amulet',
+            'ring',
+            'backpack',
+            'ammo',
+          ];
+
+          if (source === 'equip') {
+            const slot = msg.slot as EquipSlot;
+            if (!validEquipSlots.includes(slot)) {
+              emitSellResult({ ok: false, reason: 'Invalid equipment slot.' });
+              return;
+            }
+            const itemId = p.char.equipment[slot];
+            if (!itemId) {
+              emitSellResult({ ok: false, reason: 'No item equipped in that slot.' });
+              return;
+            }
+            const equipUids = getOrInitEquipUids(p.id, p.char);
+            const equippedUid = equipUids[slot];
+            if (typeof msg.uid === 'string' && msg.uid && equippedUid && msg.uid !== equippedUid) {
+              sendSystemMessage(p, 'Equipped item changed — sale canceled safely.', 'system');
+              emitSellResult({ ok: false, reason: 'Equipped item changed.' });
+              return;
+            }
+            if (equippedUid && isItemTradeLocked(p.id, equippedUid)) {
+              sendSystemMessage(p, 'Cannot sell an item locked in an active trade.', 'system');
+              emitSellResult({ ok: false, reason: 'Item is locked in an active trade.' });
+              return;
+            }
+            if (slot === 'backpack' && p.char.backpack.length > 0) {
+              const reason = 'Empty your backpack before selling it.';
+              sendSystemMessage(p, `Cannot sell equipped backpack: ${reason}`, 'system');
+              emitSellResult({ ok: false, reason });
+              return;
+            }
+            const def = ITEMS[itemId];
+            if (!def) {
+              emitSellResult({ ok: false, reason: 'Unknown item.' });
+              return;
+            }
+            const sellCheck = canSellInventoryItem(def);
+            if (!sellCheck.allowed) {
+              const reason = sellCheck.reason || 'This item cannot be sold.';
+              sendSystemMessage(p, `Cannot sell ${def.name}: ${reason}`, 'system');
+              emitSellResult({ ok: false, reason });
+              return;
+            }
+            const unitPrice = Math.floor(getItemSellValue(def));
+            if (unitPrice <= 0) {
+              const reason = 'Item has no vendor value.';
+              sendSystemMessage(p, `Cannot sell ${def.name}: ${reason}`, 'system');
+              emitSellResult({ ok: false, reason });
+              return;
+            }
+            const maxEquipQty = slot === 'ammo' ? Math.max(1, p.char.ammoCount ?? 1) : 1;
+            const qtyToSell = Math.min(requestedQty, maxEquipQty);
+            const sellPrice = unitPrice * qtyToSell;
+
+            // Synchronous atomic removal prevents double-sale / duplication exploits
+            recordSellToken();
+            if (slot === 'ammo' && maxEquipQty > qtyToSell) {
+              p.char.ammoCount = maxEquipQty - qtyToSell;
+            } else {
+              delete p.char.equipment[slot];
+              delete equipUids[slot];
+              if (slot === 'ammo') p.char.ammoCount = 0;
+            }
+            p.char.gold += sellPrice;
+            sendSystemMessage(
+              p,
+              `Unequipped and sold ${def.name}${qtyToSell > 1 ? ` x${qtyToSell}` : ''} for ${sellPrice} gp.`,
+              'system'
+            );
+            emitSellResult({
+              ok: true,
+              source: 'equip',
+              slot,
+              itemId: def.id,
+              name: def.name,
+              qty: qtyToSell,
+              goldEarned: sellPrice,
+            });
+            p.dirtySync = true;
+            savedSessions.set(p.id, cloneCharacterData(p.char));
+            scheduleWorldPersist();
+            break;
+          }
+
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
+          if (!uid) {
+            emitSellResult({ ok: false, reason: 'Missing item reference.' });
+            return;
+          }
           if (isItemTradeLocked(p.id, uid)) {
             sendSystemMessage(p, 'Cannot sell an item locked in an active trade.', 'system');
+            emitSellResult({ ok: false, reason: 'Item is locked in an active trade.' });
             return;
           }
           const idx = p.char.backpack.findIndex((s) => s.uid === uid);
-          if (idx === -1) return;
-          const slot = p.char.backpack[idx];
-          const def = ITEMS[slot.itemId];
-          if (!def) return;
-          const sellCheck = canSellInventoryItem(def);
-          if (!sellCheck.allowed) {
-            sendSystemMessage(p, `Cannot sell ${def.name}: ${sellCheck.reason || 'This item cannot be sold.'}`, 'system');
+          if (idx === -1) {
+            emitSellResult({ ok: false, reason: 'Item is no longer in your backpack.' });
             return;
           }
-          const qtyToSell = typeof msg.qty === 'number' && msg.qty > 0 ? Math.min(msg.qty, slot.qty) : 1;
-          const sellPrice = getItemSellValue(def) * qtyToSell;
-          p.char.gold += sellPrice;
+          const slot = p.char.backpack[idx];
+          const def = ITEMS[slot.itemId];
+          if (!def) {
+            emitSellResult({ ok: false, reason: 'Unknown item.' });
+            return;
+          }
+          const sellCheck = canSellInventoryItem(def);
+          if (!sellCheck.allowed) {
+            const reason = sellCheck.reason || 'This item cannot be sold.';
+            sendSystemMessage(p, `Cannot sell ${def.name}: ${reason}`, 'system');
+            emitSellResult({ ok: false, reason });
+            return;
+          }
+          const unitPrice = Math.floor(getItemSellValue(def));
+          if (unitPrice <= 0) {
+            const reason = 'Item has no vendor value.';
+            sendSystemMessage(p, `Cannot sell ${def.name}: ${reason}`, 'system');
+            emitSellResult({ ok: false, reason });
+            return;
+          }
+          const qtyToSell = Math.min(requestedQty, Math.max(1, slot.qty));
+          const sellPrice = unitPrice * qtyToSell;
+
+          // Synchronous atomic removal prevents double-sale / duplication exploits
+          recordSellToken();
           slot.qty -= qtyToSell;
           if (slot.qty <= 0) p.char.backpack.splice(idx, 1);
+          p.char.gold += sellPrice;
           sendSystemMessage(p, `Sold ${def.name}${qtyToSell > 1 ? ` x${qtyToSell}` : ''} for ${sellPrice} gp.`, 'system');
+          emitSellResult({
+            ok: true,
+            source: 'bag',
+            itemId: def.id,
+            name: def.name,
+            qty: qtyToSell,
+            goldEarned: sellPrice,
+          });
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
           scheduleWorldPersist();
@@ -6280,6 +6862,8 @@ export class ErrorOverlay {}
           }
           checkPassiveQuestSteps(p);
           p.dirtySync = true;
+          savedSessions.set(p.id, cloneCharacterData(p.char));
+          scheduleWorldPersist();
           break;
         }
 
@@ -6326,7 +6910,56 @@ export class ErrorOverlay {}
           let shipDestinationName: string | undefined;
           let shipDestinations: NpcDialoguePacket['shipDestinations'];
 
-          if (
+          if (isPracticeDummyId(npc.id)) {
+            keywords = ['hi', 'train', 'shield', 'bye'];
+            const nowMs = Date.now();
+            const distToDummy = Math.hypot(npc.x - p.x, npc.z - p.z);
+            if (kw === 'bye') {
+              reply = 'Keep your stance sharp and your guard high.';
+            } else if (kw.includes('train') || kw.includes('strike') || kw.includes('hit') || kw.includes('shield') || kw.includes('block')) {
+              if (!isInSafeZone(p.x, p.z, p.floor)) {
+                reply = 'Move inside the city training yard to practice safely.';
+              } else if (distToDummy > SKILL_RATE_LIMITS.dummyMaxRange) {
+                reply = 'Step closer to the Training Dummy to strike it.';
+              } else {
+                const lastStrike = playerDummyCooldowns.get(p.id) || 0;
+                const remainingMs = SKILL_RATE_LIMITS.dummyStrikeCooldownMs - (nowMs - lastStrike);
+                if (remainingMs > 0) {
+                  reply = `Steady! Catch your breath (${(remainingMs / 1000).toFixed(1)}s before next drill).`;
+                } else {
+                  playerDummyCooldowns.set(p.id, nowMs);
+                  const practicingShield = kw.includes('shield') || kw.includes('block');
+                  const weaponId = p.char.equipment?.weapon;
+                  const weaponDef = weaponId ? ITEMS[weaponId] : undefined;
+                  const trainSkill: SkillKey = practicingShield
+                    ? 'shielding'
+                    : weaponDef?.weaponSkill || 'sword';
+                  const label = SKILL_LABELS[trainSkill] || trainSkill;
+                  const bonus = formatSkillBonusLabel(p.char.vocation, trainSkill);
+                  p.rotY = Math.atan2(npc.x - p.x, npc.z - p.z);
+                  advanceSkill(p, trainSkill, SKILL_RATE_LIMITS.dummyTriesPerStrike, true);
+                  const afterEntry = p.char.skills[trainSkill];
+                  pendingEffects.push({
+                    id: nextId('fx'),
+                    kind: 'hit',
+                    floor: p.floor,
+                    fromX: p.x,
+                    fromZ: p.z,
+                    toX: npc.x,
+                    toZ: npc.z,
+                    element: practicingShield ? 'holy' : weaponDef?.element || 'physical',
+                    text: practicingShield ? 'BLOCK!' : '+1 DRILL',
+                  });
+                  reply = `${practicingShield ? 'Solid parry!' : 'Clean strike!'} ${label} Lv.${afterEntry.level} (${Math.round(afterEntry.progress)}% · ${bonus.text}).`;
+                }
+              }
+            } else {
+              const weaponDef = p.char.equipment?.weapon ? ITEMS[p.char.equipment.weapon] : undefined;
+              const activeSkill: SkillKey = weaponDef?.weaponSkill || 'sword';
+              const activeLabel = SKILL_LABELS[activeSkill] || activeSkill;
+              reply = `A sturdy padded ${npc.name}. Say "train" to practice ${activeLabel} with your equipped weapon, or "shield" to practice Shielding. (${SKILL_RATE_LIMITS.dummyStrikeCooldownMs / 1000}s drill cadence, zero danger.)`;
+            }
+          } else if (
             npc.id === 'npc-quest' ||
             npc.id === 'npc-solis-quest' ||
             npc.id === 'npc-aether-quest' ||
@@ -6928,6 +7561,31 @@ export class ErrorOverlay {}
               : `${sp.name} slides shut with a heavy thud.`,
             'system'
           );
+          if (nextOpen && sp.id.startsWith('cathedral_seal_')) {
+            const litCount = CATHEDRAL_SEAL_MECHANISMS.filter((m) =>
+              isSecretPassageOpen(m.id)
+            ).length;
+            if (litCount >= CATHEDRAL_SEAL_MECHANISMS.length && !isSecretPassageOpen(CATHEDRAL_SEAL_GATE_ID)) {
+              setSecretPassageState(CATHEDRAL_SEAL_GATE_ID, true);
+              broadcast({
+                type: 'secret_passage_state',
+                id: CATHEDRAL_SEAL_GATE_ID,
+                open: true,
+                openSecretPassages: getOpenSecretPassageIds(),
+              });
+              broadcast({
+                type: 'system_message',
+                text: 'A deafening cathedral bell tolls deep below — all four seals ignite, and the Sealed Abyss Gate on Floor -5 swings open!',
+                channel: 'system',
+              });
+            } else {
+              sendSystemMessage(
+                p,
+                `Cathedral Seal awakened (${litCount}/${CATHEDRAL_SEAL_MECHANISMS.length}).`,
+                'system'
+              );
+            }
+          }
           break;
         }
 
@@ -7472,12 +8130,17 @@ export class ErrorOverlay {}
           p.char.saveSeq = (p.char.saveSeq || 0) + 1;
           ensureNormalizedQuests(p.char);
           savedSessions.set(p.id, cloneCharacterData(p.char));
-          flushWorldStateSync(true);
-          flushPortalStateSync(true);
+          const worldSaved = flushWorldStateSync(true);
+          const portalSaved = flushPortalStateSync(true);
+          const ok = worldSaved && portalSaved;
+          if (!ok) {
+            recordPersistenceEvent('saveAckFailures', `WS save_progress disk flush failed for ${p.id}`);
+          }
           syncSelfCharacter(p);
           sendJson(p.ws, {
             type: 'save_ack',
-            ok: true,
+            ok,
+            error: ok ? undefined : 'Server could not write your save to disk. Please retry shortly.',
             savedAt: Date.now(),
             character: p.char,
           });
@@ -7595,12 +8258,57 @@ export class ErrorOverlay {}
     void flushPortalStateAsync();
   }, 15_000);
 
+  // Explicit environment identity validation (non-secret)
+  const bootEnvIdentity = getEnvironmentIdentity();
+  if (bootEnvIdentity.mismatchWarnings.length > 0) {
+    console.warn('ENVIRONMENT IDENTITY WARNINGS:', {
+      environmentId: bootEnvIdentity.environmentId,
+      warnings: bootEnvIdentity.mismatchWarnings,
+    });
+  }
+  trackCharacterCountSnapshot(savedSessions.size, 'startup');
+
+  // Automated versioned checksummed backups: frequent (startup + 30m), daily (24h), weekly (7d)
+  const ensureTieredBackups = () => {
+    trackCharacterCountSnapshot(savedSessions.size, 'periodic_backup');
+    const snaps = listBackupSnapshots();
+    const now = Date.now();
+    const latestDaily = snaps.find((s) => s.tier === 'daily' && s.verified)?.createdAt || 0;
+    const latestWeekly = snaps.find((s) => s.tier === 'weekly' && s.verified)?.createdAt || 0;
+    if (now - latestDaily >= 24 * 3_600_000) {
+      createAutomatedBackupSnapshot('daily_auto', 'daily');
+    }
+    if (now - latestWeekly >= 7 * 24 * 3_600_000) {
+      createAutomatedBackupSnapshot('weekly_auto', 'weekly');
+    }
+    void cloudBackupService.flushPendingUploads();
+  };
+  createAutomatedBackupSnapshot('startup', 'frequent');
+  ensureTieredBackups();
+  const backupInterval = setInterval(() => {
+    createAutomatedBackupSnapshot('periodic', 'frequent');
+    ensureTieredBackups();
+  }, 30 * 60_000);
+  backupInterval.unref?.();
+
   const handleShutdown = () => {
+    for (const live of players.values()) {
+      live.char.posX = Number(live.x.toFixed(2));
+      live.char.posZ = Number(live.z.toFixed(2));
+      live.char.floor = live.floor;
+      live.char.zone = getZoneAt(live.x, live.z, live.floor);
+      live.char.saveSeq = (live.char.saveSeq || 0) + 1;
+      savedSessions.set(live.id, cloneCharacterData(live.char));
+    }
     if (players.size > 0) {
       worldStateDirty = true;
     }
-    flushWorldStateSync();
-    flushPortalStateSync();
+    const worldOk = flushWorldStateSync(true);
+    const portalOk = flushPortalStateSync(true);
+    const snap = createAutomatedBackupSnapshot('shutdown', 'frequent');
+    if (!worldOk || !portalOk || !snap.ok) {
+      console.error('SHUTDOWN PERSISTENCE WARNING:', { worldOk, portalOk, backupOk: snap.ok, backupVerified: snap.verified });
+    }
     process.exit(0);
   };
   process.once('SIGINT', handleShutdown);

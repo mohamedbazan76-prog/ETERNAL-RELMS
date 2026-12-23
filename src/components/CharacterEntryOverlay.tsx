@@ -550,6 +550,11 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
+          {!user && mergedCharacters.length === 0 && !authLoading && (
+            <p className="mt-2 text-[11px] text-amber-200/85">
+              Guest heroes save to this browser only. Sign in or create an account so your character saves across devices and appears on the official website.
+            </p>
+          )}
         </div>
       </section>
 

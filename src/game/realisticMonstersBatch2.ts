@@ -78,45 +78,35 @@ export function applyRealisticMonsterBatch2Upgrade(
   const head = refs.head ?? refs.body;
 
   if (monsterId === 'rotworm') {
-    // Segmented chitinous armor bands along the lofted body
-    const bandPositions: Array<[number, number, number]> = [
-      [0, 0.24, -0.56],
-      [0, 0.31, -0.26],
-      [0, 0.38, 0.06],
-      [0, 0.44, 0.28],
-    ];
-    for (let i = 0; i < bandPositions.length; i++) {
-      const [bx, by, bz] = bandPositions[i];
-      const rad = 0.24 + (i === 2 ? 0.12 : i === 3 ? 0.1 : i * 0.04);
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(rad, 0.032, 5, detailLevel >= 2 ? 12 : 8),
-        p.scarredHideMat
-      );
-      ring.position.set(bx, by, bz);
-      ring.rotation.x = 0.18;
-      torso.add(ring);
-    }
-    // Dorsal sensory spikes along upper spine
-    const spineGeo = new THREE.ConeGeometry(0.038, 0.14, 4);
-    for (let i = 0; i < 4; i++) {
+    // Glistening wet dorsal bristles aligned along the 11-segment S-curve
+    const spineGeo = new THREE.ConeGeometry(0.036, 0.14, 5);
+    for (let i = 0; i < 6; i++) {
+      const t = (i + 1) / 8;
+      const z = 0.56 - t * 1.56;
+      const x = Math.sin(t * Math.PI * 1.65) * 0.14;
+      const y = 0.32 - t * 0.14 + Math.sin(t * Math.PI) * 0.08 + 0.31;
       const sp = new THREE.Mesh(spineGeo, p.driedWoundMat);
-      sp.position.set(0, 0.62 - i * 0.04, 0.22 - i * 0.24);
+      sp.position.set(x, y, z);
       sp.rotation.x = -0.45;
       torso.add(sp);
     }
-    // Inner secondary ring of jagged yellow teeth + glistening slime drool beads on maw
-    const innerToothGeo = new THREE.ConeGeometry(0.028, 0.19, 4);
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.3;
-      const t = new THREE.Mesh(innerToothGeo, p.yellowToothMat);
-      t.position.set(Math.cos(a) * 0.14, Math.sin(a) * 0.14, 0.18);
-      t.rotation.x = Math.PI * 0.48;
-      head.add(t);
+    // Dripping glossy slime globules along flanks
+    const globGeo = new THREE.SphereGeometry(0.052, 7, 6);
+    for (const [gx, gy, gz, sc] of [
+      [-0.31, 0.28, 0.24, 1.0],
+      [0.32, 0.24, -0.08, 1.15],
+      [-0.26, 0.18, -0.46, 0.9],
+    ] as Array<[number, number, number, number]>) {
+      const g = new THREE.Mesh(globGeo, p.swampOozeMat);
+      g.position.set(gx, gy, gz);
+      g.scale.set(0.85, 1.25 * sc, 0.85);
+      torso.add(g);
     }
+    // Wet dripping slime threads hanging from the gaping toothed maw
     for (const sx of [-1, 1]) {
-      const drool = new THREE.Mesh(new THREE.SphereGeometry(0.042, 6, 5), p.swampOozeMat);
+      const drool = new THREE.Mesh(new THREE.SphereGeometry(0.044, 7, 6), p.swampOozeMat);
       drool.position.set(sx * 0.16, -0.22, 0.22);
-      drool.scale.set(0.75, 1.55, 0.75);
+      drool.scale.set(0.7, 1.85, 0.7);
       head.add(drool);
     }
     return animatedExtras;
@@ -161,46 +151,40 @@ export function applyRealisticMonsterBatch2Upgrade(
   }
 
   if (monsterId === 'sand_crab') {
-    // Barnacle clusters & serrated ridge spines on carapace
-    const ridgeGeo = new THREE.ConeGeometry(0.065, 0.22, 5);
-    const barnacleGeo = new THREE.CylinderGeometry(0.036, 0.068, 0.075, 6);
-    const backSpikes: Array<[number, number, number]> = [
-      [-0.36, 0.22, -0.26],
-      [0, 0.24, -0.34],
-      [0.36, 0.22, -0.26],
-      [-0.18, 0.23, 0.1],
-      [0.22, 0.22, 0.08],
+    // Clean, bold symmetrical carapace ridges & ivory crusher teeth (zero noisy clutter)
+    const crestGeo = new THREE.ConeGeometry(0.065, 0.2, 5);
+    const creamMat = p.agedBoneMat;
+    const crownPositions: Array<[number, number, number, number]> = [
+      [-0.38, 0.34, -0.1, 0.38],
+      [0, 0.38, -0.18, 0],
+      [0.38, 0.34, -0.1, -0.38],
     ];
-    for (const [sx, sy, sz] of backSpikes) {
-      const sp = new THREE.Mesh(ridgeGeo, p.crustaceanShellMat);
-      sp.position.set(sx, sy, sz);
-      sp.rotation.x = -0.35;
+    for (const [cx, cy, cz, rz] of crownPositions) {
+      const sp = new THREE.Mesh(crestGeo, creamMat);
+      sp.position.set(cx, cy, cz);
+      sp.rotation.set(-0.35, 0, rz);
       torso.add(sp);
     }
-    const barnacles: Array<[number, number, number]> = [
-      [-0.48, 0.18, 0.14],
-      [0.42, 0.19, -0.18],
-      [-0.12, 0.2, -0.2],
-      [0.58, 0.15, 0.18],
-    ];
-    for (const [bx, by, bz] of barnacles) {
-      const bn = new THREE.Mesh(barnacleGeo, p.agedBoneMat);
-      bn.position.set(bx, by, bz);
-      torso.add(bn);
-    }
-    // Scar across right shell side & serrated crusher pincer ridge
-    addScarStreak(torso, p.driedWoundMat, 0.34, 0.19, 0.18, 0.34, 0.9, 0.4);
+    // Crisp dark dorsal chevron band for top-down figure-ground contrast
+    const chevron = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.05, 0.14), p.driedWoundMat);
+    chevron.position.set(0, 0.38, 0.12);
+    torso.add(chevron);
+
+    // Serrated ivory tooth inside the giant right crusher pincer
     if (refs.rightArm) {
-      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.2, 4), p.fangIvoryMat);
-      tooth.position.set(-0.08, 0.02, 0.62);
-      tooth.rotation.x = Math.PI * 0.46;
-      refs.rightArm.add(tooth);
+      const toothA = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.16, 4), p.fangIvoryMat);
+      toothA.position.set(0.02, 0.04, 0.56);
+      toothA.rotation.x = Math.PI * 0.48;
+      const toothB = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.14, 4), p.fangIvoryMat);
+      toothB.position.set(0.14, 0.0, 0.52);
+      toothB.rotation.x = Math.PI * 0.5;
+      refs.rightArm.add(toothA, toothB);
     }
-    // Glossy amber glinting tips on the stalk eyes
-    const eGeo = new THREE.SphereGeometry(0.04, 6, 5);
+    // Glossy amber rim glint on the tall stalk eyes
+    const eGeo = new THREE.SphereGeometry(0.042, 6, 5);
     for (const sx of [-1, 1]) {
       const glint = new THREE.Mesh(eGeo, p.amberGlintMat);
-      glint.position.set(sx * 0.16, 0.27, 0.11);
+      glint.position.set(sx * 0.22, 0.34, 0.12);
       head.add(glint);
     }
     return animatedExtras;

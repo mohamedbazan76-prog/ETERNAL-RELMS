@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EntitySnapshotBuffer,
+  dampRemoteRenderPosition,
   lerpAngleShortest,
   sampleInterpolatedEntity,
   stepEntityAnimMotion,
@@ -66,5 +67,12 @@ describe('entityInterpolation', () => {
     assert.equal(mid.moving, true);
     const stopped = stepEntityAnimMotion(0.15, true, 0.0, false, 0.08);
     assert.equal(stopped.moving, false);
+  });
+
+  it('smoothly damps minor network catchups while immediately snapping teleports', () => {
+    const damped = dampRemoteRenderPosition(10, 0, 10, 11, 0, 10, 1 / 60, false);
+    assert.ok(damped.x > 10.1 && damped.x < 10.6, `Expected smooth non-snapping ease, got x=${damped.x}`);
+    const snapped = dampRemoteRenderPosition(10, 0, 10, 35, 0, 10, 1 / 60, true);
+    assert.equal(snapped.x, 35);
   });
 });

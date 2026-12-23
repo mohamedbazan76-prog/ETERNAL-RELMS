@@ -9,11 +9,20 @@ import {
   Map as MapIcon,
   Maximize2,
   Minus,
+  Moon,
   Navigation,
   Plus,
   Square,
+  Sun,
+  Sunrise,
+  Sunset,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_DAY_NIGHT_CYCLE_SECONDS,
+  formatGameTimeOfDay,
+  type GameTimeOfDayInfo,
+} from '../game/dayNightCycle';
 import type { HudElementId, HudElementLayout } from '../game/hudLayout';
 import { HudDraggableBox } from './HudWindow';
 import type {
@@ -88,6 +97,8 @@ interface MinimapOverlayProps {
   onSelect?: (id: HudElementId) => void;
   onBringToFront?: (id: HudElementId) => void;
   onUpdateLayout?: (id: HudElementId, patch: Partial<HudElementLayout>) => void;
+  serverClockOffsetMs?: number;
+  dayNightCycleSec?: number;
 }
 
 const WORLD_WIDTH_METERS = GRID_WIDTH * TILE_SIZE; // 674m (-136..538)
@@ -102,6 +113,8 @@ const FLOOR_TABS: { floor: FloorId; label: string; short: string }[] = [
   { floor: -1, label: 'Caves (-1)', short: '-1' },
   { floor: -2, label: 'Deep (-2)', short: '-2' },
   { floor: -3, label: 'Abyss (-3)', short: '-3' },
+  { floor: -4, label: 'Catacombs (-4)', short: '-4' },
+  { floor: -5, label: 'Sealed (-5)', short: '-5' },
 ];
 
 const LANDMARK_COLOR: Record<LandmarkCategory, string> = {
@@ -238,6 +251,8 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
   onSelect,
   onBringToFront,
   onUpdateLayout,
+  serverClockOffsetMs = 0,
+  dayNightCycleSec = DEFAULT_DAY_NIGHT_CYCLE_SECONDS,
 }) => {
   const activePlayerFloor = normalizeFloor(playerFloor);
   const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -409,6 +424,30 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
     }
     return s;
   }, [party]);
+
+  const [worldTimeInfo, setWorldTimeInfo] = useState<GameTimeOfDayInfo>(() =>
+    formatGameTimeOfDay(Date.now() + serverClockOffsetMs, dayNightCycleSec)
+  );
+
+  useEffect(() => {
+    const updateClock = () => {
+      const next = formatGameTimeOfDay(Date.now() + serverClockOffsetMs, dayNightCycleSec);
+      setWorldTimeInfo((prev) => (prev.label === next.label ? prev : next));
+    };
+    updateClock();
+    const id = window.setInterval(updateClock, 1500);
+    return () => window.clearInterval(id);
+  }, [serverClockOffsetMs, dayNightCycleSec]);
+
+  const timePhaseStyle =
+    worldTimeInfo.phase === 'dawn'
+      ? { Icon: Sunrise, cls: 'text-amber-300' }
+      : worldTimeInfo.phase === 'dusk'
+      ? { Icon: Sunset, cls: 'text-orange-300' }
+      : worldTimeInfo.phase === 'night'
+      ? { Icon: Moon, cls: 'text-sky-300' }
+      : { Icon: Sun, cls: 'text-yellow-300' };
+  const TimePhaseIcon = timePhaseStyle.Icon;
 
   const surfaceRelief = getTileAtWorld(playerX, playerZ, activePlayerFloor).level;
   const floorLabel =
@@ -720,11 +759,11 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
         }
       }
 
-      // Draw collision-free outlined labels after icons (reserve compass corner on full map)
+      // Draw collision-free outlined labels after icons (reserve compass corner on full map top-right over sea)
       if (isFullMap) {
         const cr = Math.max(18, Math.min(28, w * 0.036));
         const cxR = w - cr - 18;
-        const cyR = h - cr - 18;
+        const cyR = cr + 18;
         avoidLabelBoxes.push({
           x1: cxR - cr - 12,
           y1: cyR - cr - 22,
@@ -936,7 +975,7 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
       drawParchmentBorder(ctx, w, h, isFullMap);
       if (isFullMap) {
         const cr = Math.max(18, Math.min(28, w * 0.036));
-        drawCompassRose(ctx, w - cr - 18, h - cr - 18, cr);
+        drawCompassRose(ctx, w - cr - 18, cr + 18, cr);
       } else {
         ctx.save();
         ctx.font = '700 9px Georgia, serif';
@@ -1517,6 +1556,19 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
             </span>
             <span className="text-red-300 shrink-0">{nearbyMonsterCount} foes</span>
           </div>
+          <div className="mt-0.5 flex items-center justify-between gap-1 text-[9.5px] font-mono-num text-slate-300">
+            <span
+              data-testid="world-clock-badge"
+              title={`World Time: ${worldTimeInfo.label}${activePlayerFloor < 0 ? ' (Underground caves remain dark)' : ''}`}
+              className="inline-flex items-center gap-1 text-slate-200"
+            >
+              <TimePhaseIcon className={`h-3 w-3 shrink-0 ${timePhaseStyle.cls}`} />
+              <span>{worldTimeInfo.label}</span>
+            </span>
+            {activePlayerFloor < 0 && (
+              <span className="text-[9px] text-amber-300/85 shrink-0">Cave Dark</span>
+            )}
+          </div>
 
           {isAutoWalking ? (
             <button
@@ -1584,9 +1636,15 @@ export const MinimapOverlay: React.FC<MinimapOverlayProps> = React.memo(({
               <div className="flex items-center gap-2 min-w-0">
                 <MapIcon className="h-4.5 w-4.5 shrink-0 text-[#f6d365]" />
                 <div className="min-w-0">
-                  <h2 className="truncate font-display text-sm sm:text-base font-bold text-[#f6d365] leading-tight">
-                    Eternal Realms Atlas
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="truncate font-display text-sm sm:text-base font-bold text-[#f6d365] leading-tight">
+                      Eternal Realms Atlas
+                    </h2>
+                    <span className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-[#121a26] px-1.5 py-0.5 text-[10.5px] font-mono-num text-slate-200 shrink-0">
+                      <TimePhaseIcon className={`h-3 w-3 ${timePhaseStyle.cls}`} />
+                      <span>{worldTimeInfo.label}</span>
+                    </span>
+                  </div>
                   <p className="hidden sm:block truncate text-[10.5px] text-slate-400">
                     Eldoria, Port Solis, Aetherport, Darkwood, North Desert &amp; Egypt · Floors 0 to -3
                   </p>

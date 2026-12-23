@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Crown, Search, Shield, UserPlus, Users } from 'lucide-react';
-import { VOCATIONS } from '../shared/gameData';
+import { getVocationDisplayName } from '../shared/portalCatalog';
 import type { AccountCharacterSummary, PortalGuild, PublicAccount } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { formatShortDate, PageBannerHeader, VocationGlyph } from './portalHelpers';
@@ -526,7 +526,7 @@ export const GuildsPage: React.FC<GuildsPageProps> = ({
                             <td className="px-4 py-3 text-xs text-[#cbbda4]">
                               <span className="inline-flex items-center gap-1.5">
                                 <VocationGlyph vocation={m.vocation} className="h-3.5 w-3.5" />
-                                <span>{VOCATIONS[m.vocation]?.name || m.vocation}</span>
+                                <span>{getVocationDisplayName(m.vocation)}</span>
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right font-mono-num text-[#f0ece2]">

@@ -18,20 +18,388 @@ import {
   type WorldServerConfig,
 } from '../shared/portalTypes.ts';
 
+import { getEnvironmentIdentity } from './envIdentity.ts';
+import { CloudBackupService } from './cloudBackup.ts';
+import { mergeCharacterRecordsPreservingProgress } from '../shared/accountMerge.ts';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORTAL_DATA_DIR = process.env.ER_DATA_DIR
+export const PORTAL_DATA_DIR = process.env.ER_DATA_DIR
   ? path.resolve(process.env.ER_DATA_DIR)
   : path.resolve(__dirname, '../../data');
 const PORTAL_STATE_FILE = path.join(PORTAL_DATA_DIR, 'portal-state.json');
 const PORTAL_AUDIT_FILE = path.join(PORTAL_DATA_DIR, 'audit-log.jsonl');
+const AUTO_BACKUPS_DIR = path.join(PORTAL_DATA_DIR, 'auto-backups');
+export const cloudBackupService = new CloudBackupService(PORTAL_DATA_DIR);
+
+export type PersistenceMetricKey =
+  | 'registrationFailures'
+  | 'googleUidMismatches'
+  | 'characterCreationFailures'
+  | 'saveAckFailures'
+  | 'staleSaveSeqRejections'
+  | 'missingOwnershipLinksRepaired'
+  | 'crossAccountClaimsBlocked'
+  | 'syncFailures'
+  | 'unexpectedGuestFallbacks'
+  | 'emptyOverwriteBlocked'
+  | 'backupFailures'
+  | 'backupVerificationFailures'
+  | 'corruptedSnapshotsRejected'
+  | 'unauthorizedDeleteAttempts'
+  | 'characterCountDrops';
+
+export interface BackupFileChecksum {
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+export type BackupTier = 'frequent' | 'daily' | 'weekly';
+
+export interface BackupManifest {
+  version: 1;
+  schemaVersion?: 2;
+  createdAt: number;
+  isoTimestamp: string;
+  label: string;
+  tier: BackupTier;
+  environmentId?: string;
+  runtimeService?: string;
+  backupPrefix?: string;
+  firebaseProjectId: string;
+  firestoreDatabaseId: string;
+  nodeEnv: string;
+  accountsCount: number;
+  sessionsCount: number;
+  files: BackupFileChecksum[];
+}
+
+export interface CharacterTombstone {
+  charId: string;
+  accountId: string | null;
+  deletedAt: number;
+  deletedBy: string;
+  reason: string;
+  operationId: string;
+  snapshot: CharacterData;
+}
+
+const persistenceCounters: Record<PersistenceMetricKey, number> = {
+  registrationFailures: 0,
+  googleUidMismatches: 0,
+  characterCreationFailures: 0,
+  saveAckFailures: 0,
+  staleSaveSeqRejections: 0,
+  missingOwnershipLinksRepaired: 0,
+  crossAccountClaimsBlocked: 0,
+  syncFailures: 0,
+  unexpectedGuestFallbacks: 0,
+  emptyOverwriteBlocked: 0,
+  backupFailures: 0,
+  backupVerificationFailures: 0,
+  corruptedSnapshotsRejected: 0,
+  unauthorizedDeleteAttempts: 0,
+  characterCountDrops: 0,
+};
+
+const persistenceRecentEvents: { key: PersistenceMetricKey; timestamp: number; detail: string }[] = [];
+let lastAutoBackupAt: number | null = null;
+let lastAutoBackupVerified: boolean | null = null;
+let lastSuccessfulPortalSaveAt: number | null = null;
+let lastSuccessfulRestoreTestAt: number | null = null;
+let lastKnownCharacterCount = 0;
+let autoBackupCount = 0;
+
+export function trackCharacterCountSnapshot(currentCount: number, reason: string) {
+  const clean = Math.max(0, Math.floor(currentCount));
+  if (lastKnownCharacterCount > 0 && clean < lastKnownCharacterCount) {
+    recordPersistenceEvent(
+      'characterCountDrops',
+      `Character count dropped from ${lastKnownCharacterCount} to ${clean} (${reason})`
+    );
+    appendAuditLog(
+      'character_count_drop',
+      'system',
+      `Detected character count drop ${lastKnownCharacterCount} -> ${clean} (${reason})`,
+      'security'
+    );
+  }
+  if (clean > lastKnownCharacterCount) {
+    lastKnownCharacterCount = clean;
+  }
+}
+
+export function markRestoreTestSucceeded() {
+  lastSuccessfulRestoreTestAt = Date.now();
+}
+
+function readPublicFirebaseIds(): { projectId: string; firestoreDatabaseId: string } {
+  try {
+    const cfgPath = path.resolve(__dirname, '../../firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      return {
+        projectId: typeof parsed.projectId === 'string' ? parsed.projectId : 'unknown',
+        firestoreDatabaseId: typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId : 'unknown',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { projectId: 'unknown', firestoreDatabaseId: 'unknown' };
+}
+
+function sha256Buffer(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function recordPersistenceEvent(key: PersistenceMetricKey, detail: string) {
+  persistenceCounters[key] = (persistenceCounters[key] || 0) + 1;
+  persistenceRecentEvents.push({
+    key,
+    timestamp: Date.now(),
+    detail: detail.slice(0, 220),
+  });
+  if (persistenceRecentEvents.length > 100) {
+    persistenceRecentEvents.splice(0, persistenceRecentEvents.length - 100);
+  }
+}
+
+export function verifyBackupSnapshot(snapshotDir: string): { ok: boolean; reason?: string; manifest?: BackupManifest } {
+  try {
+    const manifestPath = path.join(snapshotDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { ok: false, reason: 'missing_manifest' };
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BackupManifest;
+    if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+      return { ok: false, reason: 'invalid_manifest' };
+    }
+    for (const file of manifest.files) {
+      const resolved = path.resolve(snapshotDir, path.basename(file.name));
+      if (!resolved.startsWith(path.resolve(snapshotDir) + path.sep) || !fs.existsSync(resolved)) {
+        return { ok: false, reason: `missing_file:${file.name}` };
+      }
+      const buf = fs.readFileSync(resolved);
+      if (buf.length !== file.bytes || sha256Buffer(buf) !== file.sha256) {
+        return { ok: false, reason: `checksum_mismatch:${file.name}` };
+      }
+      if (file.name.endsWith('.json')) {
+        JSON.parse(buf.toString('utf8'));
+      }
+    }
+    return { ok: true, manifest };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : 'verify_error' };
+  }
+}
+
+export function listBackupSnapshots(): { dir: string; name: string; tier: BackupTier; createdAt: number; verified: boolean }[] {
+  const out: { dir: string; name: string; tier: BackupTier; createdAt: number; verified: boolean }[] = [];
+  if (!fs.existsSync(AUTO_BACKUPS_DIR)) return out;
+  for (const ent of fs.readdirSync(AUTO_BACKUPS_DIR, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+    const dir = path.join(AUTO_BACKUPS_DIR, ent.name);
+    const v = verifyBackupSnapshot(dir);
+    out.push({
+      dir,
+      name: ent.name,
+      tier: v.manifest?.tier || (ent.name.includes('_daily') ? 'daily' : ent.name.includes('_weekly') ? 'weekly' : 'frequent'),
+      createdAt: v.manifest?.createdAt || 0,
+      verified: v.ok,
+    });
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt || b.name.localeCompare(a.name));
+}
+
+export function findLatestVerifiedBackupFile(fileName: 'portal-state.json' | 'world-state.json'): string | null {
+  for (const snap of listBackupSnapshots()) {
+    if (!snap.verified) continue;
+    const candidate = path.join(snap.dir, fileName);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function getPersistenceHealthSnapshot() {
+  const snapshots = listBackupSnapshots();
+  const backupsByTier = {
+    frequent: snapshots.filter((s) => s.tier === 'frequent').length,
+    daily: snapshots.filter((s) => s.tier === 'daily').length,
+    weekly: snapshots.filter((s) => s.tier === 'weekly').length,
+  };
+  const integrityWarnings: string[] = [];
+  if (persistenceCounters.emptyOverwriteBlocked > 0) integrityWarnings.push('empty_overwrite_blocked');
+  if (persistenceCounters.backupFailures > 0) integrityWarnings.push('backup_failures_recorded');
+  if (persistenceCounters.backupVerificationFailures > 0) integrityWarnings.push('backup_verification_failures_recorded');
+  if (persistenceCounters.corruptedSnapshotsRejected > 0) integrityWarnings.push('corrupted_snapshots_rejected');
+  if (persistenceCounters.saveAckFailures > 0) integrityWarnings.push('save_ack_failures_recorded');
+  if (persistenceCounters.googleUidMismatches > 0) integrityWarnings.push('google_uid_mismatches_recorded');
+  if (lastAutoBackupVerified === false) integrityWarnings.push('latest_backup_unverified');
+  const envIdentity = getEnvironmentIdentity();
+  const cloudStatus = cloudBackupService.getStatusSnapshot();
+  if (envIdentity.mismatchWarnings.length > 0) {
+    for (const w of envIdentity.mismatchWarnings) {
+      if (!integrityWarnings.includes(w)) integrityWarnings.push(w);
+    }
+  }
+  if (persistenceCounters.characterCountDrops > 0) {
+    integrityWarnings.push('unexpected_character_count_decrease');
+  }
+  if (cloudStatus.status === 'access_denied') {
+    integrityWarnings.push('cloud_backup_access_denied');
+  }
+  if (cloudStatus.pendingBackupUploads > 0) {
+    integrityWarnings.push('cloud_backup_uploads_pending');
+  }
+  return {
+    counters: { ...persistenceCounters },
+    recentEvents: persistenceRecentEvents.slice(-30).reverse(),
+    backupsAvailable: snapshots.length,
+    backupsByTier,
+    autoBackupCount,
+    lastAutoBackupAt,
+    lastAutoBackupVerified,
+    lastSuccessfulPortalSaveAt,
+    lastSuccessfulRestoreTestAt: lastSuccessfulRestoreTestAt || cloudStatus.lastSuccessfulRestoreTestAt,
+    softDeletedCharactersCount: deletedCharacters.size,
+    retiredAccountsCount: retiredAccounts.size,
+    accountAliasesCount: accountAliases.size,
+    unexpectedCharacterCountDecreases: persistenceCounters.characterCountDrops,
+    environmentId: envIdentity.environmentId,
+    devSharedMismatchWarnings: envIdentity.mismatchWarnings,
+    cloudBackup: cloudStatus,
+    integrityWarnings,
+  };
+}
+
+export function createAutomatedBackupSnapshot(
+  label = 'scheduled',
+  tier: BackupTier = 'frequent'
+): { ok: boolean; verified: boolean; dir?: string; error?: string } {
+  if (process.env.ER_DISABLE_AUTO_BACKUP === '1') {
+    return { ok: false, verified: false, error: 'disabled' };
+  }
+  try {
+    const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'auto';
+    const safeTier: BackupTier = tier === 'daily' || tier === 'weekly' ? tier : 'frequent';
+    const now = Date.now();
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+    const targetDir = path.join(AUTO_BACKUPS_DIR, `${stamp}_${safeTier}_${safeLabel}`);
+    fs.mkdirSync(targetDir, { recursive: true });
+    const files: BackupFileChecksum[] = [];
+    let accountsCount = accounts.size;
+    let sessionsCount = 0;
+
+    for (const fileName of ['portal-state.json', 'world-state.json', 'audit-log.jsonl']) {
+      const src = path.join(PORTAL_DATA_DIR, fileName);
+      if (!fs.existsSync(src)) continue;
+      const buf = fs.readFileSync(src);
+      if (fileName === 'portal-state.json') {
+        const parsed = JSON.parse(buf.toString('utf8')) as { accounts?: Record<string, unknown> };
+        accountsCount = parsed.accounts ? Object.keys(parsed.accounts).length : accountsCount;
+      }
+      if (fileName === 'world-state.json') {
+        const parsed = JSON.parse(buf.toString('utf8')) as { sessions?: Record<string, unknown> };
+        sessionsCount = parsed.sessions ? Object.keys(parsed.sessions).length : 0;
+      }
+      fs.writeFileSync(path.join(targetDir, fileName), buf);
+      files.push({ name: fileName, bytes: buf.length, sha256: sha256Buffer(buf) });
+    }
+
+    if (files.length === 0) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      recordPersistenceEvent('backupFailures', `No source files available for ${safeLabel} backup`);
+      return { ok: false, verified: false, error: 'no_source_files' };
+    }
+
+    const fb = readPublicFirebaseIds();
+    const envIdentity = getEnvironmentIdentity();
+    const manifest: BackupManifest = {
+      version: 1,
+      schemaVersion: 2,
+      createdAt: now,
+      isoTimestamp: new Date(now).toISOString(),
+      label: safeLabel,
+      tier: safeTier,
+      environmentId: envIdentity.environmentId,
+      runtimeService: envIdentity.runtimeService,
+      backupPrefix: `${envIdentity.cloudBackupPrefix}/${safeTier}/${path.basename(targetDir)}`,
+      firebaseProjectId: fb.projectId,
+      firestoreDatabaseId: fb.firestoreDatabaseId,
+      nodeEnv: envIdentity.nodeEnv,
+      accountsCount,
+      sessionsCount,
+      files,
+    };
+    fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+    const verification = verifyBackupSnapshot(targetDir);
+    lastAutoBackupAt = now;
+    lastAutoBackupVerified = verification.ok;
+    autoBackupCount += 1;
+    if (!verification.ok) {
+      recordPersistenceEvent('backupVerificationFailures', `Backup verify failed: ${verification.reason}`);
+      return { ok: false, verified: false, dir: targetDir, error: verification.reason };
+    }
+
+    // Tiered retention policy (never removes the only recoverable copy!)
+    const maxByTier: Record<BackupTier, number> = { frequent: 10, daily: 7, weekly: 4 };
+    const allSnaps = listBackupSnapshots();
+    const sameTier = allSnaps.filter((s) => s.tier === safeTier);
+    const keepLimit = maxByTier[safeTier];
+    for (let i = keepLimit; i < sameTier.length; i++) {
+      if (allSnaps.length <= 1) break;
+      const toRemove = sameTier[i];
+      if (toRemove && toRemove.dir !== targetDir) {
+        fs.rmSync(toRemove.dir, { recursive: true, force: true });
+      }
+    }
+    cloudBackupService.enqueueSnapshot(targetDir, safeTier);
+    return { ok: true, verified: true, dir: targetDir };
+  } catch (err) {
+    lastAutoBackupVerified = false;
+    recordPersistenceEvent('backupFailures', `Backup error: ${err instanceof Error ? err.message : 'unknown'}`);
+    return { ok: false, verified: false, error: err instanceof Error ? err.message : 'backup_error' };
+  }
+}
+
+export function derivePermanentGoogleAccountId(googleUid: string): string {
+  const hash = crypto.createHash('sha256').update(`er-google-v1:${googleUid.trim()}`).digest('hex').slice(0, 12);
+  return `acc_g_${hash}`;
+}
 
 const FIREBASE_PROJECT_ID = 'turnkey-ego-tflln';
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-// Server signing secret: uses env var if configured, else ephemeral CSPRNG secret in memory
-const TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+// Server signing secret: uses env var if configured, else a persisted 0600 CSPRNG secret inside PORTAL_DATA_DIR
+function resolveTokenSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const secretFile = path.join(PORTAL_DATA_DIR, '.session-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    fs.mkdirSync(PORTAL_DATA_DIR, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const TOKEN_SECRET = resolveTokenSecret();
 
 export interface ServerAccountRecord {
   id: string;
@@ -46,6 +414,8 @@ export interface ServerAccountRecord {
   resetCodeHash?: string | null;
   resetCodeExpiresAt?: number | null;
   googleUid: string | null;
+  legacyAccountIds?: string[];
+  legacyGoogleUids?: string[];
   characterIds: string[];
   bannedUntil: number | null;
   banReason: string | null;
@@ -55,11 +425,24 @@ export interface ServerAccountRecord {
   security: AccountSecuritySettings;
 }
 
+export interface RetiredAccountTombstone {
+  retiredAccountId: string;
+  canonicalAccountId: string;
+  retiredAt: number;
+  reason: string;
+  operationId: string;
+  transferredCharacterIds: string[];
+  snapshot: ServerAccountRecord;
+}
+
 interface PersistedPortalState {
   version: 1;
   savedAt: number;
   accounts: Record<string, ServerAccountRecord>;
   characterMeta: Record<string, CharacterPortalMeta>;
+  deletedCharacters?: Record<string, CharacterTombstone>;
+  retiredAccounts?: Record<string, RetiredAccountTombstone>;
+  accountAliases?: Record<string, string>;
   news: NewsArticle[];
   guilds: PortalGuild[];
   tickets: SupportTicket[];
@@ -72,6 +455,7 @@ const DEFAULT_WORLD_CONFIG: WorldServerConfig = {
   xpRate: 1,
   lootRate: 1.5,
   respawnRate: 1.5,
+  dayNightCycleSeconds: 900,
   pvpMode: 'Open PvP',
   shipTravelFee: 100,
   motd: 'Welcome to Eternal Realms — Eldoria Citadel awaits brave knights, paladins, druids, and sorcerers.',
@@ -140,6 +524,9 @@ function createSeedNews(): NewsArticle[] {
 // In-memory store
 const accounts = new Map<string, ServerAccountRecord>();
 const characterMeta = new Map<string, CharacterPortalMeta>();
+const deletedCharacters = new Map<string, CharacterTombstone>();
+const retiredAccounts = new Map<string, RetiredAccountTombstone>();
+const accountAliases = new Map<string, string>();
 let newsList: NewsArticle[] = [];
 const guilds = new Map<string, PortalGuild>();
 const tickets = new Map<string, SupportTicket>();
@@ -296,7 +683,7 @@ export function verifyAuthToken(token: string | null | undefined): ServerAccount
     if (!payload.sub || typeof payload.exp !== 'number' || payload.exp < Date.now()) {
       return null;
     }
-    const acc = accounts.get(payload.sub);
+    const acc = getAccountById(payload.sub);
     if (!acc) return null;
     return acc;
   } catch {
@@ -395,6 +782,9 @@ function buildPortalSnapshotPayload(): PersistedPortalState {
     savedAt: Date.now(),
     accounts: Object.fromEntries(accounts.entries()),
     characterMeta: Object.fromEntries(characterMeta.entries()),
+    deletedCharacters: Object.fromEntries(deletedCharacters.entries()),
+    retiredAccounts: Object.fromEntries(retiredAccounts.entries()),
+    accountAliases: Object.fromEntries(accountAliases.entries()),
     news: newsList,
     guilds: Array.from(guilds.values()),
     tickets: Array.from(tickets.values()),
@@ -402,11 +792,30 @@ function buildPortalSnapshotPayload(): PersistedPortalState {
   };
 }
 
-export function flushPortalStateSync(force = false) {
-  if (!force && !portalDirty && fs.existsSync(PORTAL_STATE_FILE)) return;
+function wouldOverwriteNonEmptyPortalWithEmpty(): boolean {
+  if (accounts.size > 0) return false;
+  try {
+    if (!fs.existsSync(PORTAL_STATE_FILE)) return false;
+    const raw = fs.readFileSync(PORTAL_STATE_FILE, 'utf8');
+    if (!raw.trim()) return false;
+    const parsed = JSON.parse(raw) as Partial<PersistedPortalState>;
+    const existingCount = parsed.accounts && typeof parsed.accounts === 'object' ? Object.keys(parsed.accounts).length : 0;
+    return existingCount > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function flushPortalStateSync(force = false): boolean {
+  if (!force && !portalDirty && fs.existsSync(PORTAL_STATE_FILE)) return true;
   if (portalPersistTimer) {
     clearTimeout(portalPersistTimer);
     portalPersistTimer = null;
+  }
+  if (wouldOverwriteNonEmptyPortalWithEmpty()) {
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked overwriting non-empty portal-state.json with 0 accounts');
+    appendAuditLog('empty_overwrite_blocked', 'system', 'Refused to overwrite non-empty portal-state.json with empty accounts', 'security');
+    return false;
   }
   try {
     fs.mkdirSync(PORTAL_DATA_DIR, { recursive: true });
@@ -422,8 +831,13 @@ export function flushPortalStateSync(force = false) {
     }
     fs.renameSync(tmp, PORTAL_STATE_FILE);
     portalDirty = false;
+    lastSuccessfulPortalSaveAt = Date.now();
+    return true;
   } catch (err) {
+    portalDirty = true;
+    recordPersistenceEvent('saveAckFailures', `portal-state sync flush error: ${err instanceof Error ? err.message : 'unknown'}`);
     console.error('Failed to persist portal state:', err);
+    return false;
   }
 }
 
@@ -432,6 +846,10 @@ export async function flushPortalStateAsync(force = false): Promise<void> {
   if (portalPersistTimer) {
     clearTimeout(portalPersistTimer);
     portalPersistTimer = null;
+  }
+  if (wouldOverwriteNonEmptyPortalWithEmpty()) {
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty portal-state.json with 0 accounts');
+    return;
   }
   if (portalAsyncFlushPromise) {
     portalAsyncRerun = true;
@@ -452,9 +870,11 @@ export async function flushPortalStateAsync(force = false): Promise<void> {
           // ignore if main file doesn't exist yet
         }
         await fs.promises.rename(tmp, PORTAL_STATE_FILE);
+        lastSuccessfulPortalSaveAt = Date.now();
       } while (portalAsyncRerun || portalDirty);
     } catch (err) {
       portalDirty = true;
+      recordPersistenceEvent('saveAckFailures', `portal-state async flush error: ${err instanceof Error ? err.message : 'unknown'}`);
       console.error('Failed to persist portal state (async):', err);
     } finally {
       portalAsyncFlushPromise = null;
@@ -477,14 +897,19 @@ export function loadPortalStateSync() {
     if (!fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, 'utf8');
     if (!raw || !raw.trim()) return null;
-    return JSON.parse(raw) as Partial<PersistedPortalState>;
+    const parsed = JSON.parse(raw) as Partial<PersistedPortalState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
   };
 
   try {
     let parsed: Partial<PersistedPortalState> | null = null;
+    let primaryCorrupted = false;
     try {
       parsed = tryReadFile(PORTAL_STATE_FILE);
     } catch (primaryErr) {
+      primaryCorrupted = true;
+      recordPersistenceEvent('corruptedSnapshotsRejected', 'Primary portal-state.json unreadable JSON');
       console.error('Primary portal-state.json unreadable, attempting .bak recovery:', primaryErr);
     }
     if (!parsed && fs.existsSync(PORTAL_BACKUP_FILE)) {
@@ -494,15 +919,61 @@ export function loadPortalStateSync() {
           console.warn('Recovered portal state from portal-state.json.bak');
         }
       } catch (bakErr) {
+        recordPersistenceEvent('corruptedSnapshotsRejected', 'Backup portal-state.json.bak unreadable JSON');
         console.error('Backup portal-state.json.bak unreadable:', bakErr);
       }
     }
     if (!parsed) {
+      const verifiedBackup = findLatestVerifiedBackupFile('portal-state.json');
+      if (verifiedBackup) {
+        try {
+          parsed = tryReadFile(verifiedBackup);
+          if (parsed) {
+            console.warn(`Recovered portal state from verified snapshot: ${verifiedBackup}`);
+          }
+        } catch {
+          recordPersistenceEvent('corruptedSnapshotsRejected', 'Verified snapshot portal-state.json unreadable');
+        }
+      }
+    }
+    if (!parsed) {
+      if (primaryCorrupted) {
+        // NEVER overwrite a corrupted primary file with an empty seed state!
+        const quarantinePath = `${PORTAL_STATE_FILE}.corrupt.${Date.now()}`;
+        try {
+          fs.copyFileSync(PORTAL_STATE_FILE, quarantinePath);
+        } catch {
+          // ignore
+        }
+        newsList = createSeedNews();
+        worldConfig = { ...DEFAULT_WORLD_CONFIG };
+        console.error(`Quarantined corrupt portal-state.json to ${quarantinePath}; refusing empty overwrite.`);
+        return;
+      }
       newsList = createSeedNews();
       worldConfig = { ...DEFAULT_WORLD_CONFIG };
       portalDirty = true;
       flushPortalStateSync(true);
       return;
+    }
+    if (parsed.deletedCharacters && typeof parsed.deletedCharacters === 'object') {
+      for (const [cid, tomb] of Object.entries(parsed.deletedCharacters)) {
+        if (!tomb || typeof tomb !== 'object' || !tomb.snapshot) continue;
+        deletedCharacters.set(cid, tomb);
+      }
+    }
+    if (parsed.retiredAccounts && typeof parsed.retiredAccounts === 'object') {
+      for (const [aid, tomb] of Object.entries(parsed.retiredAccounts)) {
+        if (!tomb || typeof tomb !== 'object' || !tomb.snapshot) continue;
+        retiredAccounts.set(aid, tomb);
+      }
+    }
+    if (parsed.accountAliases && typeof parsed.accountAliases === 'object') {
+      for (const [oldId, canonId] of Object.entries(parsed.accountAliases)) {
+        if (typeof oldId === 'string' && typeof canonId === 'string' && oldId && canonId && oldId !== canonId) {
+          accountAliases.set(oldId, canonId);
+        }
+      }
     }
     if (parsed.accounts && typeof parsed.accounts === 'object') {
       for (const [id, acc] of Object.entries(parsed.accounts)) {
@@ -510,6 +981,8 @@ export function loadPortalStateSync() {
         accounts.set(id, {
           ...acc,
           characterIds: Array.isArray(acc.characterIds) ? acc.characterIds : [],
+          legacyAccountIds: Array.isArray(acc.legacyAccountIds) ? acc.legacyAccountIds : [],
+          legacyGoogleUids: Array.isArray(acc.legacyGoogleUids) ? acc.legacyGoogleUids : [],
           security: acc.security || {
             loginAlerts: true,
             recoveryHintSet: Boolean(acc.recoveryCodeHash),
@@ -518,6 +991,7 @@ export function loadPortalStateSync() {
         });
       }
     }
+    consolidateDuplicateVerifiedAccounts();
     if (parsed.characterMeta && typeof parsed.characterMeta === 'object') {
       for (const [cid, meta] of Object.entries(parsed.characterMeta)) {
         if (!meta || typeof meta !== 'object') continue;
@@ -563,6 +1037,11 @@ export function loadPortalStateSync() {
       if (typeof worldConfig.respawnRate !== 'number' || !Number.isFinite(worldConfig.respawnRate)) {
         worldConfig.respawnRate = DEFAULT_WORLD_CONFIG.respawnRate;
       }
+      if (typeof worldConfig.dayNightCycleSeconds !== 'number' || !Number.isFinite(worldConfig.dayNightCycleSeconds)) {
+        worldConfig.dayNightCycleSeconds = DEFAULT_WORLD_CONFIG.dayNightCycleSeconds;
+      } else {
+        worldConfig.dayNightCycleSeconds = Math.round(Math.max(600, Math.min(1200, worldConfig.dayNightCycleSeconds)));
+      }
       if (!('respawnRate' in parsed.worldConfig) && (worldConfig.lootRate === 1 || worldConfig.lootRate === 2)) {
         worldConfig.lootRate = DEFAULT_WORLD_CONFIG.lootRate;
       }
@@ -607,6 +1086,9 @@ export function updateWorldConfig(patch: Partial<WorldServerConfig>): WorldServe
   if (typeof patch.respawnRate === 'number' && Number.isFinite(patch.respawnRate)) {
     worldConfig.respawnRate = Math.max(0.5, Math.min(5, Number(patch.respawnRate.toFixed(2))));
   }
+  if (typeof patch.dayNightCycleSeconds === 'number' && Number.isFinite(patch.dayNightCycleSeconds)) {
+    worldConfig.dayNightCycleSeconds = Math.round(Math.max(600, Math.min(1200, patch.dayNightCycleSeconds)));
+  }
   if (
     patch.pvpMode === 'Optional PvP' ||
     patch.pvpMode === 'Open PvP' ||
@@ -648,12 +1130,28 @@ export function toPublicAccount(acc: ServerAccountRecord): PublicAccount {
   };
 }
 
+export function resolveCanonicalAccountId(idOrAlias: string): string {
+  let curr = idOrAlias;
+  const visited = new Set<string>();
+  for (let i = 0; i < 10; i++) {
+    if (accounts.has(curr)) return curr;
+    const next = accountAliases.get(curr);
+    if (!next || visited.has(next)) break;
+    visited.add(curr);
+    curr = next;
+  }
+  return curr;
+}
+
 export function getAllAccounts(): ServerAccountRecord[] {
   return Array.from(accounts.values());
 }
 
 export function getAccountById(id: string): ServerAccountRecord | undefined {
-  return accounts.get(id);
+  const direct = accounts.get(id);
+  if (direct) return direct;
+  const canonicalId = resolveCanonicalAccountId(id);
+  return accounts.get(canonicalId);
 }
 
 export function findAccountByEmail(email: string): ServerAccountRecord | undefined {
@@ -676,7 +1174,274 @@ export function findAccountByGoogleUid(googleUid: string): ServerAccountRecord |
   for (const acc of accounts.values()) {
     if (acc.googleUid === googleUid) return acc;
   }
+  for (const acc of accounts.values()) {
+    if (Array.isArray(acc.legacyGoogleUids) && acc.legacyGoogleUids.includes(googleUid)) {
+      return acc;
+    }
+  }
   return undefined;
+}
+
+export function listRetiredAccountTombstones(): Omit<RetiredAccountTombstone, 'snapshot'>[] {
+  return Array.from(retiredAccounts.values())
+    .sort((a, b) => b.retiredAt - a.retiredAt)
+    .map(({ snapshot: _snap, ...rest }) => rest);
+}
+
+export function getAccountAliasesSnapshot(): Record<string, string> {
+  return Object.fromEntries(accountAliases.entries());
+}
+
+export function consolidateAccountIntoCanonical(params: {
+  sourceAccountId: string;
+  canonicalAccountId: string;
+  reason: string;
+  actor: string;
+  verifiedIdentityMatch: boolean;
+  resolveCharacter?: (charId: string) => CharacterData | undefined;
+  writeMergedCharacter?: (charId: string, char: CharacterData) => void;
+}): {
+  ok: boolean;
+  alreadyConsolidated?: boolean;
+  canonicalAccountId: string;
+  sourceAccountId: string;
+  transferredCharacterIds: string[];
+  operationId?: string;
+  error?: string;
+} {
+  if (!params.verifiedIdentityMatch) {
+    recordPersistenceEvent(
+      'crossAccountClaimsBlocked',
+      `Blocked unverified account consolidation ${params.sourceAccountId} -> ${params.canonicalAccountId}`
+    );
+    return {
+      ok: false,
+      canonicalAccountId: params.canonicalAccountId,
+      sourceAccountId: params.sourceAccountId,
+      transferredCharacterIds: [],
+      error: 'verified_identity_match_required',
+    };
+  }
+
+  const canonicalId = resolveCanonicalAccountId(params.canonicalAccountId);
+  const sourceId = params.sourceAccountId;
+
+  if (sourceId === canonicalId) {
+    return {
+      ok: true,
+      alreadyConsolidated: true,
+      canonicalAccountId: canonicalId,
+      sourceAccountId: sourceId,
+      transferredCharacterIds: [],
+    };
+  }
+
+  if (!accounts.has(sourceId) && resolveCanonicalAccountId(sourceId) === canonicalId) {
+    return {
+      ok: true,
+      alreadyConsolidated: true,
+      canonicalAccountId: canonicalId,
+      sourceAccountId: sourceId,
+      transferredCharacterIds: [],
+    };
+  }
+
+  const canonical = accounts.get(canonicalId);
+  const source = accounts.get(sourceId);
+  if (!canonical || !source) {
+    return {
+      ok: false,
+      canonicalAccountId: canonicalId,
+      sourceAccountId: sourceId,
+      transferredCharacterIds: [],
+      error: 'account_not_found',
+    };
+  }
+
+  // Create verified pre-merge backup snapshot before altering active account maps
+  createAutomatedBackupSnapshot('pre_account_merge', 'daily');
+
+  const sourceSnapshot = JSON.parse(JSON.stringify(source)) as ServerAccountRecord;
+  const operationId = `merge_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+
+  // Collect every character linked via account.characterIds OR characterMeta.accountId
+  const charsToTransfer = new Set<string>(source.characterIds);
+  for (const [cid, meta] of characterMeta.entries()) {
+    if (meta.accountId === source.id) {
+      charsToTransfer.add(cid);
+    }
+  }
+
+  const transferredCharacterIds: string[] = [];
+  for (const cid of charsToTransfer) {
+    if (!canonical.characterIds.includes(cid)) {
+      canonical.characterIds.push(cid);
+    }
+    const meta = getOrInitCharacterMeta(cid, canonical.id);
+    meta.accountId = canonical.id;
+    if (params.resolveCharacter && params.writeMergedCharacter) {
+      const charData = params.resolveCharacter(cid);
+      if (charData) {
+        const updated = mergeCharacterRecordsPreservingProgress(charData, charData, canonical.id);
+        params.writeMergedCharacter(cid, updated);
+      }
+    }
+    transferredCharacterIds.push(cid);
+  }
+
+  // Preserve aliases, legacy Google UIDs, higher role, verified email, and recovery capability
+  canonical.legacyAccountIds = Array.from(
+    new Set([
+      ...(canonical.legacyAccountIds || []),
+      source.id,
+      ...(source.legacyAccountIds || []),
+    ])
+  ).filter((id) => id !== canonical.id);
+
+  const legacyUids = new Set<string>([
+    ...(canonical.legacyGoogleUids || []),
+    ...(source.legacyGoogleUids || []),
+  ]);
+  if (source.googleUid && source.googleUid !== canonical.googleUid) {
+    legacyUids.add(source.googleUid);
+  }
+  canonical.legacyGoogleUids = Array.from(legacyUids).filter((u) => u && u !== canonical.googleUid);
+
+  if (source.role === 'admin') canonical.role = 'admin';
+  if (source.emailVerified) canonical.emailVerified = true;
+  if (!canonical.passwordHash && source.passwordHash) canonical.passwordHash = source.passwordHash;
+  if (!canonical.recoveryCodeHash && source.recoveryCodeHash) canonical.recoveryCodeHash = source.recoveryCodeHash;
+  canonical.createdAt = Math.min(canonical.createdAt, source.createdAt);
+  canonical.lastLoginAt = Math.max(canonical.lastLoginAt || 0, source.lastLoginAt || 0) || canonical.lastLoginAt;
+
+  for (const t of tickets.values()) {
+    if (t.accountId === source.id) {
+      t.accountId = canonical.id;
+    }
+  }
+
+  // Re-point any existing aliases pointing to sourceId -> canonical.id
+  for (const [aliasKey, target] of accountAliases.entries()) {
+    if (target === source.id) {
+      accountAliases.set(aliasKey, canonical.id);
+    }
+  }
+  accountAliases.set(source.id, canonical.id);
+
+  retiredAccounts.set(source.id, {
+    retiredAccountId: source.id,
+    canonicalAccountId: canonical.id,
+    retiredAt: Date.now(),
+    reason: params.reason.slice(0, 200),
+    operationId,
+    transferredCharacterIds,
+    snapshot: sourceSnapshot,
+  });
+
+  accounts.delete(source.id);
+  const flushed = flushPortalStateSync(true);
+  if (!flushed) {
+    // Roll back safely in memory if persistence failed
+    accounts.set(source.id, sourceSnapshot);
+    retiredAccounts.delete(source.id);
+    accountAliases.delete(source.id);
+    return {
+      ok: false,
+      canonicalAccountId: canonical.id,
+      sourceAccountId: source.id,
+      transferredCharacterIds: [],
+      error: 'portal_flush_failed',
+    };
+  }
+
+  appendAuditLog(
+    'account_consolidated',
+    params.actor,
+    `Consolidated ${source.id} -> ${canonical.id} (${transferredCharacterIds.length} chars, op=${operationId})`,
+    'security'
+  );
+
+  return {
+    ok: true,
+    canonicalAccountId: canonical.id,
+    sourceAccountId: source.id,
+    transferredCharacterIds,
+    operationId,
+  };
+}
+
+/**
+ * Safely auto-consolidates duplicate records ONLY when they belong to the exact same
+ * verified Google UID or verified email with compatible/unassigned googleUid.
+ * Never auto-merges accounts with two different Google UIDs or different emails.
+ */
+export function consolidateDuplicateVerifiedAccounts(
+  resolveCharacter?: (charId: string) => CharacterData | undefined,
+  writeMergedCharacter?: (charId: string, char: CharacterData) => void
+): number {
+  let mergedCount = 0;
+  const byGoogleUid = new Map<string, ServerAccountRecord[]>();
+  for (const acc of accounts.values()) {
+    if (acc.googleUid) {
+      const list = byGoogleUid.get(acc.googleUid) || [];
+      list.push(acc);
+      byGoogleUid.set(acc.googleUid, list);
+    }
+  }
+  for (const [uid, group] of byGoogleUid.entries()) {
+    if (group.length < 2) continue;
+    const deterministicId = derivePermanentGoogleAccountId(uid);
+    const sorted = [...group].sort((a, b) => {
+      if (a.id === deterministicId) return -1;
+      if (b.id === deterministicId) return 1;
+      return (b.lastLoginAt || 0) - (a.lastLoginAt || 0) || b.createdAt - a.createdAt;
+    });
+    const canonical = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      const res = consolidateAccountIntoCanonical({
+        sourceAccountId: sorted[i].id,
+        canonicalAccountId: canonical.id,
+        reason: `Auto-consolidated duplicate account for Google UID ${uid}`,
+        actor: 'system',
+        verifiedIdentityMatch: true,
+        resolveCharacter,
+        writeMergedCharacter,
+      });
+      if (res.ok && !res.alreadyConsolidated) mergedCount += 1;
+    }
+  }
+
+  // Verified same-email consolidation where legacy account lacks a conflicting googleUid
+  const byVerifiedEmail = new Map<string, ServerAccountRecord[]>();
+  for (const acc of accounts.values()) {
+    if (acc.emailVerified && acc.email) {
+      const list = byVerifiedEmail.get(acc.email) || [];
+      list.push(acc);
+      byVerifiedEmail.set(acc.email, list);
+    }
+  }
+  for (const [email, group] of byVerifiedEmail.entries()) {
+    if (group.length < 2) continue;
+    const googleAccounts = group.filter((a) => Boolean(a.googleUid));
+    if (googleAccounts.length !== 1) continue; // Ambiguous if 0 or >=2 distinct Google UIDs; stop safely!
+    const canonical = googleAccounts[0];
+    for (const candidate of group) {
+      if (candidate.id === canonical.id) continue;
+      if (candidate.googleUid && candidate.googleUid !== canonical.googleUid) continue;
+      const res = consolidateAccountIntoCanonical({
+        sourceAccountId: candidate.id,
+        canonicalAccountId: canonical.id,
+        reason: `Auto-consolidated legacy unlinked account sharing verified email ${email}`,
+        actor: 'system',
+        verifiedIdentityMatch: true,
+        resolveCharacter,
+        writeMergedCharacter,
+      });
+      if (res.ok && !res.alreadyConsolidated) mergedCount += 1;
+    }
+  }
+
+  return mergedCount;
 }
 
 export function hasAnyAdminAccount(): boolean {
@@ -720,7 +1485,14 @@ export function createAccount(params: {
   const normEmail = params.email.trim().toLowerCase();
   const cleanUser = params.username.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 24) || 'Adventurer';
   const recoveryCode = `ER-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const id = `acc_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const id =
+    params.googleUid && params.googleUid.trim()
+      ? derivePermanentGoogleAccountId(params.googleUid)
+      : `acc_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const existingSameId = accounts.get(id);
+  if (existingSameId) {
+    return { account: existingSameId, recoveryCode };
+  }
   const now = Date.now();
   const rec: ServerAccountRecord = {
     id,
@@ -820,8 +1592,12 @@ export function detachCharacterFromAccount(accountId: string, charId: string) {
   if (acc) {
     acc.characterIds = acc.characterIds.filter((c) => c !== charId);
   }
-  characterMeta.delete(charId);
-  // Remove character from any portal guild
+  // Immutable protection: preserve characterMeta history (do NOT delete metadata record)
+  const meta = characterMeta.get(charId);
+  if (meta) {
+    meta.accountId = null;
+  }
+  // Remove character from active guild roster display
   for (const g of guilds.values()) {
     const idx = g.members.findIndex((m) => m.charId === charId);
     if (idx !== -1) {
@@ -837,6 +1613,53 @@ export function detachCharacterFromAccount(accountId: string, charId: string) {
     }
   }
   schedulePortalPersist();
+}
+
+export function softDeleteCharacterRecord(params: {
+  charId: string;
+  accountId: string | null;
+  deletedBy: string;
+  reason: string;
+  snapshot: CharacterData;
+}): CharacterTombstone {
+  const operationId = `del_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const tombstone: CharacterTombstone = {
+    charId: params.charId,
+    accountId: params.accountId,
+    deletedAt: Date.now(),
+    deletedBy: params.deletedBy.slice(0, 80),
+    reason: params.reason.slice(0, 200),
+    operationId,
+    snapshot: JSON.parse(JSON.stringify(params.snapshot)) as CharacterData,
+  };
+  deletedCharacters.set(params.charId, tombstone);
+  detachCharacterFromAccount(params.accountId || '', params.charId);
+  schedulePortalPersist();
+  return tombstone;
+}
+
+export function listDeletedCharacters(): Omit<CharacterTombstone, 'snapshot'>[] {
+  return Array.from(deletedCharacters.values())
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .map(({ snapshot: _snap, ...rest }) => rest);
+}
+
+export function getDeletedCharacterTombstone(charId: string): CharacterTombstone | undefined {
+  return deletedCharacters.get(charId);
+}
+
+export function restoreDeletedCharacterRecord(charId: string): CharacterTombstone | null {
+  const tomb = deletedCharacters.get(charId);
+  if (!tomb) return null;
+  deletedCharacters.delete(charId);
+  if (tomb.accountId && accounts.has(tomb.accountId)) {
+    attachCharacterToAccount(tomb.accountId, tomb.charId);
+  } else {
+    const meta = getOrInitCharacterMeta(tomb.charId, tomb.accountId);
+    meta.accountId = tomb.accountId;
+  }
+  schedulePortalPersist();
+  return tomb;
 }
 
 // News CRUD

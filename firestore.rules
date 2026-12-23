@@ -35,6 +35,7 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    // Enterprise-safe path ID check without regex matching
     function isValidCharacterDocId(characterId) {
       return characterId == request.auth.uid
         || (characterId is string && characterId.size() >= 4 && characterId.size() <= 128);
@@ -113,6 +114,26 @@ service cloud.firestore {
         && data.get('name', 'Adventurer').size() >= 1
         && data.get('name', 'Adventurer').size() <= 24
         && data.get('vocation', 'knight') in ['knight', 'sorcerer', 'druid', 'paladin']
+        && data.get('zone', 'eldoria') in [
+          'eldoria',
+          'eldoria_harbor',
+          'greenwood',
+          'ruins',
+          'dark_cave',
+          'frostpeak',
+          'venom_marsh',
+          'catacombs',
+          'infernal_abyss',
+          'port_solis',
+          'solis_shores',
+          'solis_cove',
+          'solis_abyss',
+          'aetherport',
+          'darkwood_forest',
+          'north_desert',
+          'egypt',
+          'underworld_caves'
+        ]
         && data.get('level', 1) is number
         && data.get('level', 1) >= 1
         && data.get('level', 1) <= 500
@@ -152,7 +173,7 @@ service cloud.firestore {
         && isValidItemContainer(data.get('backpack', []), 24)
         && isValidItemContainer(data.get('depot', []), 40)
         && data.get('floor', 0) is number
-        && data.get('floor', 0) >= -3
+        && data.get('floor', 0) >= -5
         && data.get('floor', 0) <= 0
         && data.get('feedSeconds', 300) is number
         && data.get('feedSeconds', 300) >= 0
@@ -201,21 +222,22 @@ service cloud.firestore {
         && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid || existing().get('ownerUid', '') == '')
         && incoming().diff(existing()).affectedKeys().hasOnly(allowedCharacterKeys())
         && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          'skull',
+          'skullUntil',
+          'unjustifiedKills',
+          'itemCleanupNotice',
+          'itemCleanupVersion'
+        ])
         && isValidCharacterPayload(incoming())
         && (!('saveSeq' in existing()) || !(existing().saveSeq is number) || incoming().saveSeq >= existing().saveSeq)
-        && incoming().get('skull', 'none') == existing().get('skull', 'none')
-        && incoming().get('skullUntil', 0) == existing().get('skullUntil', 0)
-        && incoming().get('unjustifiedKills', []) == existing().get('unjustifiedKills', [])
-        && incoming().get('itemCleanupNotice', '') == existing().get('itemCleanupNotice', '')
-        && incoming().get('itemCleanupVersion', 0) == existing().get('itemCleanupVersion', 0)
         && incoming().level <= existing().get('level', 1) + maxLevelGainPerWrite()
         && incoming().xp <= existing().get('xp', 0) + maxXpGainPerWrite()
         && incoming().gold <= existing().get('gold', 0) + maxGoldGainPerWrite()
         && incoming().get('bankGold', 0) <= existing().get('bankGold', 0) + maxBankGoldGainPerWrite();
 
-      allow delete: if isSignedIn()
-        && isValidCharacterDocId(characterId)
-        && isOwner(existing());
+      // Immutable player data protection: never allow permanent client deletion of character documents
+      allow delete: if false;
     }
 
     // Guilds Collection: discoverable by signed-in players, managed by leader

@@ -256,6 +256,124 @@ export interface BuiltWeaponResult {
   drawnAmmo?: THREE.Group;
 }
 
+export type EquipmentVisualTier = 'basic' | 'mid' | 'rare' | 'epic' | 'legendary';
+
+export function getEquipmentVisualTier(itemId?: string): EquipmentVisualTier {
+  const rarity = itemId ? ITEMS[itemId]?.rarity : undefined;
+  if (rarity === 'legendary') return 'legendary';
+  if (rarity === 'epic') return 'epic';
+  if (rarity === 'rare') return 'rare';
+  if (rarity === 'uncommon') return 'mid';
+  return 'basic';
+}
+
+function getTierMetalMat(tier: EquipmentVisualTier, libs: ProceduralMaterialLibrary): THREE.Material {
+  if (tier === 'legendary' || tier === 'epic') return libs.goldMetal;
+  if (tier === 'rare') return libs.silverSteel;
+  if (tier === 'mid') return libs.steelMetal;
+  return libs.bronzeMetal || libs.steelMetal;
+}
+
+function getTierRuneMat(tier: EquipmentVisualTier, acc: EquipmentAccentMats): THREE.Material {
+  if (tier === 'legendary') return acc.legendaryCore;
+  if (tier === 'epic') return acc.amethystGem;
+  if (tier === 'rare') return acc.sapphireGem;
+  return acc.emeraldGem;
+}
+
+function applyWeaponCraftTier(
+  g: THREE.Group,
+  weaponId: string,
+  libs: ProceduralMaterialLibrary,
+  acc: EquipmentAccentMats
+) {
+  const tier = getEquipmentVisualTier(weaponId);
+  if (tier === 'basic') return;
+  const trimMat = getTierMetalMat(tier, libs);
+  const rivetGeo = cachedGeo('eq_rivet_tiny', () => new THREE.SphereGeometry(0.012, 6, 5));
+  const collarGeo = cachedGeo('eq_grip_collar', () => new THREE.TorusGeometry(0.029, 0.006, 5, 10));
+  const gemGeo = cachedGeo('eq_bezel_gem', () => new THREE.OctahedronGeometry(0.022, 0));
+
+  // Grip brass/silver wrap collar
+  const collar = new THREE.Mesh(collarGeo, trimMat);
+  collar.position.set(0, 0, -0.055);
+  g.add(collar);
+
+  // Crossguard edge rivets
+  for (const s of [-1, 1]) {
+    const rivet = new THREE.Mesh(rivetGeo, trimMat);
+    rivet.position.set(s * 0.085, 0, 0.085);
+    g.add(rivet);
+  }
+
+  if (tier === 'rare' || tier === 'epic' || tier === 'legendary') {
+    const runeMat = getTierRuneMat(tier, acc);
+    const pommelGem = new THREE.Mesh(gemGeo, runeMat);
+    pommelGem.position.set(0, 0, -0.155);
+    g.add(pommelGem);
+    const fullerInlay = new THREE.Mesh(
+      cachedGeo('eq_fuller_inlay', () => new THREE.BoxGeometry(0.014, 0.026, 0.34)),
+      runeMat
+    );
+    fullerInlay.position.set(0, 0, 0.34);
+    g.add(fullerInlay);
+  }
+
+  if (tier === 'legendary') {
+    const halo = new THREE.Mesh(
+      cachedGeo('eq_legend_weapon_halo', () => new THREE.TorusGeometry(0.095, 0.007, 6, 18)),
+      acc.legendaryCore
+    );
+    halo.position.set(0, 0, 0.14);
+    g.add(halo);
+    for (const s of [-1, 1]) {
+      const finial = new THREE.Mesh(
+        cachedGeo('eq_legend_finial', () => new THREE.ConeGeometry(0.016, 0.068, 4)),
+        libs.goldMetal
+      );
+      finial.rotation.z = -s * Math.PI / 2;
+      finial.position.set(s * 0.155, 0, 0.09);
+      g.add(finial);
+    }
+  }
+}
+
+function applyShieldCraftTier(
+  g: THREE.Group,
+  shieldId: string,
+  libs: ProceduralMaterialLibrary,
+  acc: EquipmentAccentMats
+) {
+  const tier = getEquipmentVisualTier(shieldId);
+  const trimMat = getTierMetalMat(tier, libs);
+  const rivetGeo = cachedGeo('eq_shield_rivet', () => new THREE.SphereGeometry(0.015, 6, 5));
+  const count = tier === 'basic' ? 4 : tier === 'mid' ? 6 : 8;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const stud = new THREE.Mesh(rivetGeo, trimMat);
+    stud.position.set(-0.044, 0.05 + Math.sin(a) * 0.25, Math.cos(a) * 0.17);
+    g.add(stud);
+  }
+  if (tier === 'rare' || tier === 'epic' || tier === 'legendary') {
+    const bossGem = new THREE.Mesh(
+      cachedGeo('eq_shield_boss_gem', () => new THREE.OctahedronGeometry(0.036, 0)),
+      getTierRuneMat(tier, acc)
+    );
+    bossGem.scale.set(0.55, 1.0, 1.0);
+    bossGem.position.set(-0.072, 0.09, 0);
+    g.add(bossGem);
+  }
+  if (tier === 'epic' || tier === 'legendary') {
+    const crestRing = new THREE.Mesh(
+      cachedGeo('eq_shield_crest_ring', () => new THREE.TorusGeometry(0.115, 0.009, 6, 16)),
+      tier === 'legendary' ? acc.legendaryCore : libs.goldMetal
+    );
+    crestRing.rotation.y = Math.PI / 2;
+    crestRing.position.set(-0.048, 0.09, 0);
+    g.add(crestRing);
+  }
+}
+
 export function buildWeaponMeshGroup(
   weaponId: string,
   libs: ProceduralMaterialLibrary,
@@ -1587,6 +1705,7 @@ export function buildWeaponMeshGroup(
   }
 
   g.add(grip, crossguard, rainGuard, blade, pommel);
+  applyWeaponCraftTier(g, weaponId, libs, acc);
   tryHydrateWeaponGltf(weaponId, g);
   return { group: g, hand: 'right' };
 }
@@ -1907,6 +2026,7 @@ export function buildShieldMeshGroup(
   );
   strap.position.set(0.028, 0.02, 0);
   g.add(frame, face, vBand, hBand, bossRing, bossDome, strap);
+  applyShieldCraftTier(g, shieldId, libs, acc);
   return g;
 }
 
@@ -2576,7 +2696,7 @@ export function attachEquipmentAccessories(
     const charmMat =
       amuletId === 'dragon_amulet'
         ? acc.rubyGem
-        : amuletId === 'platinum_amulet' || amuletId === 'manaheart_amulet' || amuletId === 'frost_gem_amulet'
+        : amuletId === 'platinum_amulet' || amuletId === 'manaheart_amulet' || amuletId === 'frost_gem_amulet' || amuletId === 'amulet_of_safeguard'
         ? acc.sapphireGem
         : amuletId === 'spiritjade_amulet' || amuletId === 'amulet_of_loss'
         ? acc.emeraldGem
@@ -2590,6 +2710,22 @@ export function attachEquipmentAccessories(
     charm.scale.set(0.85, 1.35, 0.55);
     charm.position.set(0, 0.495, 0.155);
     torso.add(cord, charm);
+    const amuletTier = getEquipmentVisualTier(amuletId);
+    if (amuletId === 'amulet_of_safeguard' || amuletTier === 'rare' || amuletTier === 'epic' || amuletTier === 'legendary') {
+      const wardHalo = new THREE.Mesh(
+        cachedGeo('safeguard_ward_halo', () => new THREE.TorusGeometry(0.044, 0.007, 6, 14)),
+        amuletTier === 'legendary' ? acc.legendaryCore : libs.goldMetal
+      );
+      wardHalo.position.set(0, 0.495, 0.156);
+      torso.add(wardHalo);
+      // Twin gilded chain clasps
+      const claspGeo = cachedGeo('eq_amulet_clasp', () => new THREE.SphereGeometry(0.011, 6, 5));
+      for (const s of [-1, 1]) {
+        const clasp = new THREE.Mesh(claspGeo, libs.goldMetal);
+        clasp.position.set(s * 0.055, 0.535, 0.11);
+        torso.add(clasp);
+      }
+    }
   }
 
   if (ringId && ITEMS[ringId]) {
@@ -2882,7 +3018,10 @@ export function buildLootOrDroppedItemModel(
     } else if (itemDef.category === 'amulet') {
       const cord = new THREE.Mesh(
         cachedGeo('drop_amulet_cord', () => new THREE.TorusGeometry(0.18, 0.018, 6, 14)),
-        itemDef.id === 'dragon_amulet' || itemDef.id === 'amulet_of_loss' || itemDef.id === 'quiverfang_amulet'
+        itemDef.id === 'dragon_amulet' ||
+          itemDef.id === 'amulet_of_loss' ||
+          itemDef.id === 'amulet_of_safeguard' ||
+          itemDef.id === 'quiverfang_amulet'
           ? libs.goldMetal
           : libs.silverSteel
       );
@@ -2894,7 +3033,10 @@ export function buildLootOrDroppedItemModel(
           ? acc.emeraldGem
           : itemDef.id === 'dragon_amulet'
           ? acc.rubyGem
-          : itemDef.id === 'platinum_amulet' || itemDef.id === 'manaheart_amulet' || itemDef.id === 'frost_gem_amulet'
+          : itemDef.id === 'platinum_amulet' ||
+              itemDef.id === 'manaheart_amulet' ||
+              itemDef.id === 'frost_gem_amulet' ||
+              itemDef.id === 'amulet_of_safeguard'
           ? acc.sapphireGem
           : itemDef.id === 'quiverfang_amulet'
           ? acc.legendaryCore
@@ -2902,6 +3044,14 @@ export function buildLootOrDroppedItemModel(
       );
       gem.position.set(0, 0.13, 0.18);
       group.add(cord, gem);
+      if (itemDef.id === 'amulet_of_safeguard') {
+        const dropHalo = new THREE.Mesh(
+          cachedGeo('drop_safeguard_halo', () => new THREE.TorusGeometry(0.145, 0.018, 6, 16)),
+          libs.goldMetal
+        );
+        dropHalo.position.set(0, 0.13, 0.18);
+        group.add(dropHalo);
+      }
     } else if (itemDef.category === 'ring') {
       const band = new THREE.Mesh(
         cachedGeo('drop_ring_band', () => new THREE.TorusGeometry(0.14, 0.035, 7, 14)),

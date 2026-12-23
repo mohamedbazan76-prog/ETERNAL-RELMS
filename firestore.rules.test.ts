@@ -105,6 +105,10 @@ const VALID_ZONES = new Set([
   'solis_shores',
   'solis_cove',
   'solis_abyss',
+  'aetherport',
+  'darkwood_forest',
+  'north_desert',
+  'egypt',
   'underworld_caves',
 ]);
 
@@ -283,7 +287,7 @@ function isValidCharacterPayload(raw: Record<string, unknown>): boolean {
     isValidItemContainer(backpack, 24) &&
     isValidItemContainer(depot, 40) &&
     isNum(floor) &&
-    floor >= -3 &&
+    floor >= -5 &&
     floor <= 0 &&
     isNum(feedSeconds) &&
     feedSeconds >= 0 &&
@@ -357,6 +361,15 @@ function evaluateCharacterRule(params: {
       !isNum(existingDoc.saveSeq) ||
       Number(incomingDoc.saveSeq) >= Number(existingDoc.saveSeq);
 
+    const protectedImmutableKeys = new Set([
+      'skull',
+      'skullUntil',
+      'unjustifiedKills',
+      'itemCleanupNotice',
+      'itemCleanupVersion',
+    ]);
+    const protectedUntouched = !changed.some((k) => protectedImmutableKeys.has(k));
+
     const allowed =
       isValidCharacterDocId(characterId, auth!.uid) &&
       (resourceData.has('ownerUid') ? matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth) : true) &&
@@ -364,13 +377,9 @@ function evaluateCharacterRule(params: {
       (!resourceData.has('ownerUid') || incomingDoc.ownerUid === existingDoc.ownerUid || resourceData.get('ownerUid', '') === '') &&
       changed.every((k) => allowedSet.has(k)) &&
       createdAtValid &&
+      protectedUntouched &&
       isValidCharacterPayload(incomingDoc) &&
       saveSeqMonotonic &&
-      String(reqData.get('skull', 'none')) === String(resourceData.get('skull', 'none')) &&
-      Number(reqData.get('skullUntil', 0)) === Number(resourceData.get('skullUntil', 0)) &&
-      JSON.stringify(reqData.get('unjustifiedKills', [])) === JSON.stringify(resourceData.get('unjustifiedKills', [])) &&
-      String(reqData.get('itemCleanupNotice', '')) === String(resourceData.get('itemCleanupNotice', '')) &&
-      Number(reqData.get('itemCleanupVersion', 0)) === Number(resourceData.get('itemCleanupVersion', 0)) &&
       Number(incomingDoc.level) <= Number(resourceData.get('level', 1)) + MAX_LEVEL_GAIN_PER_WRITE &&
       Number(incomingDoc.xp) <= Number(resourceData.get('xp', 0)) + MAX_XP_GAIN_PER_WRITE &&
       Number(incomingDoc.gold) <= Number(resourceData.get('gold', 0)) + MAX_GOLD_GAIN_PER_WRITE &&
@@ -379,11 +388,8 @@ function evaluateCharacterRule(params: {
   }
 
   if (operation === 'delete') {
-    if (!signedIn || !resourceData) return 'PERMISSION_DENIED';
-    const allowed =
-      isValidCharacterDocId(characterId, auth!.uid) &&
-      matchesOwnerOrVerifiedEmail(resourceData.get('ownerUid', ''), auth);
-    return allowed ? 'ALLOW' : 'PERMISSION_DENIED';
+    // Immutable player data protection: client deletes are always denied.
+    return 'PERMISSION_DENIED';
   }
 
   return 'PERMISSION_DENIED';
@@ -623,7 +629,46 @@ function runTests(): void {
     'Legacy doc missing ownerUid/createdAt MUST allow backfill on owner update'
   );
 
-  // Client attempting to tamper with server-authoritative skull or unjustifiedKills fields MUST be blocked
+  // BAZANVAN Lv.83 update when existing doc carries legacy fields (fedSeconds, itemCleanupNotice: null, itemCleanupVersion: 1)
+  const bazanvanExistingLv83 = {
+    ...bazanvanCreate,
+    level: 83,
+    xp: 344236,
+    hp: 1661,
+    maxHp: 1661,
+    mp: 1422,
+    maxMp: 1422,
+    gold: 15628,
+    bankGold: 128654,
+    zone: 'eldoria',
+    floor: 0,
+    dailyStreak: 18,
+    lastDailyClaimDate: '2026-12-23',
+    feedSeconds: 936,
+    fedSeconds: 800,
+    itemCleanupNotice: null,
+    itemCleanupVersion: 1,
+    saveSeq: 2722,
+  };
+  const bazanvanUpdatedLv83 = {
+    ...bazanvanExistingLv83,
+    gold: 15693,
+    saveSeq: 2728,
+    updatedAt: REQUEST_TIME,
+  };
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'update',
+      auth: ownerAuth,
+      characterId: 'ch_mx1l2c7k_4db0de',
+      existingDoc: bazanvanExistingLv83,
+      incomingDoc: bazanvanUpdatedLv83,
+    }),
+    'ALLOW',
+    'BAZANVAN Lv.83 save with legacy itemCleanupNotice/fedSeconds fields MUST be allowed'
+  );
+
+  // Client attempting to tamper with server-authoritative skull, unjustifiedKills, or itemCleanup fields MUST be blocked
   assert.equal(
     evaluateCharacterRule({
       operation: 'update',
@@ -634,6 +679,17 @@ function runTests(): void {
     }),
     'PERMISSION_DENIED',
     'Client write attempting to modify skull or unjustifiedKills MUST be blocked'
+  );
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'update',
+      auth: ownerAuth,
+      characterId: 'ch_mx1l2c7k_4db0de',
+      existingDoc: bazanvanExistingLv83,
+      incomingDoc: { ...bazanvanUpdatedLv83, itemCleanupVersion: 2 },
+    }),
+    'PERMISSION_DENIED',
+    'Client write attempting to modify itemCleanupVersion MUST be blocked'
   );
 
   // === BLOCKED CHEAT & ATTACK CASES ===

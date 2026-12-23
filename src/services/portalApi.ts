@@ -147,6 +147,25 @@ export const portalApi = {
     });
   },
 
+  consolidateGoogleAccount: (payload: {
+    canonicalIdToken: string;
+    sourceIdToken?: string;
+    sourceEmail?: string;
+    sourcePassword?: string;
+    sourceRecoveryCode?: string;
+  }) =>
+    apiRequest<
+      AuthSessionResponse & {
+        ok: boolean;
+        alreadyConsolidated?: boolean;
+        operationId?: string;
+        transferredCharacterIds: string[];
+      }
+    >('/api/auth/consolidate-google', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   requestEmailVerification: () =>
     apiRequest<{ alreadyVerified?: boolean; sent?: boolean; expiresInMinutes?: number; previewCode?: string; account?: PublicAccount }>(
       '/api/auth/request-verification',

@@ -113,6 +113,10 @@
             "solis_shores",
             "solis_cove",
             "solis_abyss",
+            "aetherport",
+            "darkwood_forest",
+            "north_desert",
+            "egypt",
             "underworld_caves"
           ]
         },
@@ -126,7 +130,7 @@
         },
         "floor": {
           "type": "integer",
-          "description": "Current subterranean/ground floor (-3 to 0)"
+          "description": "Current subterranean/ground floor (-5 to 0)"
         },
         "guildId": {
           "type": "string",

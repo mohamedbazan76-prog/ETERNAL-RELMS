@@ -133,6 +133,8 @@ export function buildRedesigned8Monster(
 
     const torsoG = new THREE.Group();
     torsoG.position.y = 0.42;
+    // Slightly larger visual read for small creatures (hitbox/nameplate/stats untouched)
+    torsoG.scale.setScalar(1.22);
 
     // Bold hunched pear-shaped rat silhouette for clear top-down read
     const ratBody = new THREE.Mesh(
@@ -1324,8 +1326,30 @@ export function buildRedesigned8Monster(
     skull.position.set(0, 0.22, 0.02);
     skull.castShadow = true;
 
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.11, 0.23), boneHit);
-    jaw.position.set(0, 0.06, 0.06);
+    const jaw = new THREE.Group();
+    jaw.position.set(0, 0.08, 0.03);
+    const mandible = new THREE.Mesh(
+      createTaperedTubeGeo(
+        [
+          [-0.105, 0.04, -0.02],
+          [-0.085, -0.02, 0.09],
+          [0, -0.035, 0.14],
+          [0.085, -0.02, 0.09],
+          [0.105, 0.04, -0.02],
+        ],
+        0.036,
+        0.036,
+        7,
+        6
+      ),
+      boneHit
+    );
+    jaw.add(mandible);
+    for (let ti = -2; ti <= 2; ti++) {
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.04, 0.018), boneHit);
+      tooth.position.set(ti * 0.032, 0.012, 0.138 - Math.abs(ti) * 0.018);
+      jaw.add(tooth);
+    }
 
     const halfHelm = new THREE.Mesh(
       new THREE.SphereGeometry(0.25, rPart, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
@@ -1688,20 +1712,21 @@ export function buildRedesigned8Monster(
   // Imposing visual presence for the Shadow Demon fiend (no hitbox/stat change)
   body.scale.multiplyScalar(1.12);
 
-  // Burning hellfire chest core + cracked magma ribs + obsidian shoulder spikes
-  const chestCore = new THREE.Mesh(createFacetedGemGeo(0.28, 1.35, 6), emberGlow);
-  chestCore.position.set(0, 0.56, 0.43);
+  // Muscular recessed hellfire chest veins + obsidian shoulder spikes (no protruding diamond!)
+  const chestCore = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), emberGlow);
+  chestCore.scale.set(0.62, 1.35, 0.28);
+  chestCore.position.set(0, 0.56, 0.47);
   torsoG.add(chestCore);
 
   for (const s of [-1, 1]) {
-    const shHorn = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.56, 5), px.demonHorn);
-    shHorn.position.set(s * 0.6, 0.98, 0);
-    shHorn.rotation.z = -s * 0.55;
-    const emberRib = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.058, 0.09), emberGlow);
-    emberRib.position.set(s * 0.24, 0.56, 0.37);
+    const shHorn = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.54, 7), px.demonHorn);
+    shHorn.position.set(s * 0.58, 0.96, -0.02);
+    shHorn.rotation.z = -s * 0.58;
+    const emberRib = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.044, 0.06), emberGlow);
+    emberRib.position.set(s * 0.22, 0.54, 0.445);
     emberRib.rotation.z = s * 0.28;
-    const emberRibLow = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.048, 0.08), emberGlow);
-    emberRibLow.position.set(s * 0.2, 0.38, 0.35);
+    const emberRibLow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.036, 0.05), emberGlow);
+    emberRibLow.position.set(s * 0.18, 0.38, 0.415);
     emberRibLow.rotation.z = s * 0.18;
     torsoG.add(shHorn, emberRib, emberRibLow);
   }
@@ -1716,35 +1741,38 @@ export function buildRedesigned8Monster(
   );
   skull.position.set(0, 0.24, 0.02);
   skull.castShadow = true;
-  const crownSpike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.3, 4), px.demonHorn);
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.075, 0.12), px.demonHorn);
+  brow.position.set(0, 0.33, 0.21);
+  brow.rotation.x = 0.22;
+  const crownSpike = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.28, 6), px.demonHorn);
   crownSpike.position.set(0, 0.52, 0.14);
   crownSpike.rotation.x = 0.28;
-  headG.add(skull, crownSpike);
+  headG.add(skull, brow, crownSpike);
 
   for (const s of [-1, 1]) {
     const ramHorn = new THREE.Mesh(
       createTaperedTubeGeo(
         [
           [s * 0.18, 0.34, 0.02],
-          [s * 0.5, 0.72, -0.06],
-          [s * 0.4, 1.08, 0.2],
+          [s * 0.48, 0.72, -0.06],
+          [s * 0.42, 1.08, 0.2],
         ],
-        0.115,
+        0.11,
         0.018,
-        9,
-        6
+        10,
+        7
       ),
       px.demonHorn
     );
     ramHorn.castShadow = true;
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.066, 6, 5), emberGlow);
-    eye.position.set(s * 0.12, 0.25, 0.27);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 6), emberGlow);
+    eye.position.set(s * 0.12, 0.25, 0.26);
     headG.add(ramHorn, eye);
   }
   torsoG.add(headG);
   head = headG;
 
-  // Wide Jagged Scalloped Bat Wings (top-down silhouette anchor!)
+  // Wide Jagged Scalloped Bat Wings with 4 articulated bone finger struts
   const makeWing = (s: number) => {
     const w = new THREE.Group();
     w.position.set(s * 0.4, 0.72, -0.24);
@@ -1757,14 +1785,27 @@ export function buildRedesigned8Monster(
         ],
         0.068,
         0.022,
-        7,
+        8,
         6
       ),
       px.demonHorn
     );
-    const mem = new THREE.Mesh(createBatWingMembraneGeo(1.56, 1.12, s), px.demonWing);
+    // Bone finger struts stretching the veined wing membrane
+    const struts: Array<Array<[number, number, number]>> = [
+      [[s * 0.74, 0.56, -0.06], [s * 0.92, 0.08, -0.12], [s * 0.88, -0.44, -0.18]],
+      [[s * 0.74, 0.56, -0.06], [s * 1.24, 0.12, -0.14], [s * 1.38, -0.32, -0.2]],
+      [[s * 0.74, 0.56, -0.06], [s * 0.52, -0.08, -0.1], [s * 0.42, -0.52, -0.16]],
+    ];
+    for (const pts of struts) {
+      const boneRib = new THREE.Mesh(createTaperedTubeGeo(pts, 0.032, 0.012, 6, 5), px.demonHorn);
+      w.add(boneRib);
+    }
+    const thumbClaw = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.22, 5), px.obsidianClaw);
+    thumbClaw.position.set(s * 0.74, 0.68, -0.02);
+    thumbClaw.rotation.set(0.35, 0, -s * 0.25);
+    const mem = new THREE.Mesh(createBatWingMembraneGeo(1.58, 1.16, s), px.demonWing);
     mem.castShadow = true;
-    w.add(spar, mem);
+    w.add(spar, thumbClaw, mem);
     return w;
   };
   const lw = makeWing(-1);

@@ -7,6 +7,11 @@ import {
   type EffectsQuality,
   type FloorId,
 } from '../shared/gameData';
+import {
+  resolveVfxIntensityProfile,
+  type CombatImpactStyle,
+  type EffectsIntensity,
+} from './combatImpact';
 
 export type ImpactCallback = (
   fx: CombatEffectEvent,
@@ -668,8 +673,8 @@ interface LightSlot {
 const MAX_PARTICLES_PER_BUCKET_HIGH = 64;
 const MAX_PARTICLES_TOTAL_HIGH = 128;
 const MAX_PARTICLES_TOTAL_LOW = 36;
-const MAX_LIGHTS_HIGH = 2;
-const MAX_LIGHTS_LOW = 1;
+const MAX_LIGHTS_HIGH = 1;
+const MAX_LIGHTS_LOW = 0;
 const MAX_PROJECTILES_HIGH = 24;
 const MAX_PROJECTILES_LOW = 10;
 const MAX_RINGS_HIGH = 28;
@@ -721,6 +726,8 @@ function createVfxAlphaTexture(size: number, draw: (ctx: CanvasRenderingContext2
 export class CombatVfxSystem {
   private scene: THREE.Scene;
   private quality: EffectsQuality = 'high';
+  private effectsIntensity: EffectsIntensity = 'high';
+  private combatStyle: CombatImpactStyle = 'enhanced';
   private enabled = true;
   private prewarmed = false;
 
@@ -764,10 +771,16 @@ export class CombatVfxSystem {
   private castGlowSlots: CastGlowSlot[] = [];
   private beamSlots: BeamSlot[] = [];
   private lightSlots: LightSlot[] = [];
+  private lightsDisabled: boolean;
 
-  constructor(scene: THREE.Scene, initialQuality: EffectsQuality = 'high') {
+  constructor(
+    scene: THREE.Scene,
+    initialQuality: EffectsQuality = 'high',
+    options?: { disableLights?: boolean }
+  ) {
     this.scene = scene;
     this.quality = initialQuality;
+    this.lightsDisabled = Boolean(options?.disableLights);
 
     this.spearGeo.rotateX(Math.PI / 2);
     this.boltGeo.scale(0.65, 0.65, 1.9);
@@ -1061,25 +1074,25 @@ export class CombatVfxSystem {
       });
     }
 
-    // Pre-warm hard-capped dynamic FX PointLights (always stay in scene to prevent shader recompile!)
-    for (let i = 0; i < MAX_LIGHTS_HIGH; i++) {
-      const light = new THREE.PointLight(0xffffff, 0, 11, 1.8);
-      light.position.set(0, -50, 0);
-      this.scene.add(light);
-      this.lightSlots.push({
-        light,
-        active: false,
-        elapsed: 0,
-        duration: 0.35,
-        peakIntensity: 3.0,
-        followProjIdx: -1,
-      });
+    // Pre-warm hard-capped dynamic FX PointLight (at most 1; skipped cleanly in software/weak/low mode so NUM_POINT_LIGHTS stays 0)
+    if (!this.lightsDisabled && this.quality !== 'low') {
+      for (let i = 0; i < MAX_LIGHTS_HIGH; i++) {
+        const light = new THREE.PointLight(0xffffff, 0, 11, 1.8);
+        light.position.set(0, -50, 0);
+        this.scene.add(light);
+        this.lightSlots.push({
+          light,
+          active: false,
+          elapsed: 0,
+          duration: 0.35,
+          peakIntensity: 3.0,
+          followProjIdx: -1,
+        });
+      }
     }
 
     this.prewarmed = true;
   }
-
-  private lightsDisabled = false;
 
   public disableLights() {
     if (this.lightsDisabled) return;
@@ -1136,6 +1149,23 @@ export class CombatVfxSystem {
     }
   }
 
+  public setEffectsIntensity(intensity: EffectsIntensity) {
+    this.effectsIntensity = intensity;
+    this.setQuality(intensity === 'low' ? 'low' : 'high');
+  }
+
+  public getEffectsIntensity(): EffectsIntensity {
+    return this.effectsIntensity;
+  }
+
+  public setCombatStyle(style: CombatImpactStyle) {
+    this.combatStyle = style;
+  }
+
+  public getCombatStyle(): CombatImpactStyle {
+    return this.combatStyle;
+  }
+
   public getQuality(): EffectsQuality {
     return this.quality;
   }
@@ -1184,12 +1214,20 @@ export class CombatVfxSystem {
   }
 
   private getMaxParticles(): number {
-    return this.quality === 'low' ? MAX_PARTICLES_TOTAL_LOW : MAX_PARTICLES_TOTAL_HIGH;
+    if (this.quality === 'low' || this.effectsIntensity === 'low') {
+      return MAX_PARTICLES_TOTAL_LOW;
+    }
+    if (this.effectsIntensity === 'normal') {
+      return Math.round((MAX_PARTICLES_TOTAL_LOW + MAX_PARTICLES_TOTAL_HIGH) * 0.52);
+    }
+    return MAX_PARTICLES_TOTAL_HIGH;
   }
 
   private getMaxLights(): number {
     if (this.lightsDisabled) return 0;
-    return this.quality === 'low' ? MAX_LIGHTS_LOW : MAX_LIGHTS_HIGH;
+    const profile = resolveVfxIntensityProfile(this.effectsIntensity);
+    const baseMax = this.quality === 'low' ? MAX_LIGHTS_LOW : MAX_LIGHTS_HIGH;
+    return Math.min(baseMax, profile.maxLights);
   }
 
   private countActiveParticles(): number {
@@ -1463,9 +1501,12 @@ export class CombatVfxSystem {
     spreadSpeed = 3.2,
     scaleMult = 1.0,
     dirYaw?: number
-  ) {
+  ): void {
     if (!this.enabled) return;
-    const capped = this.quality === 'low' ? Math.max(2, Math.ceil(count * 0.4)) : count;
+    const profile = resolveVfxIntensityProfile(this.effectsIntensity);
+    const styleMult = this.combatStyle === 'enhanced' ? 1.12 : 0.78;
+    const effMult = (this.quality === 'low' ? 0.45 : profile.particleMult) * styleMult;
+    const capped = Math.max(2, Math.min(28, Math.ceil(count * effMult)));
     const isFire = element === 'fire';
     const isIce = element === 'ice';
     const isDeath = element === 'death';
@@ -1552,21 +1593,22 @@ export class CombatVfxSystem {
           1.9
         );
       } else if (isEarth) {
-        // Jagged stone & emerald spores
+        // Poison green cloud wisps + emerald shards
+        const isCloud = i % 2 === 1;
         this.emitParticle(
-          i % 2 === 0 ? 'shard' : 'ember',
-          x + (Math.random() - 0.5) * 0.45,
-          y,
-          z + (Math.random() - 0.5) * 0.45,
-          Math.cos(ang) * spd * 0.85,
-          2.8 + Math.random() * 2.4,
-          Math.sin(ang) * spd * 0.85,
-          col,
-          7.6,
-          0.52 + Math.random() * 0.25,
-          (0.8 + Math.random() * 0.4) * scaleMult,
-          0,
-          1.5
+          isCloud ? 'wisp' : 'shard',
+          x + (Math.random() - 0.5) * 0.5,
+          y + (isCloud ? 0.2 : 0),
+          z + (Math.random() - 0.5) * 0.5,
+          Math.cos(ang) * spd * (isCloud ? 0.42 : 0.85),
+          isCloud ? 0.75 + Math.random() * 1.1 : 2.8 + Math.random() * 2.4,
+          Math.sin(ang) * spd * (isCloud ? 0.42 : 0.85),
+          isCloud ? 0x22c55e : col,
+          isCloud ? -0.5 : 7.6,
+          isCloud ? 0.62 + Math.random() * 0.28 : 0.52 + Math.random() * 0.25,
+          (isCloud ? 1.05 + Math.random() * 0.4 : 0.8 + Math.random() * 0.4) * scaleMult,
+          isCloud ? 2.4 : 0,
+          isCloud ? 1.05 : 1.5
         );
       } else {
         // Electric arcs or sharp physical impact sparks
@@ -1592,8 +1634,13 @@ export class CombatVfxSystem {
   public spawnCastGlowForFx(fx: CombatEffectEvent, fromGroundY: number) {
     if (!this.enabled) return;
     const look = resolveSpellVfxLook(fx.spellId, fx.element);
+    const enhanced = this.combatStyle === 'enhanced';
     if (fx.spellId || fx.element !== 'physical') {
-      this.spawnCastGlow(fx.fromX, fromGroundY, fx.fromZ, look.primaryColor, look.castRingScale, 0.38);
+      const ringScale = look.castRingScale * (enhanced ? 1.24 : 1.0);
+      this.spawnCastGlow(fx.fromX, fromGroundY, fx.fromZ, look.primaryColor, ringScale, enhanced ? 0.48 : 0.38);
+      if (enhanced) {
+        this.spawnRing(fx.fromX, fromGroundY + 0.16, fx.fromZ, look.secondaryColor, ringScale * 1.18, 0.34, 0.28, 0.72);
+      }
       this.emitElementalBurst(
         fx.fromX,
         fromGroundY + 0.9,
@@ -1601,11 +1648,85 @@ export class CombatVfxSystem {
         fx.element,
         look.primaryColor,
         look.secondaryColor,
-        this.quality === 'low' ? 3 : 6,
-        1.4,
-        0.65
+        this.quality === 'low' ? 3 : enhanced ? 8 : 6,
+        enhanced ? 1.85 : 1.4,
+        enhanced ? 0.82 : 0.65
       );
     }
+  }
+
+  /** Pooled death smoke burst; bosses trigger a dramatic multi-ring shockwave & pillar. */
+  public spawnKillBurst(
+    x: number,
+    groundY: number,
+    z: number,
+    isBoss: boolean,
+    element: DamageElement = 'death'
+  ) {
+    if (!this.enabled) return;
+    const enhanced = this.combatStyle === 'enhanced';
+    const profile = resolveVfxIntensityProfile(this.effectsIntensity);
+    const smokeCount = Math.max(4, Math.ceil((isBoss ? 22 : 10) * profile.particleMult));
+
+    // Rising smoke puffs (charcoal/slate-gray blended with faint element tint)
+    for (let i = 0; i < smokeCount; i++) {
+      const ang = (i / smokeCount) * Math.PI * 2 + Math.random() * 0.5;
+      const spd = (isBoss ? 3.8 : 2.1) * (0.4 + Math.random() * 0.75);
+      const col = i % 3 === 0 ? 0x64748b : i % 3 === 1 ? 0x475569 : isBoss ? 0xf59e0b : 0x94a3b8;
+      this.emitParticle(
+        'wisp',
+        x + Math.cos(ang) * (isBoss ? 0.65 : 0.28),
+        groundY + 0.35 + Math.random() * 0.5,
+        z + Math.sin(ang) * (isBoss ? 0.65 : 0.28),
+        Math.cos(ang) * spd * 0.65,
+        (isBoss ? 1.8 : 1.1) + Math.random() * 1.4,
+        Math.sin(ang) * spd * 0.65,
+        col,
+        -0.4,
+        isBoss ? 0.95 + Math.random() * 0.5 : 0.58 + Math.random() * 0.28,
+        (isBoss ? 1.55 : 0.95) * (enhanced ? 1.1 : 0.85),
+        isBoss ? 3.8 : 2.0,
+        1.0
+      );
+    }
+
+    if (isBoss) {
+      this.spawnRing(x, groundY + 0.2, z, 0xfacc15, 7.6, 0.95, 0.6, 0.95);
+      this.spawnRing(x, groundY + 0.28, z, 0xf97316, 5.8, 0.78, 0.45, 0.9);
+      this.spawnRing(x, groundY + 0.36, z, 0xfef08a, 9.2, 1.18, 0.5, 0.78);
+      this.spawnBeam('pillar', x, groundY + 0.1, z, 0, 0xfacc15, 1.75, 5.4, 0.95, 3.0, 0.88);
+      this.emitElementalBurst(x, groundY + 1.0, z, 'fire', 0xfacc15, 0xef4444, 22, 5.8, 1.32);
+      this.acquireLight(x, groundY + 2.4, z, 0xfacc15, 5.2, 16, 0.85);
+    } else if (enhanced) {
+      const look = resolveSpellVfxLook(undefined, element);
+      this.spawnRing(x, groundY + 0.16, z, look.secondaryColor, 2.25, 0.46, 0.32, 0.72);
+      this.emitElementalBurst(x, groundY + 0.75, z, element === 'physical' ? 'fire' : element, 0xfde68a, 0x94a3b8, 6, 2.6, 0.85);
+      this.acquireLight(x, groundY + 1.4, z, look.primaryColor, 2.0, 8, 0.28);
+    }
+  }
+
+  /** Pooled gentle loot sparkle rising from corpses/loot bags. */
+  public spawnLootSparkle(x: number, y: number, z: number, isRare = false) {
+    if (!this.enabled) return;
+    const profile = resolveVfxIntensityProfile(this.effectsIntensity);
+    if (!profile.allowLootSparkles) return;
+    const ang = Math.random() * Math.PI * 2;
+    const rad = Math.random() * 0.38;
+    this.emitParticle(
+      'ember',
+      x + Math.cos(ang) * rad,
+      y + 0.12 + Math.random() * 0.25,
+      z + Math.sin(ang) * rad,
+      (Math.random() - 0.5) * 0.28,
+      0.85 + Math.random() * 0.65,
+      (Math.random() - 0.5) * 0.28,
+      isRare ? 0xfacc15 : 0xfef08a,
+      -0.35,
+      0.5 + Math.random() * 0.35,
+      isRare ? 0.68 : 0.48,
+      0,
+      1.6
+    );
   }
 
   public launchProjectile(
@@ -1955,8 +2076,10 @@ export class CombatVfxSystem {
         p.mesh.lookAt(_prevPos);
       }
 
-      // Trail emission along flight
-      const effRate = this.quality === 'low' ? p.trailRate * 0.35 : p.trailRate;
+      // Trail emission along flight (bolder in enhanced mode, scaled by effectsIntensity)
+      const profile = resolveVfxIntensityProfile(this.effectsIntensity);
+      const styleTrailMult = this.combatStyle === 'enhanced' ? 1.38 : 0.9;
+      const effRate = (this.quality === 'low' ? p.trailRate * 0.4 : p.trailRate * profile.trailOpacityMult) * styleTrailMult;
       p.trailAccum += dt * effRate;
       while (p.trailAccum >= 1) {
         p.trailAccum -= 1;
@@ -1964,16 +2087,16 @@ export class CombatVfxSystem {
           p.shape === 'shard' ? 'shard' : p.shape === 'bolt' ? 'wisp' : 'ember';
         this.emitParticle(
           bucket,
-          _tmpPos.x + (Math.random() - 0.5) * 0.14,
-          _tmpPos.y + (Math.random() - 0.5) * 0.14,
-          _tmpPos.z + (Math.random() - 0.5) * 0.14,
-          (Math.random() - 0.5) * 0.65,
+          _tmpPos.x + (Math.random() - 0.5) * 0.16,
+          _tmpPos.y + (Math.random() - 0.5) * 0.16,
+          _tmpPos.z + (Math.random() - 0.5) * 0.16,
+          (Math.random() - 0.5) * 0.72,
           0.35 + Math.random() * 0.55,
-          (Math.random() - 0.5) * 0.65,
+          (Math.random() - 0.5) * 0.72,
           p.trailColor,
           bucket === 'shard' ? 2.5 : -0.8,
-          0.22 + Math.random() * 0.12,
-          0.55,
+          (this.combatStyle === 'enhanced' ? 0.28 : 0.22) + Math.random() * 0.12,
+          0.55 * profile.trailScaleMult * (this.combatStyle === 'enhanced' ? 1.18 : 0.95),
           0,
           2.2
         );

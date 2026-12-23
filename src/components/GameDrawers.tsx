@@ -48,13 +48,18 @@ import type { TransportMode } from '../shared/reconnectPolicy';
 import type { NameplateMode, NameplateSettings } from '../game/nameplateRenderer';
 import type {
   BloodMode,
+  CombatImpactStyle,
+  EffectsIntensity,
   ManualGraphicsSettings,
   MonsterStyle,
   ResolutionScaleOption,
+  ScreenShakeMode,
   ViewDistanceOption,
   WaterQuality,
 } from '../game/graphicsSettings';
 import { canSellInventoryItem, isUnsellableOrJunkItem } from '../server/joinSanitizer.ts';
+import { isItemAllowedInNpcShop } from '../shared/shopPolicy';
+import { formatSkillBonusLabel } from '../shared/skillConfig';
 import {
   CAMERA_ZOOM_DEFAULT_DIST,
   CAMERA_ZOOM_MAX_DIST,
@@ -197,7 +202,10 @@ interface GameDrawersProps {
   onSplitStack: (uid: string, qty?: number) => void;
   onMoveBackpackSlot: (fromUid: string, toUid?: string, toIndex?: number) => void;
   onBuyItem: (itemId: string, qty?: number) => void;
-  onSellItem: (uid: string) => void;
+  onSellItem: (
+    uid: string,
+    opts?: { source?: 'bag' | 'equip'; slot?: EquipSlot; qty?: number; sellToken?: string }
+  ) => void;
   onSellAllJunk?: () => void;
   onBankDeposit: (amount: number) => void;
   onBankWithdraw: (amount: number) => void;
@@ -494,6 +502,7 @@ const SHOP_STOCK = [
   'sovereign_sabatons',
   // Amulets & Rings (All Classes)
   'amulet_of_loss',
+  'amulet_of_safeguard',
   'wolf_tooth_amulet',
   'platinum_amulet',
   'manaheart_amulet',
@@ -673,6 +682,34 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   const [backpackCategoryFilter, setBackpackCategoryFilter] = useState<'all' | 'gear' | 'consumable'>('all');
   const [filterOutJunk, setFilterOutJunk] = useState<boolean>(true);
 
+  const [pendingSellConfirm, setPendingSellConfirm] = useState<{
+    source: 'bag' | 'equip';
+    uid: string;
+    slot?: EquipSlot;
+    itemId: string;
+    name: string;
+    qty: number;
+    totalGold: number;
+  } | null>(null);
+  const sellLockRef = useRef<number>(0);
+
+  const executeConfirmedSell = () => {
+    if (!pendingSellConfirm) return;
+    const now = Date.now();
+    // Anti-double-click guard (700ms client cooldown + unique server idempotency token)
+    if (now - sellLockRef.current < 700) return;
+    sellLockRef.current = now;
+    const sellToken = `sell_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    props.onSellItem(pendingSellConfirm.uid, {
+      source: pendingSellConfirm.source,
+      slot: pendingSellConfirm.slot,
+      qty: pendingSellConfirm.qty,
+      sellToken,
+    });
+    setPendingSellConfirm(null);
+    setSelectedInspect(null);
+  };
+
   const handleSellItemSafe = (uid: string) => {
     const slot = character.backpack.find((s) => s.uid === uid);
     if (!slot) return;
@@ -680,7 +717,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     if (!def) return;
     const check = canSellInventoryItem(def);
     if (!check.allowed) return;
-    props.onSellItem(uid);
+    props.onSellItem(uid, { source: 'bag', qty: 1, sellToken: `sell_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` });
   };
 
   const junkFilteredCount = useMemo(() => {
@@ -767,8 +804,13 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       setDragOverCellIndex(null);
       setSelectedInspect(null);
       setPendingDropConfirm(null);
+      setPendingSellConfirm(null);
     }
   }, [anyInventoryWinOpen]);
+
+  useEffect(() => {
+    setPendingSellConfirm(null);
+  }, [selectedInspect]);
 
   useEffect(() => {
     if (props.trackedQuestId) {
@@ -1404,6 +1446,43 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
           </div>
         )}
 
+        {pendingSellConfirm && (
+          <div
+            data-testid="inspector-sell-confirm"
+            className="rounded-xl border border-amber-500/50 bg-[#211b10] p-2.5 text-xs text-amber-100 space-y-2"
+          >
+            <div className="font-semibold text-amber-200">
+              {pendingSellConfirm.source === 'equip'
+                ? `Safely unequip & sell ${pendingSellConfirm.name}${pendingSellConfirm.qty > 1 ? ` x${pendingSellConfirm.qty}` : ''}?`
+                : `Sell ${pendingSellConfirm.name}${pendingSellConfirm.qty > 1 ? ` x${pendingSellConfirm.qty}` : ''}?`}
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-amber-100/90">
+              <span>Merchant payout</span>
+              <span className="font-mono-num tabular-nums font-bold text-amber-300">
+                +{pendingSellConfirm.totalGold.toLocaleString()} gp
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="inspector-sell-confirm-btn"
+                onClick={executeConfirmedSell}
+                className="min-h-[36px] flex-1 rounded-lg bg-amber-500 hover:bg-amber-400 px-3 text-xs font-bold text-[#14110b] whitespace-nowrap"
+              >
+                Confirm Sell (+{pendingSellConfirm.totalGold.toLocaleString()} gp)
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-sell-cancel-btn"
+                onClick={() => setPendingSellConfirm(null)}
+                className="min-h-[36px] rounded-lg border border-slate-600 bg-[#182132] px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           {selectedInspect.source === 'equip' ? (
             <>
@@ -1412,18 +1491,63 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                 data-testid="inspector-unequip-btn"
                 onClick={() => {
                   props.onUnequip(selectedInspect.slot);
+                  setPendingSellConfirm(null);
                   setSelectedInspect(null);
                 }}
                 className="min-h-[40px] flex-1 rounded-xl bg-[#b8914c] px-4 text-xs font-bold text-[#0d1117] whitespace-nowrap"
               >
                 Unequip to Backpack
               </button>
+              {(() => {
+                const sellCheck = canSellInventoryItem(inspectedDef);
+                const backpackBlocked =
+                  selectedInspect.slot === 'backpack' && character.backpack.length > 0;
+                const unitPrice = Math.floor(getItemSellValue(inspectedDef));
+                if (sellCheck.allowed && !backpackBlocked && unitPrice > 0) {
+                  return (
+                    <button
+                      type="button"
+                      data-testid="inspector-equip-sell-btn"
+                      onClick={() => {
+                        setPendingSellConfirm({
+                          source: 'equip',
+                          uid: '',
+                          slot: selectedInspect.slot,
+                          itemId: inspectedDef.id,
+                          name: inspectedDef.name,
+                          qty: 1,
+                          totalGold: unitPrice,
+                        });
+                      }}
+                      className="min-h-[40px] rounded-xl border border-amber-500/45 bg-[#1c1a12] px-3 text-xs font-semibold text-amber-200 hover:bg-[#2a2517] whitespace-nowrap"
+                    >
+                      Sell ({unitPrice.toLocaleString()} gp)
+                    </button>
+                  );
+                }
+                const disabledReason = backpackBlocked
+                  ? 'Empty your backpack before selling it.'
+                  : sellCheck.reason || 'This item cannot be sold.';
+                return (
+                  <button
+                    type="button"
+                    disabled
+                    data-testid="inspector-equip-sell-disabled-btn"
+                    title={disabledReason}
+                    className="min-h-[40px] rounded-xl border border-slate-700/70 bg-slate-900/60 px-3 text-xs font-medium text-slate-400 cursor-not-allowed whitespace-nowrap flex items-center gap-1.5"
+                  >
+                    <Ban className="h-3.5 w-3.5 text-slate-500" />
+                    <span>{backpackBlocked ? 'Empty Pack First' : 'Not For Sale'}</span>
+                  </button>
+                );
+              })()}
               {inspectedDef.droppable !== false && (
                 <button
                   type="button"
                   data-testid="inspector-equip-drop-btn"
                   onClick={() => {
                     requestDrop({ source: 'equip', slot: selectedInspect.slot }, inspectedDef.id, equipAmmoQty);
+                    setPendingSellConfirm(null);
                     setSelectedInspect(null);
                   }}
                   className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-slate-600 bg-[#182132] px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
@@ -1443,6 +1567,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     disabled={Boolean(isInspectedLocked) || Boolean(inspectedDef.slot && !inspectedEquipCheck.ok)}
                     onClick={() => {
                       props.onUseItem(inspectedBagSlot.uid);
+                      setPendingSellConfirm(null);
                       setSelectedInspect(null);
                     }}
                     className="min-h-[40px] flex-1 rounded-xl bg-[#b8914c] hover:bg-[#c9a15c] px-4 text-xs font-bold text-[#0d1117] disabled:opacity-45 whitespace-nowrap"
@@ -1484,6 +1609,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         inspectedDef.id,
                         inspectedBagSlot.qty
                       );
+                      setPendingSellConfirm(null);
                       setSelectedInspect(null);
                     }}
                     className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-red-700/60 bg-red-950/35 px-3 text-xs font-semibold text-red-200 hover:bg-red-950/60 disabled:opacity-45 whitespace-nowrap"
@@ -1494,19 +1620,26 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                 )}
                 {(() => {
                   const sellCheck = canSellInventoryItem(inspectedDef);
-                  if (sellCheck.allowed) {
+                  const unitPrice = Math.floor(getItemSellValue(inspectedDef));
+                  if (sellCheck.allowed && unitPrice > 0) {
                     return (
                       <button
                         type="button"
                         data-testid="inspector-sell-btn"
                         disabled={Boolean(isInspectedLocked)}
                         onClick={() => {
-                          handleSellItemSafe(inspectedBagSlot.uid);
-                          setSelectedInspect(null);
+                          setPendingSellConfirm({
+                            source: 'bag',
+                            uid: inspectedBagSlot.uid,
+                            itemId: inspectedDef.id,
+                            name: inspectedDef.name,
+                            qty: 1,
+                            totalGold: unitPrice,
+                          });
                         }}
                         className="min-h-[40px] rounded-xl border border-amber-500/40 bg-[#1c1a12] px-3 text-xs font-semibold text-amber-200 hover:bg-[#2a2517] disabled:opacity-45 whitespace-nowrap"
                       >
-                        Sell ({getItemSellValue(inspectedDef)} gp)
+                        Sell ({unitPrice.toLocaleString()} gp)
                       </button>
                     );
                   }
@@ -1516,7 +1649,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       disabled
                       data-testid="inspector-sell-disabled-btn"
                       title={sellCheck.reason || 'This item cannot be sold.'}
-                      className="min-h-[40px] rounded-xl border border-slate-700/70 bg-slate-900/60 px-3 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap flex items-center gap-1.5"
+                      className="min-h-[40px] rounded-xl border border-slate-700/70 bg-slate-900/60 px-3 text-xs font-medium text-slate-400 cursor-not-allowed whitespace-nowrap flex items-center gap-1.5"
                     >
                       <Ban className="h-3.5 w-3.5 text-slate-500" />
                       <span>Not For Sale</span>
@@ -1557,6 +1690,25 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             )
           )}
         </div>
+        {(() => {
+          const sellCheck = canSellInventoryItem(inspectedDef);
+          const backpackBlocked =
+            selectedInspect.source === 'equip' &&
+            selectedInspect.slot === 'backpack' &&
+            character.backpack.length > 0;
+          if (sellCheck.allowed && !backpackBlocked) return null;
+          const reason = backpackBlocked
+            ? 'Empty your backpack before selling it.'
+            : sellCheck.reason || 'This item cannot be sold.';
+          return (
+            <p
+              data-testid="inspector-sell-reason"
+              className="text-[11px] text-slate-400 leading-snug"
+            >
+              Not sellable: {reason}
+            </p>
+          );
+        })()}
       </div>
     );
   };
@@ -2034,9 +2186,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             const visibleShopIds = SHOP_STOCK.filter((itemId) => {
               const def = ITEMS[itemId];
               if (!def) return false;
-              const isAllowedShopTool =
-                itemId === 'fishing_rod' || itemId === 'shovel' || itemId === 'rope';
-              if (isNonCombatExcludedItem(def) && !isAllowedShopTool) return false;
+              if (!isItemAllowedInNpcShop(itemId)) return false;
               if (shopCategory === 'all') return true;
               if (shopCategory === 'weapons') return def.category === 'weapon';
               if (shopCategory === 'armor') {
@@ -2835,6 +2985,13 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     <div className="grid grid-cols-2 gap-2">
                       {SKILL_LIST.map(({ key, label }) => {
                         const entry = character.skills[key] || { level: key === 'magic' ? 1 : 10, progress: 0 };
+                        const bonus = formatSkillBonusLabel(character.vocation, key);
+                        const bonusClass =
+                          bonus.tone === 'fast'
+                            ? 'text-emerald-300'
+                            : bonus.tone === 'slow'
+                            ? 'text-slate-500'
+                            : 'text-slate-400';
                         return (
                           <div
                             key={key}
@@ -2853,8 +3010,11 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                                 style={{ width: `${Math.min(100, Math.round(entry.progress))}%` }}
                               />
                             </div>
-                            <div className="mt-1 text-right font-mono-num text-[9.5px] text-slate-400">
-                              {Math.round(entry.progress)}% to next
+                            <div className="mt-1 flex items-center justify-between font-mono-num text-[9.5px]">
+                              <span className={bonusClass}>{bonus.text}</span>
+                              <span className="text-slate-400">
+                                {Math.round(entry.progress)}% to next
+                              </span>
                             </div>
                           </div>
                         );
@@ -3413,6 +3573,32 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             </div>
 
             <div className="border-t border-slate-800 pt-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#0d131d] px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-100">
+                    Day / Night Clock
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Show in-game time &amp; Dawn/Day/Dusk/Night indicator (draggable)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-toggle-game-clock"
+                  onClick={() =>
+                    onUpdateHudLayout('game_clock', {
+                      visible: !hudLayout.items.game_clock?.visible,
+                    })
+                  }
+                  className={`min-h-[30px] shrink-0 rounded-md border px-2.5 text-[10.5px] font-bold ${
+                    hudLayout.items.game_clock?.visible !== false
+                      ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-200'
+                      : 'border-slate-700 bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {hudLayout.items.game_clock?.visible !== false ? 'Shown' : 'Hidden'}
+                </button>
+              </div>
               <div className="text-[11px] font-semibold text-slate-300">
                 Potion Quick-Use Buttons (Drag &amp; Resize on Screen)
               </div>
@@ -3680,6 +3866,129 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                           ))}
                         </div>
                       </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          Effects Intensity
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['low', 'normal', 'high'] as EffectsIntensity[]).map((ei) => (
+                            <button
+                              key={ei}
+                              type="button"
+                              data-testid={`effects-intensity-${ei}`}
+                              onClick={() => props.onUpdateManualGraphics!({ effectsIntensity: ei })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.effectsIntensity === ei
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {ei}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          Screen Shake
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['off', 'low', 'normal'] as ScreenShakeMode[]).map((ss) => (
+                            <button
+                              key={ss}
+                              type="button"
+                              data-testid={`screen-shake-${ss}`}
+                              onClick={() => props.onUpdateManualGraphics!({ screenShake: ss })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.screenShake === ss
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {ss}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          Combat Impact
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(['enhanced', 'classic'] as CombatImpactStyle[]).map((cs) => (
+                            <button
+                              key={cs}
+                              type="button"
+                              data-testid={`combat-style-${cs}`}
+                              onClick={() => props.onUpdateManualGraphics!({ combatStyle: cs })}
+                              className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                props.manualGraphics!.combatStyle === cs
+                                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                  : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                              }`}
+                            >
+                              {cs}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1 sm:col-span-2">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          Night Brightness
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['low', 'normal', 'bright'] as const).map((nb) => {
+                            const active = (props.manualGraphics!.nightBrightness ?? 'bright') === nb;
+                            return (
+                              <button
+                                key={nb}
+                                type="button"
+                                data-testid={`night-brightness-${nb}`}
+                                onClick={() =>
+                                  props.onUpdateManualGraphics!({ nightBrightness: nb })
+                                }
+                                className={`min-h-[34px] rounded-lg border text-[11px] font-semibold capitalize ${
+                                  active
+                                    ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                    : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                                }`}
+                              >
+                                {nb}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="space-y-1 sm:col-span-2">
+                        <span className="text-[11px] font-medium text-slate-300">
+                          ACES Tone Mapping &amp; Vignette
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[true, false].map((val) => {
+                            const active =
+                              (props.manualGraphics!.cinematicToneAndVignette !== false) === val;
+                            return (
+                              <button
+                                key={String(val)}
+                                type="button"
+                                data-testid={`tone-vignette-${val ? 'on' : 'off'}`}
+                                onClick={() =>
+                                  props.onUpdateManualGraphics!({
+                                    cinematicToneAndVignette: val,
+                                  })
+                                }
+                                className={`min-h-[34px] rounded-lg border text-[11px] font-semibold ${
+                                  active
+                                    ? 'border-[#f6d365] bg-[#b8914c] text-[#0d1117]'
+                                    : 'border-slate-700 bg-[#0d131d] text-slate-300'
+                                }`}
+                              >
+                                {val ? 'On' : 'Off'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3924,19 +4233,54 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     </button>
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#0d131d] px-2.5 py-2">
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-200 block">
+                        Background Music
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        Off by default. Combat effects &amp; world sounds stay active.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-music-enabled"
+                      onClick={() =>
+                        props.onUpdateAudioSettings({
+                          musicEnabled: !props.audioSettings.musicEnabled,
+                        })
+                      }
+                      className={`min-h-[32px] shrink-0 rounded-md border px-2.5 text-[11px] font-bold ${
+                        props.audioSettings.musicEnabled
+                          ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-200'
+                          : 'border-slate-600 bg-slate-800/90 text-slate-300'
+                      }`}
+                    >
+                      {props.audioSettings.musicEnabled ? 'On' : 'Off'}
+                    </button>
+                  </div>
+
                   {(
                     [
                       { key: 'master', label: 'Master Volume', testId: 'audio-slider-master' },
                       { key: 'music', label: 'Music', testId: 'audio-slider-music' },
-                      { key: 'sfx', label: 'Sound Effects', testId: 'audio-slider-sfx' },
-                      { key: 'ambience', label: 'Ambience', testId: 'audio-slider-ambience' },
+                      { key: 'sfx', label: 'Effects (Combat & Spells)', testId: 'audio-slider-sfx' },
+                      { key: 'ambience', label: 'Ambient (World Sounds)', testId: 'audio-slider-ambience' },
                     ] as const
                   ).map((ch) => {
                     const pct = Math.round(props.audioSettings[ch.key] * 100);
+                    const disabled =
+                      props.audioSettings.muted ||
+                      (ch.key === 'music' && !props.audioSettings.musicEnabled);
                     return (
                       <div key={ch.key}>
                         <div className="flex justify-between text-[11px] mb-0.5">
-                          <span className="text-slate-300">{ch.label}</span>
+                          <span className="text-slate-300">
+                            {ch.label}
+                            {ch.key === 'music' && !props.audioSettings.musicEnabled
+                              ? ' (Off)'
+                              : ''}
+                          </span>
                           <span className="font-mono-num text-[#f6d365]">{pct}%</span>
                         </div>
                         <input
@@ -3945,7 +4289,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                           min={0}
                           max={100}
                           step={5}
-                          disabled={props.audioSettings.muted}
+                          disabled={disabled}
                           value={pct}
                           onChange={(e) =>
                             props.onUpdateAudioSettings({ [ch.key]: Number(e.target.value) / 100 })

@@ -127,6 +127,34 @@ function runTests(): void {
   assert.equal(isUnsellableOrJunkItem('health_potion'), false, 'health_potion is consumable');
   assert.equal(isUnsellableOrJunkItem('mana_potion'), false, 'mana_potion is consumable');
   assert.equal(canSellInventoryItem('plate_armor').allowed, true, 'plate_armor can be sold');
+  assert.equal(
+    canSellInventoryItem({
+      id: 'quest_relic_test',
+      name: 'Quest Relic',
+      category: 'weapon',
+      price: 100,
+      weight: 1,
+      rarity: 'rare',
+      tradeable: false,
+      description: 'Test bound item',
+    }).allowed,
+    false,
+    'non-tradeable item sale must be prevented'
+  );
+  assert.equal(
+    canSellInventoryItem({
+      id: 'zero_value_test',
+      name: 'Worthless Token',
+      category: 'weapon',
+      price: 0,
+      sellValue: 0,
+      weight: 1,
+      rarity: 'common',
+      description: 'Test zero value item',
+    }).allowed,
+    false,
+    'zero-value item sale must be prevented'
+  );
 
   // filterJunkInventorySlots filters out willow rod and trophies, keeps gear and consumables
   const mixedBackpack = [

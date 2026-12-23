@@ -837,6 +837,11 @@ export const DeathScreenModal: React.FC<DeathScreenModalProps> = ({
               {summary.blessingsUsed}
             </span>
           </div>
+          {summary.amuletOfSafeguardUsed && (
+            <div className="rounded-lg border border-sky-400/50 bg-sky-950/45 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200">
+              Amulet of Safeguard shattered — your equipped gear, backpack &amp; carried gold were saved!
+            </div>
+          )}
           {summary.amuletOfLossUsed && (
             <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300">
               Amulet of Loss consumed — equipment, backpack &amp; carried gold were saved!
@@ -847,7 +852,9 @@ export const DeathScreenModal: React.FC<DeathScreenModalProps> = ({
             {summary.droppedItems.length === 0 ? (
               <div className="text-emerald-300 text-[11px]">
                 No items dropped
-                {summary.amuletOfLossUsed
+                {summary.amuletOfSafeguardUsed
+                  ? ' (Amulet of Safeguard protection)'
+                  : summary.amuletOfLossUsed
                   ? ' (Amulet of Loss protection)'
                   : summary.blessingsUsed > 0
                   ? ' (Blessing protection)'

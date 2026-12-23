@@ -147,6 +147,7 @@ export interface ProceduralMaterialLibrary {
   aetherRoofAzureMat: THREE.MeshStandardMaterial;
   mossBarkMat: THREE.MeshStandardMaterial;
   frostRockMat: THREE.MeshStandardMaterial;
+  frostSnowFloor: THREE.MeshStandardMaterial;
   magmaRockMat: THREE.MeshStandardMaterial;
   updateOcclusionUniforms: (
     camX: number,
@@ -2636,6 +2637,91 @@ if (uWaterDetail > 0.05) {
     metalness: 0.18,
   });
 
+  // Dedicated Frostpeak Glacier snow & glacial-ice floor (replaces grey cobblestone visually only)
+  const frostSnowTex = createOrganicGroundTextures(maxAniso, [208, 226, 244], [238, 246, 255], [148, 184, 218], 1400);
+  const frostSnowPbr = createNormalAndRoughnessFromHeight(
+    frostSnowTex.bumpMap.image as HTMLCanvasElement,
+    1.55,
+    0.84,
+    0.28,
+    maxAniso,
+    1,
+    1
+  );
+  textures.push(frostSnowTex.map, frostSnowTex.bumpMap, frostSnowPbr.normalMap, frostSnowPbr.roughnessMap);
+  const frostSnowFloor = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: frostSnowTex.map,
+    bumpMap: frostSnowTex.bumpMap,
+    bumpScale: 0.09,
+    normalMap: frostSnowPbr.normalMap,
+    normalScale: new THREE.Vector2(0.72, 0.72),
+    roughnessMap: frostSnowPbr.roughnessMap,
+    emissive: 0x0c2d48,
+    emissiveIntensity: 0.08,
+    roughness: 0.68,
+    metalness: 0.08,
+  });
+
+  // Lightweight world-space macro breakup to eliminate flat ground & visible tile repetition
+  const attachMacroTerrainVariation = (
+    mat: THREE.MeshStandardMaterial,
+    tintWarm: string,
+    tintCool: string,
+    strength: number,
+    cacheKey: string
+  ) => {
+    const prevCompile = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevCompile) prevCompile(shader, renderer);
+      if (
+        !shader.vertexShader.includes('#include <begin_vertex>') ||
+        !shader.fragmentShader.includes('#include <color_fragment>')
+      ) {
+        return;
+      }
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nvarying vec3 vErMacroPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vec4 erMPos = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  erMPos = instanceMatrix * erMPos;
+#endif
+erMPos = modelMatrix * erMPos;
+vErMacroPos = erMPos.xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nvarying vec3 vErMacroPos;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+float erMac1 = sin(vErMacroPos.x * 0.14 + sin(vErMacroPos.z * 0.09) * 1.4) * cos(vErMacroPos.z * 0.13);
+float erMac2 = sin(vErMacroPos.x * 0.37 - vErMacroPos.z * 0.31) * 0.5 + 0.5;
+float erMac3 = cos(vErMacroPos.x * 0.06 + vErMacroPos.z * 0.07) * 0.5 + 0.5;
+float erBlend = clamp((erMac1 * 0.45 + 0.5) * 0.55 + erMac2 * 0.25 + erMac3 * 0.2, 0.0, 1.0);
+vec3 erMacroTint = mix(vec3(${tintCool}), vec3(${tintWarm}), erBlend);
+diffuseColor.rgb *= mix(vec3(1.0), erMacroTint, ${strength.toFixed(3)});
+diffuseColor.rgb *= mix(0.90, 1.08, erMac2);`
+        );
+    };
+    mat.customProgramCacheKey = () => cacheKey;
+  };
+
+  attachMacroTerrainVariation(grassGround, '1.10, 1.14, 0.88', '0.82, 0.92, 0.78', 0.45, 'er_macro_grass_v1');
+  attachMacroTerrainVariation(dirtGround, '1.12, 1.00, 0.84', '0.78, 0.70, 0.60', 0.48, 'er_macro_dirt_v1');
+  attachMacroTerrainVariation(sandGround, '1.14, 1.06, 0.86', '0.88, 0.76, 0.56', 0.46, 'er_macro_sand_v1');
+  attachMacroTerrainVariation(cobblestone, '1.08, 1.04, 0.98', '0.84, 0.88, 0.80', 0.32, 'er_macro_cobble_v1');
+  attachMacroTerrainVariation(basaltGround, '1.16, 0.96, 0.90', '0.78, 0.80, 0.94', 0.38, 'er_macro_basalt_v1');
+  attachMacroTerrainVariation(frostSnowFloor, '1.06, 1.08, 1.12', '0.70, 0.85, 1.04', 0.52, 'er_macro_frost_v1');
+
   const magmaRockMat = new THREE.MeshStandardMaterial({
     color: 0x2c2224,
     map: caveRockTex.map,
@@ -2825,6 +2911,7 @@ if (uOcclEnabled > 0.5) {
     aetherRoofAzureMat,
     mossBarkMat,
     frostRockMat,
+    frostSnowFloor,
     magmaRockMat
   );
 
@@ -3045,6 +3132,7 @@ if (uOcclEnabled > 0.5) {
     aetherRoofAzureMat,
     mossBarkMat,
     frostRockMat,
+    frostSnowFloor,
     magmaRockMat,
     updateOcclusionUniforms: (
       camX: number,

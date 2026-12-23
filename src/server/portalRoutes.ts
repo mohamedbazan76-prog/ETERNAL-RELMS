@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   ITEMS,
@@ -16,6 +19,7 @@ import {
   isCandidateNewerThanLocal,
   sanitizeEmailDocId,
 } from '../shared/cloudSyncGuard.ts';
+import { mergeCharacterRecordsPreservingProgress } from '../shared/accountMerge.ts';
 import {
   evaluateAchievements,
   type AccountCharacterSummary,
@@ -32,11 +36,15 @@ import {
   appendAuditLog,
   attachCharacterToAccount,
   buildPublicCharacterProfile,
+  cloudBackupService,
   checkAccountLoginLock,
   checkRateLimit,
   clearFailedLogins,
+  consolidateAccountIntoCanonical,
+  consolidateDuplicateVerifiedAccounts,
   countAllGuilds,
   createAccount,
+  createAutomatedBackupSnapshot,
   createNewsArticle,
   createPortalGuild,
   createSupportTicket,
@@ -48,9 +56,12 @@ import {
   findAccountByUsername,
   findGuildForCharacter,
   flushPortalStateSync,
+  getAccountAliasesSnapshot,
   getAccountById,
   getAllAccounts,
+  getDeletedCharacterTombstone,
   getOrInitCharacterMeta,
+  getPersistenceHealthSnapshot,
   getPortalGuildById,
   getWorldConfig,
   hasAnyAdminAccount,
@@ -61,24 +72,36 @@ import {
   isValidVocationId,
   issueAuthToken,
   listAuditLogs,
+  listBackupSnapshots,
+  listDeletedCharacters,
   listNews,
   listPortalGuilds,
+  listRetiredAccountTombstones,
   listSupportTickets,
+  markRestoreTestSucceeded,
   recordFailedLogin,
+  recordPersistenceEvent,
   removeMemberFromGuild,
   replySupportTicket,
+  resolveCanonicalAccountId,
   respondGuildInvite,
+  restoreDeletedCharacterRecord,
   schedulePortalPersist,
+  softDeleteCharacterRecord,
   toPublicAccount,
+  trackCharacterCountSnapshot,
   updateGuildMemberRank,
   updateNewsArticle,
   updatePortalGuildDetails,
   updateWorldConfig,
   verifyAuthToken,
+  verifyBackupSnapshot,
   verifyFirebaseIdToken,
   verifySecret,
   type ServerAccountRecord,
 } from './portalStore.ts';
+import { getEnvironmentIdentity, validateBackupTargetCompatibility } from './envIdentity.ts';
+import os from 'os';
 
 export interface PortalRouteDeps {
   players: Map<
@@ -87,6 +110,7 @@ export interface PortalRouteDeps {
       id: string;
       x: number;
       z: number;
+      floor?: number;
       char: CharacterData;
       ws: { readyState: number; send: (data: string) => void; close: () => void };
     }
@@ -97,8 +121,10 @@ export interface PortalRouteDeps {
   tradeHistory: TradeHistoryEntry[];
   spawnDefinitions: { templateId: string; x: number; z: number }[];
   sanitizeCharacterInput: (id: string, incoming: Partial<CharacterData>) => CharacterData;
+  getZoneAt?: (x: number, z: number, floor?: number) => CharacterData['zone'];
+  getLastWorldSaveAt?: () => number | null;
   scheduleWorldPersist: () => void;
-  flushWorldPersist: () => void;
+  flushWorldPersist: () => boolean | void;
   onKickPlayer: (charId: string, reason: string) => void;
   onGuildSynced: (charId: string, guildId: string, guildTag: string) => void;
 }
@@ -146,7 +172,7 @@ function setSessionCookie(req: Request, res: Response, token: string) {
     'Max-Age=604800',
   ];
   if (isHttpsRequest(req)) {
-    attrs.push('SameSite=None', 'Secure');
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     attrs.push('SameSite=Lax');
   }
@@ -161,7 +187,7 @@ function clearSessionCookie(req: Request, res: Response) {
     'Max-Age=0',
   ];
   if (isHttpsRequest(req)) {
-    attrs.push('SameSite=None', 'Secure');
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     attrs.push('SameSite=Lax');
   }
@@ -192,6 +218,39 @@ function cleanCharacterName(raw: unknown): string {
 
 export function createPortalRouter(deps: PortalRouteDeps) {
   const router = express.Router();
+  const inFlightIdentityLocks = new Map<string, Promise<void>>();
+
+  const withIdentityLock = async <T>(rawKeys: string[], fn: () => Promise<T>): Promise<T> => {
+    const sortedKeys = Array.from(new Set(rawKeys.filter(Boolean))).sort();
+    const acquireNext = async (idx: number): Promise<T> => {
+      if (idx >= sortedKeys.length) {
+        return await fn();
+      }
+      const key = sortedKeys[idx];
+      while (inFlightIdentityLocks.has(key)) {
+        await inFlightIdentityLocks.get(key);
+      }
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      inFlightIdentityLocks.set(key, gate);
+      try {
+        return await acquireNext(idx + 1);
+      } finally {
+        inFlightIdentityLocks.delete(key);
+        release();
+      }
+    };
+    return await acquireNext(0);
+  };
+
+  // Prevent stale cached responses on dynamic account, character, and highscore APIs
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
 
   const resolveCharacter = (charId: string): CharacterData | undefined => {
     const live = deps.players.get(charId);
@@ -233,6 +292,27 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
   const buildAccountCharacters = (acc: ServerAccountRecord): AccountCharacterSummary[] => {
     const onlineIds = new Set(deps.players.keys());
+    let reconciled = false;
+    // Safely reconcile any existing character owned by this account that is missing from characterIds
+    for (const { char } of getAllCharactersMerged()) {
+      if (acc.characterIds.includes(char.id)) continue;
+      if (char.id.startsWith('guest_')) continue;
+      const meta = getOrInitCharacterMeta(char.id);
+      if (meta.accountId && meta.accountId !== acc.id) continue;
+      const ownedByAccount =
+        meta.accountId === acc.id ||
+        char.ownerUid === acc.id ||
+        Boolean(acc.googleUid && char.ownerUid === acc.googleUid);
+      if (ownedByAccount) {
+        attachCharacterToAccount(acc.id, char.id);
+        recordPersistenceEvent('missingOwnershipLinksRepaired', `Reconciled ${char.id} onto account ${acc.id}`);
+        reconciled = true;
+      }
+    }
+    if (reconciled) {
+      flushPortalStateSync(true);
+    }
+
     const out: AccountCharacterSummary[] = [];
     for (const cid of acc.characterIds) {
       const char = resolveCharacter(cid);
@@ -330,6 +410,22 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     res.json({ articles: listNews() });
   });
 
+  // Public non-secret Firebase/environment identity endpoint for Dev vs Shared verification
+  router.get('/portal/environment', (_req, res) => {
+    const cfg = getWorldConfig();
+    const envId = getEnvironmentIdentity();
+    res.json({
+      worldName: cfg.worldName,
+      environmentId: envId.environmentId,
+      firebaseProjectId: envId.firebaseProjectId,
+      firestoreDatabaseId: envId.firestoreDatabaseId,
+      authDomain: envId.authDomain,
+      nodeEnv: envId.nodeEnv,
+      cloudBackupConfigured: Boolean(envId.cloudBackupBucket),
+      cloudBackupNamespace: envId.cloudBackupPrefix,
+    });
+  });
+
   // ==================== AUTHENTICATION & ACCOUNT ====================
   router.get('/auth/session', (req, res) => {
     const { token } = extractBearerToken(req);
@@ -399,7 +495,13 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     const initVerifyCode = String(crypto.randomInt(100000, 999999));
     account.verifyCodeHash = hashSecret(initVerifyCode);
     account.verifyCodeExpiresAt = Date.now() + 15 * 60_000;
-    schedulePortalPersist();
+    const persisted = flushPortalStateSync(true);
+    if (!persisted) {
+      recordPersistenceEvent('registrationFailures', `Failed to flush new account ${email}`);
+      recordPersistenceEvent('saveAckFailures', `portal-state flush failed on /auth/register`);
+      res.status(500).json({ error: 'Unable to persist new account right now. Please try again.' });
+      return;
+    }
 
     const token = issueAuthToken(account);
     setSessionCookie(req, res, token);
@@ -459,7 +561,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     clearFailedLogins(email);
     acc.lastLoginAt = Date.now();
     acc.lastLoginIp = ip;
-    schedulePortalPersist();
+    flushPortalStateSync(true);
 
     const token = issueAuthToken(acc);
     setSessionCookie(req, res, token);
@@ -481,6 +583,12 @@ export function createPortalRouter(deps: PortalRouteDeps) {
         if (live) {
           live.char.posX = Number(live.x.toFixed(2));
           live.char.posZ = Number(live.z.toFixed(2));
+          if (typeof live.floor === 'number') {
+            live.char.floor = live.floor as CharacterData['floor'];
+          }
+          if (deps.getZoneAt) {
+            live.char.zone = deps.getZoneAt(live.x, live.z, live.floor);
+          }
           live.char.saveSeq = (live.char.saveSeq || 0) + 1;
           deps.savedSessions.set(cid, JSON.parse(JSON.stringify(live.char)) as CharacterData);
           touched = true;
@@ -509,119 +617,346 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
     try {
       const claims = await verifyFirebaseIdToken(idToken);
-      let acc =
-        findAccountByGoogleUid(claims.uid) ||
-        (claims.emailVerified === true ? findAccountByEmail(claims.email) : undefined);
-      let recoveryCode: string | undefined;
-
-      if (!acc) {
-        const cfg = getWorldConfig();
-        if (!cfg.registrationsOpen && claims.email !== OWNER_ADMIN_EMAIL) {
-          res.status(403).json({ error: 'Registrations are currently closed.' });
-          return;
-        }
-        const created = createAccount({
-          email: claims.email,
-          username: claims.name,
-          password: null,
-          googleUid: claims.uid,
-          emailVerified: claims.emailVerified,
-          role: claims.emailVerified && claims.email === OWNER_ADMIN_EMAIL ? 'admin' : 'player',
-          ip,
-        });
-        acc = created.account;
-        recoveryCode = created.recoveryCode;
-        appendAuditLog('account_google_create', acc.email, `Created Google-linked account from ${ip}`, 'info');
-      } else {
-        acc.googleUid = claims.uid;
-        if (claims.emailVerified) acc.emailVerified = true;
-        if (claims.emailVerified && claims.email === OWNER_ADMIN_EMAIL) {
-          acc.role = 'admin';
-        }
-        acc.lastLoginAt = Date.now();
-        acc.lastLoginIp = ip;
-        schedulePortalPersist();
+      const lockKeys = [`uid:${claims.uid}`];
+      if (claims.emailVerified && claims.email) {
+        lockKeys.push(`email:${claims.email}`);
       }
 
-      const ban = isAccountBanned(acc);
-      if (ban.banned) {
-        res.status(403).json({ error: ban.reason || 'This account is suspended.' });
-        return;
-      }
-
-      const rawCloudList = Array.isArray(req.body?.cloudCharacters)
-        ? (req.body.cloudCharacters as Partial<CharacterData>[])
-        : [];
-      const singleCloud = req.body?.cloudCharacter as Partial<CharacterData> | undefined;
-      const candidates: Partial<CharacterData>[] = [...rawCloudList];
-      if (singleCloud && typeof singleCloud.name === 'string') {
-        const sid = typeof singleCloud.id === 'string' && singleCloud.id ? singleCloud.id : claims.uid;
-        if (!candidates.some((c) => (c.id || claims.uid) === sid)) {
-          candidates.push(singleCloud);
-        }
-      }
-
-      const legacyId = claims.uid;
-      // Only link email-keyed characters when Firebase reports email_verified === true
-      const emailDocId = claims.emailVerified === true ? sanitizeEmailDocId(claims.email) : '';
-      let worldReconciled = false;
-      if (deps.savedSessions.has(legacyId) && !acc.characterIds.includes(legacyId)) {
-        attachCharacterToAccount(acc.id, legacyId);
-        worldReconciled = true;
-      }
-      if (emailDocId && deps.savedSessions.has(emailDocId) && !acc.characterIds.includes(emailDocId)) {
-        attachCharacterToAccount(acc.id, emailDocId);
-        worldReconciled = true;
-      }
-
-      for (const cloudChar of candidates) {
-        if (!cloudChar || typeof cloudChar.name !== 'string') continue;
-        const rawCid = typeof cloudChar.id === 'string' && cloudChar.id.trim() ? cloudChar.id.trim() : legacyId;
-        const isAllowedSlot =
-          rawCid === legacyId ||
-          (Boolean(emailDocId) && rawCid === emailDocId) ||
-          /^ch_[a-zA-Z0-9_-]{1,125}$/.test(rawCid);
-        if (!isAllowedSlot) continue;
-
-        const existingLocal = deps.savedSessions.get(rawCid);
-        const existingMeta = getOrInitCharacterMeta(rawCid);
-        if (existingMeta.accountId && existingMeta.accountId !== acc.id) continue;
-
-        if (isCandidateNewerThanLocal(cloudChar, existingLocal)) {
-          const sanitized = deps.sanitizeCharacterInput(rawCid, {
-            ...cloudChar,
-            ownerUid: acc.id,
-          });
-          deps.savedSessions.set(rawCid, sanitized);
-          const live = deps.players.get(rawCid);
-          if (live && isCandidateNewerThanLocal(sanitized, live.char)) {
-            live.char = JSON.parse(JSON.stringify(sanitized)) as CharacterData;
+      const result = await withIdentityLock(lockKeys, async () => {
+        // Safely consolidate any duplicate records that share the exact verified identity
+        consolidateDuplicateVerifiedAccounts(
+          (cid) => resolveCharacter(cid),
+          (cid, ch) => {
+            deps.savedSessions.set(cid, ch);
+            const live = deps.players.get(cid);
+            if (live) {
+              live.char = JSON.parse(JSON.stringify(ch)) as CharacterData;
+            }
           }
+        );
+
+        let acc =
+          findAccountByGoogleUid(claims.uid) ||
+          (claims.emailVerified === true ? findAccountByEmail(claims.email) : undefined);
+        let recoveryCode: string | undefined;
+
+        if (!acc) {
+          const cfg = getWorldConfig();
+          if (!cfg.registrationsOpen && claims.email !== OWNER_ADMIN_EMAIL) {
+            return { status: 403 as const, body: { error: 'Registrations are currently closed.' } };
+          }
+          const created = createAccount({
+            email: claims.email,
+            username: claims.name,
+            password: null,
+            googleUid: claims.uid,
+            emailVerified: claims.emailVerified,
+            role: claims.emailVerified && claims.email === OWNER_ADMIN_EMAIL ? 'admin' : 'player',
+            ip,
+          });
+          acc = created.account;
+          recoveryCode = created.recoveryCode;
+          const ok = flushPortalStateSync(true);
+          if (!ok) {
+            recordPersistenceEvent('registrationFailures', `Failed to persist Google account ${claims.uid}`);
+            recordPersistenceEvent('saveAckFailures', `portal-state flush failed on /auth/google-link create`);
+            return {
+              status: 500 as const,
+              body: { error: 'Unable to save new Google account right now. Please retry.' },
+            };
+          }
+          appendAuditLog('account_google_create', acc.email, `Created Google-linked account id=${acc.id} from ${ip}`, 'info');
+        } else {
+          if (acc.googleUid && acc.googleUid !== claims.uid && !acc.legacyGoogleUids?.includes(claims.uid)) {
+            recordPersistenceEvent('googleUidMismatches', `Blocked mismatched Google UID attempt on account ${acc.id}`);
+            appendAuditLog(
+              'google_uid_mismatch',
+              claims.email,
+              `Blocked mismatched Google UID on existing account ${acc.id} from ${ip}`,
+              'security'
+            );
+            return {
+              status: 409 as const,
+              body: {
+                error: 'This email is already linked to a different Google identity. Please sign in with the original account.',
+              },
+            };
+          }
+          if (!acc.googleUid) {
+            acc.googleUid = claims.uid;
+          }
+          if (claims.emailVerified) acc.emailVerified = true;
+          if (claims.emailVerified && claims.email === OWNER_ADMIN_EMAIL) {
+            acc.role = 'admin';
+          }
+          acc.lastLoginAt = Date.now();
+          acc.lastLoginIp = ip;
+          const ok = flushPortalStateSync(true);
+          if (!ok) {
+            recordPersistenceEvent('saveAckFailures', `portal-state flush failed on /auth/google-link login`);
+            return {
+              status: 500 as const,
+              body: { error: 'Unable to persist session update right now. Please retry.' },
+            };
+          }
+        }
+
+        const ban = isAccountBanned(acc);
+        if (ban.banned) {
+          return { status: 403 as const, body: { error: ban.reason || 'This account is suspended.' } };
+        }
+
+        const rawCloudList = Array.isArray(req.body?.cloudCharacters)
+          ? (req.body.cloudCharacters as Partial<CharacterData>[])
+          : [];
+        const singleCloud = req.body?.cloudCharacter as Partial<CharacterData> | undefined;
+        const candidates: Partial<CharacterData>[] = [...rawCloudList];
+        if (singleCloud && typeof singleCloud.name === 'string') {
+          const sid = typeof singleCloud.id === 'string' && singleCloud.id ? singleCloud.id : claims.uid;
+          if (!candidates.some((c) => (c.id || claims.uid) === sid)) {
+            candidates.push(singleCloud);
+          }
+        }
+
+        const legacyId = claims.uid;
+        // Only link email-keyed characters when Firebase reports email_verified === true
+        const emailDocId = claims.emailVerified === true ? sanitizeEmailDocId(claims.email) : '';
+        let worldReconciled = false;
+        if (deps.savedSessions.has(legacyId) && !acc.characterIds.includes(legacyId)) {
+          attachCharacterToAccount(acc.id, legacyId);
           worldReconciled = true;
         }
-        if (!acc.characterIds.includes(rawCid)) {
-          attachCharacterToAccount(acc.id, rawCid);
+        if (emailDocId && deps.savedSessions.has(emailDocId) && !acc.characterIds.includes(emailDocId)) {
+          attachCharacterToAccount(acc.id, emailDocId);
           worldReconciled = true;
         }
-      }
 
-      if (worldReconciled) {
-        deps.flushWorldPersist();
-        flushPortalStateSync(true);
-      }
+        for (const cloudChar of candidates) {
+          if (!cloudChar || typeof cloudChar.name !== 'string') continue;
+          const rawCid = typeof cloudChar.id === 'string' && cloudChar.id.trim() ? cloudChar.id.trim() : legacyId;
+          const isAllowedSlot =
+            rawCid === legacyId ||
+            (Boolean(emailDocId) && rawCid === emailDocId) ||
+            /^ch_[a-zA-Z0-9_-]{1,125}$/.test(rawCid);
+          if (!isAllowedSlot) continue;
 
-      const token = issueAuthToken(acc);
-      setSessionCookie(req, res, token);
-      appendAuditLog('login_google', acc.email, `Google session verified from ${ip}`, 'info');
-      res.json({
-        token,
-        account: toPublicAccount(acc),
-        characters: buildAccountCharacters(acc),
-        recoveryCode,
+          const existingLocal = deps.savedSessions.get(rawCid);
+          const existingMeta = getOrInitCharacterMeta(rawCid);
+          const metaOwnerCanonical = existingMeta.accountId
+            ? resolveCanonicalAccountId(existingMeta.accountId)
+            : null;
+          if (metaOwnerCanonical && metaOwnerCanonical !== acc.id) {
+            recordPersistenceEvent('crossAccountClaimsBlocked', `Blocked google-link claim of ${rawCid} by ${acc.id}`);
+            continue;
+          }
+          if (existingLocal && !acc.characterIds.includes(rawCid)) {
+            const localOwner = (existingLocal.ownerUid || '').trim();
+            const resolvedLocalOwner = localOwner ? resolveCanonicalAccountId(localOwner) : '';
+            const ownerMatches =
+              !localOwner ||
+              resolvedLocalOwner === acc.id ||
+              localOwner === claims.uid ||
+              Boolean(acc.legacyGoogleUids?.includes(localOwner)) ||
+              Boolean(claims.emailVerified && localOwner.toLowerCase() === claims.email.toLowerCase()) ||
+              Boolean(emailDocId && localOwner === emailDocId);
+            if (!ownerMatches) {
+              recordPersistenceEvent('crossAccountClaimsBlocked', `Blocked unlinked owner mismatch ${rawCid} by ${acc.id}`);
+              continue;
+            }
+          }
+
+          if (isCandidateNewerThanLocal(cloudChar, existingLocal)) {
+            const sanitized = deps.sanitizeCharacterInput(rawCid, {
+              ...cloudChar,
+              ownerUid: acc.id,
+            });
+            const mergedChar = existingLocal
+              ? mergeCharacterRecordsPreservingProgress(existingLocal, sanitized, acc.id)
+              : sanitized;
+            deps.savedSessions.set(rawCid, mergedChar);
+            const live = deps.players.get(rawCid);
+            if (live && isCandidateNewerThanLocal(mergedChar, live.char)) {
+              live.char = JSON.parse(JSON.stringify(mergedChar)) as CharacterData;
+            }
+            worldReconciled = true;
+          }
+          if (!acc.characterIds.includes(rawCid)) {
+            attachCharacterToAccount(acc.id, rawCid);
+            worldReconciled = true;
+          }
+        }
+
+        if (worldReconciled) {
+          deps.flushWorldPersist();
+          flushPortalStateSync(true);
+        }
+
+        const token = issueAuthToken(acc);
+        setSessionCookie(req, res, token);
+        appendAuditLog('login_google', acc.email, `Google session verified from ${ip}`, 'info');
+        return {
+          status: 200 as const,
+          body: {
+            token,
+            account: toPublicAccount(acc),
+            characters: buildAccountCharacters(acc),
+            recoveryCode,
+          },
+        };
       });
+
+      res.status(result.status).json(result.body);
     } catch (err) {
+      recordPersistenceEvent('registrationFailures', `Google link error: ${err instanceof Error ? err.message : 'unknown'}`);
       res.status(401).json({
         error: err instanceof Error ? err.message : 'Unable to verify Google identity.',
+      });
+    }
+  });
+
+  router.post('/auth/consolidate-google', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`gmerge:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please retry shortly.' });
+      return;
+    }
+    const canonicalIdToken = String(req.body?.canonicalIdToken || '').trim();
+    const sourceIdToken = String(req.body?.sourceIdToken || '').trim();
+    const sourceEmail = String(req.body?.sourceEmail || '').trim().toLowerCase();
+    const sourcePassword = String(req.body?.sourcePassword || '');
+    const sourceRecoveryCode = String(req.body?.sourceRecoveryCode || '').trim();
+
+    if (!canonicalIdToken) {
+      res.status(400).json({ error: 'canonicalIdToken is required.' });
+      return;
+    }
+    if (!sourceIdToken && !(sourceEmail && (sourcePassword || sourceRecoveryCode))) {
+      res.status(401).json({
+        error: 'Cryptographic ownership verification of the source account is required (sourceIdToken, or sourceEmail with password or recovery key).',
+      });
+      return;
+    }
+
+    try {
+      const canonicalClaims = await verifyFirebaseIdToken(canonicalIdToken);
+      const sourceClaims = sourceIdToken ? await verifyFirebaseIdToken(sourceIdToken) : null;
+
+      const lockKeys = [`uid:${canonicalClaims.uid}`];
+      if (canonicalClaims.emailVerified && canonicalClaims.email) {
+        lockKeys.push(`email:${canonicalClaims.email}`);
+      }
+      if (sourceClaims) {
+        lockKeys.push(`uid:${sourceClaims.uid}`);
+        if (sourceClaims.emailVerified && sourceClaims.email) {
+          lockKeys.push(`email:${sourceClaims.email}`);
+        }
+      } else if (sourceEmail) {
+        lockKeys.push(`email:${sourceEmail}`);
+      }
+
+      const result = await withIdentityLock(lockKeys, async () => {
+        const canonicalAcc =
+          findAccountByGoogleUid(canonicalClaims.uid) ||
+          (canonicalClaims.emailVerified ? findAccountByEmail(canonicalClaims.email) : undefined);
+
+        if (!canonicalAcc) {
+          return {
+            status: 404 as const,
+            body: { error: 'Canonical Google account record was not found. Sign in with the canonical Google account first.' },
+          };
+        }
+
+        let sourceAcc: ServerAccountRecord | undefined;
+        if (sourceClaims) {
+          sourceAcc =
+            findAccountByGoogleUid(sourceClaims.uid) ||
+            (sourceClaims.emailVerified ? findAccountByEmail(sourceClaims.email) : undefined);
+        } else {
+          const lock = checkAccountLoginLock(sourceEmail);
+          if (lock.locked) {
+            return {
+              status: 429 as const,
+              body: { error: `Source account verification temporarily locked. Retry in ${lock.retryAfterSec}s.` },
+            };
+          }
+          sourceAcc = findAccountByEmail(sourceEmail);
+          const secretOk =
+            Boolean(sourceAcc) &&
+            ((Boolean(sourcePassword) && verifySecret(sourcePassword, sourceAcc?.passwordHash)) ||
+              (Boolean(sourceRecoveryCode) && verifySecret(sourceRecoveryCode, sourceAcc?.recoveryCodeHash)));
+          if (!secretOk) {
+            recordFailedLogin(sourceEmail);
+            return { status: 401 as const, body: { error: 'Invalid credentials for source account.' } };
+          }
+          clearFailedLogins(sourceEmail);
+        }
+
+        if (!sourceAcc) {
+          return { status: 404 as const, body: { error: 'Source account to consolidate was not found.' } };
+        }
+
+        if (sourceAcc.id === canonicalAcc.id) {
+          const token = issueAuthToken(canonicalAcc);
+          setSessionCookie(req, res, token);
+          return {
+            status: 200 as const,
+            body: {
+              ok: true,
+              alreadyConsolidated: true,
+              token,
+              account: toPublicAccount(canonicalAcc),
+              characters: buildAccountCharacters(canonicalAcc),
+              transferredCharacterIds: [],
+            },
+          };
+        }
+
+        const mergeRes = consolidateAccountIntoCanonical({
+          sourceAccountId: sourceAcc.id,
+          canonicalAccountId: canonicalAcc.id,
+          reason: `User-verified consolidation from ${sourceAcc.id} into canonical Google account ${canonicalAcc.id}`,
+          actor: canonicalAcc.email,
+          verifiedIdentityMatch: true,
+          resolveCharacter: (cid) => resolveCharacter(cid),
+          writeMergedCharacter: (cid, ch) => {
+            deps.savedSessions.set(cid, ch);
+            const live = deps.players.get(cid);
+            if (live) {
+              live.char = JSON.parse(JSON.stringify(ch)) as CharacterData;
+            }
+          },
+        });
+
+        if (!mergeRes.ok) {
+          return {
+            status: 500 as const,
+            body: { ok: false, error: mergeRes.error || 'Consolidation failed safely without data loss.' },
+          };
+        }
+
+        deps.flushWorldPersist();
+        flushPortalStateSync(true);
+
+        const token = issueAuthToken(canonicalAcc);
+        setSessionCookie(req, res, token);
+        return {
+          status: 200 as const,
+          body: {
+            ok: true,
+            alreadyConsolidated: Boolean(mergeRes.alreadyConsolidated),
+            operationId: mergeRes.operationId,
+            transferredCharacterIds: mergeRes.transferredCharacterIds,
+            token,
+            account: toPublicAccount(canonicalAcc),
+            characters: buildAccountCharacters(canonicalAcc),
+          },
+        };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Google identity tokens.',
       });
     }
   });
@@ -659,7 +994,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     acc.emailVerified = true;
     acc.verifyCodeHash = null;
     acc.verifyCodeExpiresAt = null;
-    schedulePortalPersist();
+    flushPortalStateSync(true);
     appendAuditLog('email_verified', acc.email, 'Verified email address', 'info');
     res.json({ account: toPublicAccount(acc) });
   });
@@ -742,7 +1077,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     // Rotate recovery key after reset
     const nextRecoveryCode = `ER-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     acc.recoveryCodeHash = hashSecret(nextRecoveryCode);
-    schedulePortalPersist();
+    flushPortalStateSync(true);
     appendAuditLog(
       'password_reset_success',
       acc.email,
@@ -769,7 +1104,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     }
     acc.passwordHash = hashSecret(newPassword);
     acc.security.lastPasswordChangeAt = Date.now();
-    schedulePortalPersist();
+    flushPortalStateSync(true);
     res.json({ ok: true, account: toPublicAccount(acc) });
   });
 
@@ -791,7 +1126,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       acc.recoveryCodeHash = hashSecret(rotatedRecoveryCode);
       acc.security.recoveryHintSet = true;
     }
-    schedulePortalPersist();
+    flushPortalStateSync(true);
     res.json({
       account: toPublicAccount(acc),
       recoveryCode: rotatedRecoveryCode,
@@ -847,20 +1182,38 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       res.status(400).json({ error: 'Invalid vocation selected.' });
       return;
     }
+    // Idempotent creation: if THIS account already owns the exact same name & vocation, return existing character
+    const existingOwnMatch = acc.characterIds
+      .map((cid) => resolveCharacter(cid))
+      .find((c) => c && c.name.trim().toLowerCase() === name.toLowerCase() && c.vocation === vocation);
+    if (existingOwnMatch) {
+      res.status(200).json({
+        character: existingOwnMatch,
+        characters: buildAccountCharacters(acc),
+        idempotent: true,
+      });
+      return;
+    }
     if (isCharacterNameTaken(name)) {
       res.status(409).json({ error: `A character named "${name}" already exists in Eldoria.` });
       return;
     }
 
-    const charId = `ch_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const charId = `ch_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const starter = createStarterCharacter(acc.id, name, vocation);
     starter.id = charId;
     starter.ownerUid = acc.id;
     starter.appearance = sanitizeAppearance(req.body?.appearance as Partial<CharacterAppearance> | undefined, vocation);
     deps.savedSessions.set(charId, starter);
     attachCharacterToAccount(acc.id, charId);
-    deps.flushWorldPersist();
-    flushPortalStateSync(true);
+    const worldOk = deps.flushWorldPersist() !== false;
+    const portalOk = flushPortalStateSync(true);
+    if (!worldOk || !portalOk) {
+      recordPersistenceEvent('characterCreationFailures', `Flush failed creating ${charId} for ${acc.id}`);
+      recordPersistenceEvent('saveAckFailures', `Character create flush failed (${charId})`);
+      res.status(500).json({ error: 'Failed to save new character to persistent storage. Please try again.' });
+      return;
+    }
     appendAuditLog('character_create', acc.email, `Created ${name} (${vocation}, id=${charId})`, 'info');
 
     res.status(201).json({
@@ -880,6 +1233,12 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     if (live) {
       live.char.posX = Number(live.x.toFixed(2));
       live.char.posZ = Number(live.z.toFixed(2));
+      if (typeof live.floor === 'number') {
+        live.char.floor = live.floor as CharacterData['floor'];
+      }
+      if (deps.getZoneAt) {
+        live.char.zone = deps.getZoneAt(live.x, live.z, live.floor);
+      }
       live.char.saveSeq = (live.char.saveSeq || 0) + 1;
       deps.savedSessions.set(charId, JSON.parse(JSON.stringify(live.char)) as CharacterData);
     } else {
@@ -889,8 +1248,13 @@ export function createPortalRouter(deps: PortalRouteDeps) {
         deps.savedSessions.set(charId, saved);
       }
     }
-    deps.flushWorldPersist();
-    flushPortalStateSync(true);
+    const worldOk = deps.flushWorldPersist() !== false;
+    const portalOk = flushPortalStateSync(true);
+    if (!worldOk || !portalOk) {
+      recordPersistenceEvent('saveAckFailures', `Save route flush failed for ${charId}`);
+      res.status(500).json({ ok: false, error: 'Failed to persist character save.' });
+      return;
+    }
     res.json({
       ok: true,
       savedAt: Date.now(),
@@ -918,21 +1282,54 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       if (!isAllowed) continue;
 
       const existingMeta = getOrInitCharacterMeta(rawCid);
-      if (existingMeta.accountId && existingMeta.accountId !== acc.id) continue;
+      const metaOwnerCanonical = existingMeta.accountId
+        ? resolveCanonicalAccountId(existingMeta.accountId)
+        : null;
+      if (metaOwnerCanonical && metaOwnerCanonical !== acc.id) {
+        recordPersistenceEvent('crossAccountClaimsBlocked', `Blocked sync-cloud claim of ${rawCid} by ${acc.id}`);
+        continue;
+      }
 
       const existingLocal = deps.savedSessions.get(rawCid);
+      if (existingLocal && !acc.characterIds.includes(rawCid)) {
+        const localOwner = (existingLocal.ownerUid || '').trim();
+        const resolvedLocalOwner = localOwner ? resolveCanonicalAccountId(localOwner) : '';
+        const ownerMatches =
+          !localOwner ||
+          resolvedLocalOwner === acc.id ||
+          Boolean(acc.googleUid && localOwner === acc.googleUid) ||
+          Boolean(acc.legacyGoogleUids?.includes(localOwner)) ||
+          Boolean(acc.emailVerified && localOwner.toLowerCase() === acc.email.toLowerCase()) ||
+          Boolean(emailDocId && localOwner === emailDocId);
+        if (!ownerMatches) {
+          recordPersistenceEvent('crossAccountClaimsBlocked', `Blocked sync-cloud owner mismatch ${rawCid} by ${acc.id}`);
+          continue;
+        }
+      }
+
       const cloudAhead = isCandidateNewerThanLocal(cloudChar, existingLocal);
+      if (!cloudAhead && existingLocal) {
+        const inSeq = Number(cloudChar.saveSeq || 0);
+        const exSeq = Number(existingLocal.saveSeq || 0);
+        if (inSeq < exSeq) {
+          recordPersistenceEvent('staleSaveSeqRejections', `Ignored stale sync-cloud ${rawCid} (${inSeq} < ${exSeq})`);
+        }
+      }
 
       if (cloudAhead && !deps.players.has(rawCid)) {
         const sanitized = deps.sanitizeCharacterInput(rawCid, {
           ...cloudChar,
           ownerUid: acc.id,
         });
-        deps.savedSessions.set(rawCid, sanitized);
+        const mergedChar = existingLocal
+          ? mergeCharacterRecordsPreservingProgress(existingLocal, sanitized, acc.id)
+          : sanitized;
+        deps.savedSessions.set(rawCid, mergedChar);
         changed = true;
       }
       if (!acc.characterIds.includes(rawCid)) {
         attachCharacterToAccount(acc.id, rawCid);
+        recordPersistenceEvent('missingOwnershipLinksRepaired', `Linked ${rawCid} onto account ${acc.id} via sync-cloud`);
         changed = true;
       }
     }
@@ -952,17 +1349,48 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
     const charId = String(req.params.id || '');
     if (!acc.characterIds.includes(charId)) {
+      recordPersistenceEvent('unauthorizedDeleteAttempts', `Account ${acc.id} tried to delete non-owned ${charId}`);
+      appendAuditLog('unauthorized_delete_attempt', acc.email, `Blocked delete of non-owned character ${charId}`, 'security');
       res.status(404).json({ error: 'Character not found on this account.' });
       return;
     }
     const existing = resolveCharacter(charId);
-    deps.onKickPlayer(charId, 'Character removed from account.');
+    if (!existing) {
+      res.status(404).json({ error: 'Character record not found.' });
+      return;
+    }
+    // Pre-delete verified snapshot + durable soft-delete tombstone (no permanent data destruction)
+    const preBackup = createAutomatedBackupSnapshot('pre_char_softdel', 'frequent');
+    deps.onKickPlayer(charId, 'Character archived from active account roster.');
+    const tomb = softDeleteCharacterRecord({
+      charId,
+      accountId: acc.id,
+      deletedBy: acc.email,
+      reason: String(req.body?.reason || 'Owner requested removal').slice(0, 200),
+      snapshot: existing,
+    });
+    const portalOk = flushPortalStateSync(true);
+    if (!portalOk) {
+      restoreDeletedCharacterRecord(charId);
+      recordPersistenceEvent('saveAckFailures', `Failed to persist tombstone for ${charId}`);
+      res.status(500).json({ error: 'Could not persist recovery tombstone; character was NOT removed.' });
+      return;
+    }
     deps.savedSessions.delete(charId);
-    detachCharacterFromAccount(acc.id, charId);
     deps.flushWorldPersist();
-    flushPortalStateSync(true);
-    appendAuditLog('character_delete', acc.email, `Deleted character "${existing?.name || charId}"`, 'warn');
-    res.json({ characters: buildAccountCharacters(acc) });
+    appendAuditLog(
+      'character_soft_delete',
+      acc.email,
+      `Soft-deleted character "${existing.name}" (id=${charId}, op=${tomb.operationId}, backup=${preBackup.verified})`,
+      'warn'
+    );
+    res.json({
+      ok: true,
+      softDeleted: true,
+      recoverable: true,
+      operationId: tomb.operationId,
+      characters: buildAccountCharacters(acc),
+    });
   });
 
   // ==================== CHARACTERS & HIGHSCORES ====================
@@ -1584,17 +2012,74 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
     const charId = String(req.params.id || '');
     const existing = resolveCharacter(charId);
-    const meta = getOrInitCharacterMeta(charId);
-    deps.onKickPlayer(charId, 'Character deleted by realm administrator.');
-    deps.savedSessions.delete(charId);
-    if (meta.accountId) {
-      detachCharacterFromAccount(meta.accountId, charId);
-    } else {
-      detachCharacterFromAccount('', charId);
+    if (!existing) {
+      res.status(404).json({ error: 'Character not found.' });
+      return;
     }
-    deps.scheduleWorldPersist();
-    appendAuditLog('admin_char_delete', adminAcc.email, `Deleted character ${existing?.name || charId}`, 'security');
-    res.json({ ok: true });
+    const meta = getOrInitCharacterMeta(charId);
+    const preBackup = createAutomatedBackupSnapshot('pre_admin_softdel', 'frequent');
+    deps.onKickPlayer(charId, 'Character archived by realm administrator.');
+    const tomb = softDeleteCharacterRecord({
+      charId,
+      accountId: meta.accountId || null,
+      deletedBy: adminAcc.email,
+      reason: String(req.body?.reason || 'Admin archive').slice(0, 200),
+      snapshot: existing,
+    });
+    const portalOk = flushPortalStateSync(true);
+    if (!portalOk) {
+      restoreDeletedCharacterRecord(charId);
+      recordPersistenceEvent('saveAckFailures', `Failed to persist admin tombstone for ${charId}`);
+      res.status(500).json({ error: 'Could not persist recovery tombstone; character was NOT removed.' });
+      return;
+    }
+    deps.savedSessions.delete(charId);
+    deps.flushWorldPersist();
+    appendAuditLog(
+      'admin_char_soft_delete',
+      adminAcc.email,
+      `Soft-deleted character "${existing.name}" (id=${charId}, op=${tomb.operationId}, backup=${preBackup.verified})`,
+      'security'
+    );
+    res.json({ ok: true, softDeleted: true, recoverable: true, operationId: tomb.operationId });
+  });
+
+  router.get('/admin/deleted-characters', requireAdmin, (_req, res) => {
+    res.json({ deletedCharacters: listDeletedCharacters() });
+  });
+
+  router.post('/admin/characters/:id/restore', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const charId = String(req.params.id || '');
+    const existingTomb = getDeletedCharacterTombstone(charId);
+    if (!existingTomb) {
+      res.status(404).json({ error: 'No recoverable tombstone found for this character ID.' });
+      return;
+    }
+    const restored = restoreDeletedCharacterRecord(charId);
+    if (!restored) {
+      res.status(404).json({ error: 'Failed to restore character tombstone.' });
+      return;
+    }
+    deps.savedSessions.set(charId, JSON.parse(JSON.stringify(restored.snapshot)) as CharacterData);
+    const worldOk = deps.flushWorldPersist() !== false;
+    const portalOk = flushPortalStateSync(true);
+    if (!worldOk || !portalOk) {
+      res.status(500).json({ error: 'Failed to flush restored character to persistent storage.' });
+      return;
+    }
+    appendAuditLog(
+      'admin_char_restore',
+      adminAcc.email,
+      `Restored character "${restored.snapshot.name}" (id=${charId}, owner=${restored.accountId || 'unlinked'})`,
+      'security'
+    );
+    res.json({
+      ok: true,
+      restoredCharacterId: charId,
+      name: restored.snapshot.name,
+      accountId: restored.accountId,
+    });
   });
 
   router.post('/admin/news', requireAdmin, (req, res) => {
@@ -1682,6 +2167,310 @@ export function createPortalRouter(deps: PortalRouteDeps) {
   router.get('/admin/audit-logs', requireAdmin, (req, res) => {
     const limit = Math.max(10, Math.min(300, Math.floor(Number(req.query.limit) || 120)));
     res.json({ logs: listAuditLogs(limit) });
+  });
+
+  router.get('/admin/persistence-health', requireAdmin, (_req, res) => {
+    const envId = getEnvironmentIdentity();
+    trackCharacterCountSnapshot(deps.savedSessions.size, 'health_check');
+    const health = getPersistenceHealthSnapshot();
+    const cloud = cloudBackupService.getStatusSnapshot();
+    const lastWorldSave = deps.getLastWorldSaveAt?.() ?? null;
+    res.json({
+      ...health,
+      environment: envId.nodeEnv,
+      environmentId: envId.environmentId,
+      runtimeService: envId.runtimeService,
+      appUrlHost: envId.appUrlHost,
+      cloudConnectivity: 'client_sdk_only',
+      cloudDatabaseNote:
+        'Authenticated player writes go to Firestore via the client SDK. Server-side Admin Firestore access requires IAM on a user-owned GCP project.',
+      lastSuccessfulFirestoreWrite: null,
+      lastSuccessfulSaveAt: Math.max(health.lastSuccessfulPortalSaveAt || 0, lastWorldSave || 0) || null,
+      lastSuccessfulWorldSaveAt: lastWorldSave,
+      lastSuccessfulCloudBackup: cloud.lastSuccessfulCloudBackupAt,
+      lastVerifiedBackupChecksum: cloud.lastVerifiedCloudBackupChecksum,
+      pendingBackupUploads: cloud.pendingBackupUploads,
+      failedBackupUploads: cloud.failedBackupUploads,
+      pendingWrites: cloud.pendingBackupUploads,
+      failedCloudWrites: health.counters.saveAckFailures,
+      failedWrites: health.counters.saveAckFailures,
+      backupVerificationStatus:
+        health.lastAutoBackupVerified === true
+          ? 'verified'
+          : health.lastAutoBackupVerified === false
+          ? 'failed'
+          : 'pending',
+      cloudBucketStatus: cloud.status,
+      cloudBucketConfigured: cloud.configured,
+      cloudBackupBucket: cloud.bucket,
+      cloudBackupPrefix: cloud.prefix,
+      onlinePlayers: deps.players.size,
+      savedSessionsCount: deps.savedSessions.size,
+      characterRecordsCount: deps.savedSessions.size,
+      characterCount: deps.savedSessions.size,
+      unexpectedCharacterCountDecreases: health.counters.characterCountDrops,
+      lastSuccessfulRestorationTest: health.lastSuccessfulRestoreTestAt,
+      devSharedMismatchWarnings: envId.mismatchWarnings,
+      accountsCount: getAllAccounts().length,
+      firebaseProjectId: envId.firebaseProjectId,
+      firestoreDatabaseId: envId.firestoreDatabaseId,
+    });
+  });
+
+  router.post('/admin/persistence-backup', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const requestedTier =
+      req.body?.tier === 'daily' || req.body?.tier === 'weekly' ? req.body.tier : 'frequent';
+    const result = createAutomatedBackupSnapshot('manual', requestedTier);
+    appendAuditLog(
+      'admin_manual_backup',
+      adminAcc.email,
+      result.ok ? `Created verified ${requestedTier} snapshot backup` : `Manual snapshot backup failed: ${result.error}`,
+      result.ok ? 'info' : 'warn'
+    );
+    if (!result.ok) {
+      res.status(500).json({ ok: false, verified: false, error: result.error || 'Failed to create backup snapshot.' });
+      return;
+    }
+    res.json({ ok: true, verified: result.verified, ...getPersistenceHealthSnapshot() });
+  });
+
+  router.get('/admin/cloud-backups', requireAdmin, async (_req, res) => {
+    const envId = getEnvironmentIdentity();
+    const bucketPolicy = await cloudBackupService.inspectBucketSecurityPolicy();
+    res.json({
+      environment: {
+        environmentId: envId.environmentId,
+        firebaseProjectId: envId.firebaseProjectId,
+        firestoreDatabaseId: envId.firestoreDatabaseId,
+        cloudBackupPrefix: envId.cloudBackupPrefix,
+        mismatchWarnings: envId.mismatchWarnings,
+      },
+      cloudBackup: cloudBackupService.getStatusSnapshot(),
+      bucketPolicy,
+      localSnapshots: listBackupSnapshots().map((s) => ({
+        name: s.name,
+        tier: s.tier,
+        createdAt: s.createdAt,
+        verified: s.verified,
+      })),
+    });
+  });
+
+  router.post('/admin/cloud-backups/retry', requireAdmin, async (_req, res) => {
+    const result = await cloudBackupService.flushPendingUploads();
+    res.json({ ok: true, ...result, cloudBackup: cloudBackupService.getStatusSnapshot() });
+  });
+
+  router.post('/admin/cloud-backups/restore-test', requireAdmin, async (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const envId = getEnvironmentIdentity();
+    const requestedName = typeof req.body?.snapshotName === 'string' ? path.basename(req.body.snapshotName.trim()) : '';
+    const objectPrefix = typeof req.body?.objectPrefix === 'string' ? req.body.objectPrefix.trim() : '';
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'er-restore-test-'));
+    try {
+      if (objectPrefix) {
+        const remoteRes = await cloudBackupService.restoreSnapshotFromCloud({
+          objectPrefix,
+          targetDataDir: tempDir,
+          authorized: true,
+          expectedEnvironmentId: envId.environmentId,
+          expectedProjectId: envId.firebaseProjectId,
+          expectedDatabaseId: envId.firestoreDatabaseId,
+          isIsolatedTest: true,
+        });
+        if (!remoteRes.ok) {
+          res.status(400).json(remoteRes);
+          return;
+        }
+        markRestoreTestSucceeded();
+        appendAuditLog('admin_restore_test_cloud', adminAcc.email, `Isolated cloud restore test passed (${objectPrefix})`, 'info');
+        res.json({ ok: true, source: 'cloud', verified: true, restoredFiles: remoteRes.restoredFiles, manifest: remoteRes.manifest });
+        return;
+      }
+
+      const snaps = listBackupSnapshots().filter((s) => s.verified);
+      const target = requestedName ? snaps.find((s) => s.name === requestedName) : snaps[0];
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'No verified snapshot available for isolated restore test.' });
+        return;
+      }
+      const check = verifyBackupSnapshot(target.dir);
+      if (!check.ok || !check.manifest) {
+        res.status(400).json({ ok: false, verified: false, error: check.reason || 'snapshot_verification_failed' });
+        return;
+      }
+      const compat = validateBackupTargetCompatibility({
+        manifest: check.manifest,
+        expectedEnvironmentId: envId.environmentId,
+        expectedProjectId: envId.firebaseProjectId,
+        expectedDatabaseId: envId.firestoreDatabaseId,
+        currentIdentity: envId,
+      });
+      if (!compat.ok) {
+        res.status(409).json({ ok: false, verified: false, error: 'target_compatibility_rejected', reasons: compat.reasons });
+        return;
+      }
+      const restoredFiles: string[] = [];
+      for (const f of check.manifest.files) {
+        const src = path.resolve(target.dir, path.basename(f.name));
+        const dest = path.resolve(tempDir, path.basename(f.name));
+        fs.copyFileSync(src, dest);
+        restoredFiles.push(path.basename(f.name));
+      }
+      const portalData = fs.existsSync(path.join(tempDir, 'portal-state.json'))
+        ? (JSON.parse(fs.readFileSync(path.join(tempDir, 'portal-state.json'), 'utf8')) as { accounts?: Record<string, unknown> })
+        : {};
+      const worldData = fs.existsSync(path.join(tempDir, 'world-state.json'))
+        ? (JSON.parse(fs.readFileSync(path.join(tempDir, 'world-state.json'), 'utf8')) as { sessions?: Record<string, unknown> })
+        : {};
+      markRestoreTestSucceeded();
+      appendAuditLog('admin_restore_test_local', adminAcc.email, `Isolated local restore test passed (${target.name})`, 'info');
+      res.json({
+        ok: true,
+        source: 'local',
+        verified: true,
+        snapshotName: target.name,
+        restoredFiles,
+        accountsCount: portalData.accounts ? Object.keys(portalData.accounts).length : 0,
+        sessionsCount: worldData.sessions ? Object.keys(worldData.sessions).length : 0,
+      });
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  });
+
+  router.post('/admin/cloud-backups/restore', requireAdmin, async (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const envId = getEnvironmentIdentity();
+    const authorized = req.body?.authorized === true && req.body?.confirmRestore === true;
+    if (!authorized) {
+      res.status(403).json({
+        ok: false,
+        error: 'Explicit administrator restore authorization required (authorized=true and confirmRestore=true).',
+      });
+      return;
+    }
+    const objectPrefix = typeof req.body?.objectPrefix === 'string' ? req.body.objectPrefix.trim() : '';
+    const expectedEnvironmentId = String(req.body?.expectedEnvironmentId || '').trim();
+    const expectedProjectId = String(req.body?.expectedProjectId || '').trim();
+    const expectedDatabaseId = String(req.body?.expectedDatabaseId || '').trim();
+    if (!objectPrefix || !expectedEnvironmentId || !expectedProjectId || !expectedDatabaseId) {
+      res.status(400).json({
+        ok: false,
+        error: 'objectPrefix, expectedEnvironmentId, expectedProjectId, and expectedDatabaseId are required.',
+      });
+      return;
+    }
+    // Always create a verified pre-restore safety backup first
+    const preBackup = createAutomatedBackupSnapshot('pre_restore_safety', 'daily');
+    if (!preBackup.ok || !preBackup.verified) {
+      res.status(500).json({
+        ok: false,
+        error: 'Refused restore because pre-restore safety backup could not be verified.',
+      });
+      return;
+    }
+    const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'er-cloud-restore-stage-'));
+    try {
+      const result = await cloudBackupService.restoreSnapshotFromCloud({
+        objectPrefix,
+        targetDataDir: stageDir,
+        authorized: true,
+        expectedEnvironmentId,
+        expectedProjectId,
+        expectedDatabaseId,
+        allowOlderSnapshot: req.body?.allowOlderSnapshot === true,
+      });
+      if (!result.ok) {
+        res.status(409).json(result);
+        return;
+      }
+      appendAuditLog(
+        'admin_cloud_restore_staged',
+        adminAcc.email,
+        `Staged verified cloud restore ${objectPrefix} for env=${envId.environmentId}`,
+        'security'
+      );
+      res.json({
+        ok: true,
+        stagedOnly: true,
+        preRestoreBackupDir: preBackup.dir ? path.basename(preBackup.dir) : null,
+        verified: true,
+        restoredFiles: result.restoredFiles,
+        message: 'Backup downloaded, checksum-verified, and compatibility-checked. Pre-restore backup created. Restart with verified stage to apply safely.',
+      });
+    } finally {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  });
+
+  router.get('/admin/accounts/aliases', requireAdmin, (_req, res) => {
+    res.json({
+      activeAccountsCount: getAllAccounts().length,
+      aliases: getAccountAliasesSnapshot(),
+      retiredAccounts: listRetiredAccountTombstones(),
+    });
+  });
+
+  router.post('/admin/accounts/consolidate', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const sourceAccountId = String(req.body?.sourceAccountId || '').trim();
+    const targetAccountId = String(req.body?.targetAccountId || '').trim();
+    const reason = String(req.body?.reason || '').trim();
+    const confirmConsolidate = req.body?.confirmConsolidate === true;
+    const verifiedIdentityMatch = req.body?.verifiedIdentityMatch === true;
+
+    if (!sourceAccountId || !targetAccountId || !reason) {
+      res.status(400).json({ error: 'sourceAccountId, targetAccountId, and reason are required.' });
+      return;
+    }
+    if (!confirmConsolidate || !verifiedIdentityMatch) {
+      res.status(403).json({
+        error: 'Explicit confirmConsolidate=true and verifiedIdentityMatch=true are required before merging accounts.',
+      });
+      return;
+    }
+
+    const result = consolidateAccountIntoCanonical({
+      sourceAccountId,
+      canonicalAccountId: targetAccountId,
+      reason,
+      actor: adminAcc.email,
+      verifiedIdentityMatch: true,
+      resolveCharacter: (cid) => resolveCharacter(cid),
+      writeMergedCharacter: (cid, ch) => {
+        deps.savedSessions.set(cid, ch);
+        const live = deps.players.get(cid);
+        if (live) {
+          live.char = JSON.parse(JSON.stringify(ch)) as CharacterData;
+        }
+      },
+    });
+
+    if (!result.ok) {
+      const code = result.error === 'account_not_found' ? 404 : 400;
+      res.status(code).json(result);
+      return;
+    }
+
+    deps.flushWorldPersist();
+    flushPortalStateSync(true);
+
+    const canonicalAcc = getAccountById(result.canonicalAccountId);
+    res.json({
+      ...result,
+      canonicalAccount: canonicalAcc ? toPublicAccount(canonicalAcc) : null,
+      characters: canonicalAcc ? buildAccountCharacters(canonicalAcc) : [],
+    });
   });
 
   // Expose monster template & item summary check (for debugging/health)

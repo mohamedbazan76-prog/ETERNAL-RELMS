@@ -176,7 +176,7 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   const textures: THREE.CanvasTexture[] = [];
   const materials: THREE.MeshStandardMaterial[] = [];
 
-  const regTex = (c: HTMLCanvasElement, rx = 1, ry = 1) => {
+  const regTex = (c: HTMLCanvasElement, rx = 1, ry = 1, _smooth = false) => {
     const t = makeNearestPixelTexture(c, rx, ry);
     textures.push(t);
     return t;
@@ -192,37 +192,38 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   // --------------------------------------------------------------------------
   const ratFurTex = regTex(
     createPixelCanvas(32, (px, s) => {
-      const pal = ['#211812', '#3a2b21', '#5a4536', '#755c49', '#8c725e'];
+      // Smooth painted umber fur gradient with broad darker back & warm flank highlight (no pixel static)
+      const pal = ['#2a1e16', '#463326', '#674d3b', '#876953', '#a3846b'];
       for (let y = 0; y < s; y++) {
+        const vGrad = Math.sin((y / (s - 1)) * Math.PI);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, Math.floor(y / 2), 11);
-          const streak = (x + y * 2) % 5 === 0 ? -1 : 0;
-          const idx = Math.max(0, Math.min(pal.length - 1, Math.floor(r * 3.6) + 1 + streak));
+          const furSweep = Math.sin((x / s) * Math.PI * 4 + y * 0.12) * 0.45;
+          const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * 3.1 + 0.5 + furSweep)));
           px(x, y, pal[idx]);
-          if (y % 4 === 0 && r < 0.25) px(x, y, pal[0]);
         }
       }
-      // Gritty dark spine flecks
-      for (let y = 0; y < s; y += 2) {
+      // Clean dark spine stripe for strong top-down silhouette read
+      for (let y = 0; y < s; y++) {
         px(15, y, pal[0]);
-        px(16, y + 1, pal[1]);
+        px(16, y, pal[1]);
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const ratBellyTex = regTex(
     createPixelCanvas(16, (px, s) => {
-      const pal = ['#544a40', '#796c5d', '#9b8d7a', '#b2a38f'];
+      const pal = ['#7a6c5a', '#9c8c76', '#bcae97', '#d1c5b1'];
       for (let y = 0; y < s; y++) {
+        const vGrad = Math.sin((y / (s - 1)) * Math.PI);
+        const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * 2.8)));
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 17);
-          px(x, y, pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+          px(x, y, pal[idx]);
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const ratTailTex = regTex(
     createPixelCanvas(16, (px, s) => {
@@ -303,32 +304,34 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   // --------------------------------------------------------------------------
   const wolfFurTex = regTex(
     createPixelCanvas(32, (px, s) => {
-      const pal = ['#171c23', '#2b323c', '#454e59', '#616c78', '#7e8994'];
+      // Smooth painted slate-ash pelt with dark dorsal stripe & lighter flank (no pixel noise)
+      const pal = ['#1f2630', '#343e4c', '#525f70', '#778596', '#a2aebc'];
       for (let y = 0; y < s; y++) {
+        const vGrad = Math.sin((y / (s - 1)) * Math.PI);
         for (let x = 0; x < s; x++) {
-          const tuft = Math.floor((y + (x % 2)) / 3);
-          const r = detHash(x, tuft, 53);
-          const dorsal = Math.abs(x - 16) < 4 ? -1 : 0;
-          const idx = Math.max(0, Math.min(pal.length - 1, Math.floor(r * 4.2) + dorsal));
+          const dorsal = Math.abs(x - 15.5) < 4 ? -1.1 : 0;
+          const sweep = Math.sin((x / s) * Math.PI * 2 + y * 0.14) * 0.35;
+          const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * 3.0 + 0.8 + dorsal + sweep)));
           px(x, y, pal[idx]);
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const wolfRuffTex = regTex(
     createPixelCanvas(16, (px, s) => {
-      const pal = ['#39414a', '#646e78', '#909aa3', '#b8c1c9'];
+      const pal = ['#545f6e', '#7e8a99', '#aab4bf', '#d5dce3'];
       for (let y = 0; y < s; y++) {
+        const vGrad = y / (s - 1);
+        const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * (pal.length - 1))));
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, Math.floor(y / 2), 59);
-          px(x, y, pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+          px(x, y, pal[idx]);
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
 
   // --------------------------------------------------------------------------
@@ -336,23 +339,24 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   // --------------------------------------------------------------------------
   const orcSkinTex = regTex(
     createPixelCanvas(32, (px, s) => {
-      const pal = ['#132310', '#233e1c', '#355c2b', '#49783b', '#62904d'];
+      // Bold painted olive hide with darker underside, bright shoulder ridge & single clean scar
+      const pal = ['#182d15', '#2a4d22', '#3f6e33', '#5c9148', '#7bb061'];
       for (let y = 0; y < s; y++) {
+        const vGrad = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 67);
-          const pore = detHash(x * 2, y * 2, 71) < 0.12;
-          // Diagonal war-scar across pixel tile
-          const scar = Math.abs(x - y - 4) <= 0.6 && x > 7 && x < 23;
+          const scar = Math.abs(x - y - 4) <= 0.75 && x > 8 && x < 22;
           if (scar) {
-            px(x, y, '#6e3b36');
+            px(x, y, '#8f4740');
           } else {
-            px(x, y, pore ? pal[1] : pal[Math.min(pal.length - 1, 1 + Math.floor(r * 3.5))]);
+            const broad = Math.sin((x / s) * Math.PI * 2) * 0.25;
+            const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * 3.4 + 0.3 + broad)));
+            px(x, y, pal[idx]);
           }
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const orcPlateTex = regTex(
     createPixelCanvas(16, (px, s) => {
@@ -397,42 +401,47 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   // --------------------------------------------------------------------------
   const trollHideTex = regTex(
     createPixelCanvas(32, (px, s) => {
-      const pal = ['#211c14', '#3b3324', '#594e38', '#73654a', '#8c7d5e'];
+      // Broad carved stone-tan planes with crisp vertical gradient (no noisy checkerboard)
+      const pal = ['#292319', '#453c2c', '#665942', '#87785b', '#a69676'];
       for (let y = 0; y < s; y++) {
+        const vGrad = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const cellX = Math.floor(x / 4);
-          const cellY = Math.floor(y / 4);
-          const r = detHash(x, y, 83);
-          const cellR = detHash(cellX, cellY, 89);
-          const crack = (x % 8 === 0 && r < 0.65) || (y % 8 === 0 && r < 0.55);
-          px(x, y, crack ? pal[0] : pal[Math.min(pal.length - 1, 1 + Math.floor((cellR * 0.6 + r * 0.4) * 4))]);
+          const plate = Math.sin((x / s) * Math.PI * 2 + Math.cos(y * 0.2) * 0.8) * 0.35;
+          const seam = Math.abs(y - 16) < 1 && x > 4 && x < 28;
+          if (seam) {
+            px(x, y, pal[0]);
+          } else {
+            const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * 3.2 + 0.5 + plate)));
+            px(x, y, pal[idx]);
+          }
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const trollMossTex = regTex(
     createPixelCanvas(16, (px, s) => {
-      const pal = ['#172410', '#2a401d', '#3e5c29', '#577b38'];
+      const pal = ['#1d3014', '#315221', '#487330', '#679942'];
       for (let y = 0; y < s; y++) {
+        const vGrad = y / (s - 1);
+        const idx = Math.max(0, Math.min(pal.length - 1, Math.round(vGrad * (pal.length - 1))));
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 97);
-          px(x, y, pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+          px(x, y, pal[idx]);
         }
       }
     }),
-    2,
-    2
+    1,
+    1
   );
   const trollStoneTex = regTex(
     createPixelCanvas(16, (px, s) => {
-      const pal = ['#1c2026', '#333a44', '#4f5763', '#6b7482'];
+      const pal = ['#242930', '#3d4552', '#5b6575', '#828da0'];
       for (let y = 0; y < s; y++) {
+        const band = y === 4 || y === 11;
+        const vGrad = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 101);
-          const band = y === 4 || y === 11;
-          px(x, y, band ? '#252930' : pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+          px(x, y, band ? pal[0] : pal[Math.max(1, Math.min(3, Math.round(1 + vGrad * 2)))]);
         }
       }
     }),
@@ -441,19 +450,22 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   );
 
   // --------------------------------------------------------------------------
-  // 6. SKELETON WARRIOR: Aged cracked ivory bone, corroded iron, torn shroud
+  // 6. SKELETON WARRIOR: Clean aged ivory bone with darker base & crisp highlight
   // --------------------------------------------------------------------------
   const skelBoneTex = regTex(
     createPixelCanvas(32, (px, s) => {
-      const pal = ['#2d271f', '#6b6252', '#a89d86', '#cfc4ab', '#e5dcc5'];
+      const pal = ['#3d352a', '#7c715e', '#bab098', '#ded6c0', '#f5efe0'];
       for (let y = 0; y < s; y++) {
+        const vGrad = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 107);
-          const crack = (x === 9 && y > 4 && y < 18) || (x === 10 && y >= 12 && y < 22);
-          const grime = y < 3 || y > 28;
+          const crack = x === 9 && y > 6 && y < 18;
+          const grime = y < 4;
           if (crack) px(x, y, pal[0]);
           else if (grime) px(x, y, pal[1]);
-          else px(x, y, pal[r > 0.72 ? 4 : r > 0.28 ? 3 : 2]);
+          else {
+            const idx = Math.max(2, Math.min(4, Math.round(2 + vGrad * 2)));
+            px(x, y, pal[idx]);
+          }
         }
       }
     }),
@@ -461,35 +473,61 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
     1
   );
   const skelRustTex = regTex(
-    createPixelCanvas(16, (px, s) => {
-      const metal = ['#1d2128', '#333a45', '#515a66', '#69402b', '#875132'];
+    createPixelCanvas(64, (px, s) => {
       for (let y = 0; y < s; y++) {
+        const ny = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 113);
-          const edge = x === 0 || y === 0;
-          if (edge) px(x, y, metal[0]);
-          else if (r > 0.78) px(x, y, metal[4]);
-          else if (r > 0.62) px(x, y, metal[3]);
-          else px(x, y, metal[r > 0.25 ? 2 : 1]);
+          const nx = x / (s - 1);
+          const sheen = Math.sin(nx * Math.PI) * 0.4 + Math.cos(ny * Math.PI * 2) * 0.14;
+          const patina = Math.sin(nx * 13 + ny * 7) * Math.cos(ny * 9 - nx * 4);
+          const rim = y <= 2 || y >= s - 3;
+          let r = 64 + sheen * 42;
+          let g = 70 + sheen * 44;
+          let b = 79 + sheen * 46;
+          if (patina > 0.56) {
+            const rustMix = Math.min(1, (patina - 0.56) * 1.9);
+            r = r * (1 - rustMix) + 126 * rustMix;
+            g = g * (1 - rustMix) + 74 * rustMix;
+            b = b * (1 - rustMix) + 46 * rustMix;
+          }
+          if (rim) {
+            r *= 0.62;
+            g *= 0.62;
+            b *= 0.64;
+          }
+          px(
+            x,
+            y,
+            `rgb(${Math.max(12, Math.min(220, Math.round(r)))},${Math.max(
+              14,
+              Math.min(220, Math.round(g))
+            )},${Math.max(18, Math.min(225, Math.round(b)))})`
+          );
         }
       }
     }),
     1,
-    1
+    1,
+    true
   );
   const skelShroudTex = regTex(
-    createPixelCanvas(16, (px, s) => {
-      const pal = ['#141216', '#242026', '#36313a', '#49424e'];
+    createPixelCanvas(64, (px, s) => {
       for (let y = 0; y < s; y++) {
+        const ny = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 127);
-          const fray = y > 12 && (x + Math.floor(r * 3)) % 2 === 0;
-          px(x, y, fray ? pal[0] : pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+          const nx = x / (s - 1);
+          const fold = Math.sin(nx * Math.PI * 6 + ny * 1.6) * 14;
+          const shade = 48 - ny * 22 + fold;
+          const r = Math.max(18, Math.min(100, Math.round(shade + 4)));
+          const g = Math.max(16, Math.min(96, Math.round(shade)));
+          const b = Math.max(22, Math.min(112, Math.round(shade + 10)));
+          px(x, y, `rgb(${r},${g},${b})`);
         }
       }
     }),
     1,
-    1
+    1,
+    true
   );
 
   // --------------------------------------------------------------------------
@@ -542,49 +580,87 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
   //    (Chest crystal, rib fissures, eyes, tail barb & blade use dedicated emberGlow mesh material
   //     so hit-flash emissive reset never dims the molten glow.)
   // --------------------------------------------------------------------------
-  const demonHideCanvas = createPixelCanvas(32, (px, s) => {
-    const pal = ['#120508', '#290a10', '#4a1219', '#6e1921', '#942429'];
+  const demonHideCanvas = createPixelCanvas(64, (px, s) => {
     for (let y = 0; y < s; y++) {
+      const ny = y / (s - 1);
       for (let x = 0; x < s; x++) {
-        const r = detHash(x, y, 149);
-        const vein =
-          (Math.abs(x - y) <= 0.7 && y > 3 && y < 28) ||
-          (Math.abs(x + y - 31) <= 0.7 && x > 5 && x < 26);
-        if (vein) {
-          px(x, y, r > 0.35 ? '#ff7b1c' : '#facc15');
-        } else {
-          px(x, y, pal[Math.min(pal.length - 1, Math.floor(r * pal.length))]);
+        const nx = x / (s - 1);
+        const muscle =
+          Math.sin(nx * Math.PI * 2) * 0.16 +
+          Math.sin(ny * Math.PI) * 0.28 +
+          Math.sin(nx * 9 + ny * 6) * 0.08;
+        const veinD = Math.abs(Math.sin((nx * 3.1 + ny * 2.2) + Math.sin(ny * 5) * 0.35));
+        let r = 74 + muscle * 64;
+        let g = 18 + muscle * 18;
+        let b = 24 + muscle * 22;
+        if (veinD < 0.045) {
+          const glow = 1 - veinD / 0.045;
+          r = Math.min(255, r + glow * 175);
+          g = Math.min(180, g + glow * 86);
+          b = Math.min(80, b + glow * 16);
         }
+        px(
+          x,
+          y,
+          `rgb(${Math.max(18, Math.min(255, Math.round(r)))},${Math.max(
+            6,
+            Math.min(180, Math.round(g))
+          )},${Math.max(8, Math.min(100, Math.round(b)))})`
+        );
       }
     }
   });
-  const demonHideTex = regTex(demonHideCanvas, 2, 2);
+  const demonHideTex = regTex(demonHideCanvas, 1, 1, true);
 
   const demonWingTex = regTex(
-    createPixelCanvas(16, (px, s) => {
+    createPixelCanvas(64, (px, s) => {
       for (let y = 0; y < s; y++) {
+        const ny = y / (s - 1);
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 157);
-          const rib = x === 0 || x === 8 || y === 1;
-          px(x, y, rib ? '#0e070b' : r > 0.55 ? '#3b111c' : '#240b12');
+          const nx = x / (s - 1);
+          const vein =
+            Math.abs(Math.sin(nx * Math.PI * 3.2 - ny * 1.4)) < 0.06 ||
+            Math.abs(ny - 0.18) < 0.04;
+          const r = 62 - ny * 22 + Math.sin(nx * Math.PI) * 24;
+          const g = 16 - ny * 6 + Math.sin(nx * Math.PI) * 8;
+          const b = 24 - ny * 8 + Math.sin(nx * Math.PI) * 10;
+          if (vein) {
+            px(x, y, 'rgb(24,10,15)');
+          } else {
+            px(
+              x,
+              y,
+              `rgb(${Math.max(18, Math.round(r))},${Math.max(8, Math.round(g))},${Math.max(
+                10,
+                Math.round(b)
+              )})`
+            );
+          }
         }
       }
     }),
     1,
-    1
+    1,
+    true
   );
   const demonHornTex = regTex(
-    createPixelCanvas(16, (px, s) => {
+    createPixelCanvas(64, (px, s) => {
       for (let y = 0; y < s; y++) {
-        const ridge = y % 3 === 0;
+        const ny = y / (s - 1);
+        const ridge = Math.sin(ny * Math.PI * 12) * 14;
         for (let x = 0; x < s; x++) {
-          const r = detHash(x, y, 163);
-          px(x, y, ridge ? '#0c0b10' : r > 0.55 ? '#363242' : '#201d29');
+          const nx = x / (s - 1);
+          const sheen = Math.sin(nx * Math.PI) * 20;
+          const r = Math.max(16, Math.min(120, Math.round(38 + sheen + ridge + ny * 16)));
+          const g = Math.max(14, Math.min(115, Math.round(33 + sheen + ridge + ny * 14)));
+          const b = Math.max(20, Math.min(130, Math.round(46 + sheen + ridge + ny * 18)));
+          px(x, y, `rgb(${r},${g},${b})`);
         }
       }
     }),
     1,
-    3
+    2,
+    true
   );
 
   // Shared crispy pixel bone/claw utilities
@@ -616,18 +692,23 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
     1
   );
 
-  // Compact procedural pixel-art generators for extended 59 monster palettes (all NearestFilter, 0 mipmaps)
-  const makeDappleTex = (pal: string[], seed: number, rx = 1, ry = 1, stripeStep = 0) =>
+  // Clean, large painted shading generators (no fine pixel noise; darker underside -> bright crown)
+  const makeDappleTex = (pal: string[], _seed: number, rx = 1, ry = 1, stripeStep = 0) =>
     regTex(
       createPixelCanvas(16, (px, s) => {
         for (let y = 0; y < s; y++) {
+          const vGrad = y / (s - 1); // darker at bottom (0), richer highlight toward top (1)
+          const arch = Math.sin(vGrad * Math.PI);
           for (let x = 0; x < s; x++) {
-            const r = detHash(x, y, seed);
-            const band = stripeStep > 0 && (y % stripeStep === 0 || (x + y) % (stripeStep + 2) === 0);
-            const idx = band
-              ? 0
-              : Math.min(pal.length - 1, Math.floor(r * pal.length));
-            px(x, y, pal[idx]);
+            const broadWave = Math.sin((x / s) * Math.PI * 2 + vGrad * 1.4) * 0.42;
+            const band = stripeStep > 0 && y % Math.max(4, stripeStep) === 0;
+            if (band) {
+              px(x, y, pal[0]);
+            } else {
+              const t = Math.max(0, Math.min(1, vGrad * 0.45 + arch * 0.48 + broadWave * 0.16));
+              const idx = Math.max(0, Math.min(pal.length - 1, Math.round(t * (pal.length - 1))));
+              px(x, y, pal[idx]);
+            }
           }
         }
       }),
@@ -635,43 +716,104 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
       ry
     );
 
-  const makeScaleTex = (pal: string[], veinColor: string | null, seed: number) =>
+  const makeScaleTex = (pal: string[], accentColor: string | null, _seed: number) =>
     regTex(
       createPixelCanvas(16, (px, s) => {
         for (let y = 0; y < s; y++) {
+          const vGrad = y / (s - 1);
+          const row = Math.floor(y / 8); // LARGE clean plates (2 rows per tile, zero strobing noise)
+          const cellY = y % 8;
           for (let x = 0; x < s; x++) {
-            const cellX = (x + (Math.floor(y / 3) % 2) * 2) % 4;
-            const cellY = y % 3;
-            const edge = cellX === 0 || cellY === 0;
-            const r = detHash(x, y, seed);
-            if (veinColor && (x === y || x + y === 15) && r > 0.35) {
-              px(x, y, veinColor);
-            } else if (edge) {
+            const cellX = (x + row * 4) % 8;
+            const isBorder = cellY === 0 || (cellX === 0 && cellY < 6);
+            const isCrown = cellY >= 5 && cellX >= 2 && cellX <= 5;
+            if (isBorder) {
               px(x, y, pal[0]);
+            } else if (accentColor && y === 7 && x >= 3 && x <= 12) {
+              px(x, y, accentColor);
+            } else if (isCrown) {
+              px(x, y, pal[pal.length - 1]);
             } else {
-              px(x, y, pal[Math.min(pal.length - 1, 1 + Math.floor(r * (pal.length - 1)))]);
+              const idx = Math.max(
+                1,
+                Math.min(pal.length - 1, 1 + Math.floor(vGrad * (pal.length - 1.5)))
+              );
+              px(x, y, pal[idx]);
             }
           }
         }
       }),
-      2,
-      2
+      1,
+      1
     );
 
-  const wormHideTex = makeDappleTex(['#3b2012', '#613922', '#875538', '#a87150', '#c79371'], 191, 1, 3, 3);
-  const slimeGelTex = makeDappleTex(['#0f3b28', '#15803d', '#22c55e', '#4ade80', '#bbf7d0'], 193, 1, 1);
-  const lizardScaleTex = makeScaleTex(['#162a1d', '#2b5239', '#3f7351', '#5c946b'], null, 197);
-  const frostFurTex = makeDappleTex(['#1e3a5f', '#4b7aa8', '#8ec5ed', '#cde8fb', '#eef8ff'], 199, 2, 2);
-  const shadowFurTex = makeDappleTex(['#090612', '#1b112e', '#311d52', '#4d2b80'], 211, 2, 2, 5);
-  const jackalFurTex = makeDappleTex(['#2e1e0f', '#6b4721', '#a67437', '#cc9852', '#1e1610'], 223, 2, 1);
-  const broodChitinTex = makeScaleTex(['#14081c', '#2e1042', '#4d1b6e', '#7e22ce'], '#4ade80', 227);
-  const crabShellTex = makeScaleTex(['#450a0a', '#7f1d1d', '#b91c1c', '#ef4444'], '#fcd34d', 229);
+  // Clean hand-painted coral-and-ivory crab shell (fixes Coral Pinchcrab "noisy red blob" look!)
+  const crabShellTex = regTex(
+    createPixelCanvas(32, (px, s) => {
+      const darkLip = '#4a1414';
+      const deepCoral = '#8f241f';
+      const midCoral = '#d94832';
+      const brightCoral = '#f0744e';
+      const creamHighlight = '#fbe3c4';
+      for (let y = 0; y < s; y++) {
+        const v = y / (s - 1);
+        for (let x = 0; x < s; x++) {
+          const dx = Math.abs(x - 15.5) / 15.5;
+          // Darker underside rim, clean smooth coral gradient across dome, crisp cream crest highlight
+          if (v < 0.16) {
+            px(x, y, darkLip);
+          } else if (v < 0.24) {
+            px(x, y, creamHighlight);
+          } else if (v < 0.42) {
+            px(x, y, deepCoral);
+          } else if (v < 0.72) {
+            px(x, y, dx > 0.65 ? deepCoral : midCoral);
+          } else if (v < 0.88) {
+            px(x, y, dx > 0.55 ? midCoral : brightCoral);
+          } else {
+            px(x, y, dx < 0.35 ? creamHighlight : brightCoral);
+          }
+          // Bold symmetrical shell plate seams (read clearly from top-down!)
+          if (Math.abs(y - 17) < 1 && dx < 0.78) px(x, y, darkLip);
+          if (Math.abs(x - 15.5) < 1 && v > 0.35 && v < 0.82) px(x, y, deepCoral);
+        }
+      }
+    }),
+    1,
+    1
+  );
+
+  const wormHideTex = makeDappleTex(['#3b2012', '#6b3e24', '#9c623d', '#c78c5d', '#e0b084'], 191, 1, 2, 5);
+  const slimeGelTex = makeDappleTex(['#0d3b26', '#15803d', '#22c55e', '#4ade80', '#dcfce7'], 193, 1, 1);
+  const lizardScaleTex = makeScaleTex(['#142b1d', '#26543a', '#3d8259', '#67b07e'], null, 197);
+  const frostFurTex = makeDappleTex(['#1e3a5f', '#4b7aa8', '#8ec5ed', '#cde8fb', '#eef8ff'], 199, 1, 1);
+  const shadowFurTex = makeDappleTex(['#0f0a1d', '#23163b', '#3b2463', '#5f3b99'], 211, 1, 1, 6);
+  const jackalFurTex = makeDappleTex(['#3b2612', '#754d23', '#b37e3c', '#deb068', '#f5dca4'], 223, 1, 1);
+  const broodChitinTex = makeScaleTex(['#190a24', '#36144f', '#5d2387', '#9333ea'], '#4ade80', 227);
   const scarabLapisTex = makeScaleTex(['#0b2239', '#0f4c81', '#0ea5e9', '#38bdf8'], '#f5c451', 233);
-  const scarabObsidianTex = makeScaleTex(['#09090b', '#18181b', '#27272a', '#3f3f46'], '#f59e0b', 239);
-  const scorpionChitinTex = makeDappleTex(['#3b150e', '#6e2817', '#9e3e1e', '#c95c2b', '#e6833e'], 241, 2, 2, 4);
+  const scarabObsidianTex = makeScaleTex(['#09090b', '#1c1c24', '#2e2e3d', '#4c4c63'], '#f59e0b', 239);
+  const scorpionChitinTex = makeDappleTex(['#42180e', '#7a2e18', '#b54922', '#e07234', '#f7b267'], 241, 1, 1, 5);
   const goblinSkinTex = makeDappleTex(['#1f3317', '#355426', '#4d7835', '#6b9c49', '#82b55c'], 251, 1, 1);
   const goblinLeatherTex = makeDappleTex(['#21160d', '#3d2817', '#593c23', '#735032'], 257, 2, 2, 4);
-  const aetherPlateTex = makeScaleTex(['#0c1824', '#16324a', '#244e73', '#3b73a3'], '#38bdf8', 263);
+  const aetherPlateTex = regTex(
+    createPixelCanvas(64, (px, s) => {
+      for (let y = 0; y < s; y++) {
+        const ny = y / (s - 1);
+        for (let x = 0; x < s; x++) {
+          const nx = x / (s - 1);
+          const facet = Math.sin(nx * 7 + ny * 5) * 16 + Math.cos(ny * 8 - nx * 4) * 14;
+          const sheen = Math.sin(nx * Math.PI) * 32;
+          const r = Math.max(48, Math.min(230, Math.round(112 + sheen + facet)));
+          const g = Math.max(88, Math.min(245, Math.round(166 + sheen * 1.1 + facet)));
+          const b = Math.max(130, Math.min(255, Math.round(210 + sheen + facet * 0.7)));
+          px(x, y, `rgb(${r},${g},${b})`);
+        }
+      }
+    }),
+    1,
+    1,
+    true
+  );
   const minoHideTex = makeDappleTex(['#26130b', '#472315', '#6b3621', '#8a4a30'], 269, 2, 2);
   const minoBronzeTex = makeDappleTex(['#36210c', '#6e471a', '#9c6827', '#cc903b', '#f0ba59'], 271, 1, 1, 5);
   const cyclopsGraniteTex = makeDappleTex(['#2a2d34', '#464a54', '#636875', '#828896'], 277, 2, 2);

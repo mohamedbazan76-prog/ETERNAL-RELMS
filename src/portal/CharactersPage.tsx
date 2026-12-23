@@ -9,6 +9,7 @@ import {
   xpForLevel,
   type EquipSlot,
 } from '../shared/gameData';
+import { getVocationDisplayName } from '../shared/portalCatalog';
 import type { PublicCharacterProfile } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
@@ -84,8 +85,11 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
             setOnlineCount(res.onlineCount || 0);
           }
         })
-        .catch(() => {
-          if (active) setDirectory([]);
+        .catch((err) => {
+          if (active) {
+            setDirectory([]);
+            setError(err instanceof Error ? err.message : 'Unable to load character directory.');
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -118,7 +122,7 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
           title={profile ? profile.name : selectedNameOrId}
           subtitle={
             profile
-              ? `Level ${profile.level} ${VOCATIONS[profile.vocation].name} · ${ZONES[profile.zone]?.name || profile.zone}`
+              ? `Level ${profile.level} ${getVocationDisplayName(profile.vocation)} · ${ZONES[profile.zone]?.name || profile.zone}`
               : 'Public character record on Eldoria'
           }
           rightSlot={
@@ -163,7 +167,7 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
                           {profile.name}
                         </h2>
                         <div className="text-xs text-[#cbbda4]">
-                          Level {profile.level} {VOCATIONS[profile.vocation].name}
+                          Level {profile.level} {getVocationDisplayName(profile.vocation)}
                         </div>
                       </div>
                     </div>
@@ -396,6 +400,10 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
         <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]">
           {loading ? (
             <div className="p-8 text-sm text-slate-400">Loading characters...</div>
+          ) : error ? (
+            <div className="p-8 text-sm text-red-300">
+              {error}
+            </div>
           ) : directory.length === 0 ? (
             <div className="p-8 text-sm text-slate-400">
               No characters found matching your query.
@@ -426,7 +434,7 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
                       <td className="px-4 py-3 text-slate-300">
                         <span className="inline-flex items-center gap-1.5">
                           <VocationGlyph vocation={ch.vocation} className="h-3.5 w-3.5" />
-                          {VOCATIONS[ch.vocation].name}
+                          {getVocationDisplayName(ch.vocation)}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-mono-num font-bold text-[#f6d365]">

@@ -106,6 +106,17 @@ export function computeAdaptiveInterpDelayMs(pingMs: number, jitterMs: number): 
 }
 
 /**
+ * Tight 100-150ms remote entity interpolation delay for crisp multiplayer tracking
+ * across 10-15Hz server ticks while still absorbing typical network jitter.
+ */
+export function computeRemoteInterpDelayMs(pingMs: number, jitterMs: number): number {
+  const safeJitter = Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0;
+  const safePing = Number.isFinite(pingMs) && pingMs > 0 ? pingMs : 0;
+  const target = 108 + safeJitter * 0.35 + (safePing > 90 ? (safePing - 90) * 0.1 : 0);
+  return Math.max(105, Math.min(150, Math.round(target)));
+}
+
+/**
  * Adaptive mid-move prediction deadband so high-latency players never rubber-band
  * backwards against in-flight server snapshots while server stays 100% authoritative.
  */

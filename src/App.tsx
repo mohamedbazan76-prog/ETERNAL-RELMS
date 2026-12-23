@@ -92,6 +92,7 @@ import {
 } from './shared/cloudSyncGuard';
 import { countTotalFoodItems, getFoodStatusLabel } from './shared/foodOps';
 import { applyWorldDeltaPacket, type WorldDeltaPacket } from './shared/aoiSync';
+import { isTargetStillValid, shouldWarnLowFood } from './game/targetGuard';
 import {
   WORLD_NPCS,
   findDigSpotNear,
@@ -177,6 +178,12 @@ import { CharacterEntryOverlay } from './components/CharacterEntryOverlay';
 import type { DrawerTab } from './components/GameDrawers';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { MinimapOverlay } from './components/MinimapOverlay';
+import { GameClockHud } from './components/GameClockHud';
+import { Tactical2DFallback } from './components/Tactical2DFallback';
+import {
+  clampDayNightCycleSeconds,
+  DEFAULT_DAY_NIGHT_CYCLE_SECONDS,
+} from './game/dayNightCycle';
 import { QuestTrackerHUD } from './components/QuestTrackerHUD';
 import { WorldOverlayLayer } from './components/WorldOverlayLayer';
 import { PerfMonitorOverlay } from './components/PerfMonitorOverlay';
@@ -241,6 +248,12 @@ const VocationsIndexPage = lazy(() =>
 );
 const VocationDetailPage = lazy(() =>
   import('./portal/VocationDetailPage').then((m) => ({ default: m.VocationDetailPage }))
+);
+const ForgottenCathedralPage = lazy(() =>
+  import('./portal/LocationPages').then((m) => ({ default: m.ForgottenCathedralPage }))
+);
+const IronfistCampPage = lazy(() =>
+  import('./portal/LocationPages').then((m) => ({ default: m.IronfistCampPage }))
 );
 
 const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
@@ -876,6 +889,9 @@ export default function App() {
   const cloudCharactersRef = useRef<CharacterData[]>([]);
   cloudCharactersRef.current = cloudCharacters;
   const googleLinkPromiseRef = useRef<Promise<void> | null>(null);
+  const pendingGoogleLinkCharsRef = useRef<CharacterData[] | null>(null);
+  const googleLinkRetryCountRef = useRef(0);
+  const [googleLinkRetryNonce, setGoogleLinkRetryNonce] = useState(0);
   const autostartDoneRef = useRef(false);
   const [saveStatus, setSaveStatus] = useState('Guest session');
 
@@ -884,6 +900,9 @@ export default function App() {
     const p = window.location.pathname || '/';
     return p === '' ? '/' : p;
   });
+  const [routeSearch, setRouteSearch] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.search || '' : ''
+  );
   const [realmSummary, setRealmSummary] = useState<RealmSummary | null>(null);
   const [portalAccount, setPortalAccount] = useState<PublicAccount | null>(null);
   const portalAccountRef = useRef<PublicAccount | null>(portalAccount);
@@ -906,6 +925,14 @@ export default function App() {
   const enteredWorldRef = useRef(enteredWorld);
   enteredWorldRef.current = enteredWorld;
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [webglFallback2D, setWebglFallback2D] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('force2d') === '1';
+    }
+    return false;
+  });
+  const [engineRetryNonce, setEngineRetryNonce] = useState(0);
+  const [fallbackBannerDismissed, setFallbackBannerDismissed] = useState(false);
   const [previewVocation, setPreviewVocation] = useState<VocationId>('knight');
   const [previewAppearance, setPreviewAppearance] = useState<CharacterAppearance>(() =>
     getDefaultAppearanceForVocation('knight')
@@ -981,6 +1008,7 @@ export default function App() {
   groupCooldownsRef.current = groupCooldowns;
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
   const serverClockOffsetRef = useRef(0);
+  const [dayNightCycleSec, setDayNightCycleSec] = useState(DEFAULT_DAY_NIGHT_CYCLE_SECONDS);
   const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
   const [npcDialogue, setNpcDialogue] = useState<NpcDialoguePacket | null>(null);
   const [deathSummary, setDeathSummary] = useState<DeathSummary | null>(null);
@@ -997,6 +1025,8 @@ export default function App() {
     return loadHudLayout(detectHudBucket(w, h), w, h);
   });
   const [editHudMode, setEditHudMode] = useState(false);
+  const editHudModeRef = useRef(editHudMode);
+  editHudModeRef.current = editHudMode;
   const [selectedHudId, setSelectedHudId] = useState<HudElementId | null>(null);
   const [potionCooldownUntil, setPotionCooldownUntil] = useState(0);
   const [potionFeedbackMsg, setPotionFeedbackMsg] = useState<{
@@ -1102,8 +1132,12 @@ export default function App() {
   // Overlays & UI Drawers
   const [trackedQuestId, setTrackedQuestId] = useState<string | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab>(null);
+  const activeDrawerRef = useRef<DrawerTab>(activeDrawer);
+  activeDrawerRef.current = activeDrawer;
   const [worldMapOpen, setWorldMapOpen] = useState(false);
   const [activeWalkPath, setActiveWalkPath] = useState<{ x: number; z: number }[]>([]);
+  const activeWalkPathLenRef = useRef(0);
+  activeWalkPathLenRef.current = activeWalkPath.length;
   const [selfTransform, setSelfTransform] = useState<{ x: number; z: number; rotY: number }>({
     x: 3,
     z: 5,
@@ -1267,6 +1301,8 @@ export default function App() {
   const [effectsAutoReduced, setEffectsAutoReduced] = useState<boolean>(false);
   const [autoScaleStage, setAutoScaleStage] = useState<string>('none');
   const [showPerfMonitor, setShowPerfMonitor] = useState<boolean>(() => readInitialPerfMonitor());
+  const showPerfMonitorRef = useRef<boolean>(showPerfMonitor);
+  showPerfMonitorRef.current = showPerfMonitor;
   const [cameraSettings, setCameraSettings] = useState<CameraSettings>(() =>
     readInitialCameraSettings()
   );
@@ -1281,21 +1317,19 @@ export default function App() {
   const soundEnabled = !audioSettings.muted;
 
   const handleUpdateNameplateSettings = useCallback((patch: Partial<NameplateSettings>) => {
-    setNameplateSettings((prev) => {
-      const next = sanitizeNameplateSettings({ ...prev, ...patch });
-      writeNameplateSettings(next);
-      engineRef.current?.setNameplateSettings(next);
-      return next;
-    });
+    const next = sanitizeNameplateSettings({ ...nameplateSettingsRef.current, ...patch });
+    nameplateSettingsRef.current = next;
+    setNameplateSettings(next);
+    writeNameplateSettings(next);
+    engineRef.current?.setNameplateSettings(next);
   }, []);
 
   const handleUpdateCameraSettings = useCallback((patch: Partial<CameraSettings>) => {
-    setCameraSettings((prev) => {
-      const next = sanitizeCameraSettings({ ...prev, ...patch });
-      writeCameraSettings(next);
-      engineRef.current?.applyCameraSettings(next);
-      return next;
-    });
+    const next = sanitizeCameraSettings({ ...cameraSettingsRef.current, ...patch });
+    cameraSettingsRef.current = next;
+    setCameraSettings(next);
+    writeCameraSettings(next);
+    engineRef.current?.applyCameraSettings(next);
   }, []);
 
   const handleResetCameraDefaults = useCallback(() => {
@@ -1332,7 +1366,9 @@ export default function App() {
           lastTransformRef.current = { x, z, rotY };
           setSelfTransform({ x, z, rotY });
         }
-        setActiveWalkPath((p) => (p.length > 0 ? [] : p));
+        if (activeWalkPathLenRef.current > 0) {
+          setActiveWalkPath([]);
+        }
       }
       sendWs(seq !== undefined ? { type: 'move', x, z, rotY, moving, seq } : { type: 'move', x, z, rotY, moving });
     },
@@ -1390,7 +1426,7 @@ export default function App() {
   });
 
   // 1. Lazily mount Three.js 3D Engine ONLY when entering /play or the 3D world (never on website portal "/")
-  const needs3dEngine = viewMode === 'game' || enteredWorld;
+  const needs3dEngine = (viewMode === 'game' || enteredWorld) && !webglFallback2D;
   useEffect(() => {
     if (!needs3dEngine) return;
     if (engineRef.current) return;
@@ -1398,13 +1434,62 @@ export default function App() {
     if (!el) return;
 
     let cancelled = false;
+    let firstFrameReceived = false;
     let engine: GameEngine | null = null;
     let unsubEffects: (() => void) | null = null;
     let unsubAutoQuality: (() => void) | null = null;
 
+    const clearWatchdog = () => {
+      if (initWatchdogTimer !== null) {
+        window.clearTimeout(initWatchdogTimer);
+        initWatchdogTimer = null;
+      }
+    };
+
+    const trigger2DFallback = (reason: string) => {
+      if (cancelled || firstFrameReceived) return;
+      cancelled = true;
+      clearWatchdog();
+      unsubEffects?.();
+      unsubAutoQuality?.();
+      unsubEffects = null;
+      unsubAutoQuality = null;
+      if (engine) {
+        try {
+          engine.dispose();
+        } catch {
+          // ignore dispose failures from stalled WebGL
+        }
+        if ((window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine === engine) {
+          delete (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine;
+        }
+        engine = null;
+      }
+      engineRef.current = null;
+      setEngineError(reason);
+      setFallbackBannerDismissed(false);
+      setWebglFallback2D(true);
+    };
+
+    let initWatchdogTimer: number | null = window.setTimeout(() => {
+      if (!cancelled && !firstFrameReceived) {
+        console.warn('WebGL 3D startup exceeded 8s timeout; switching to 2D Tactical Fallback.');
+        trigger2DFallback('3D WebGL initialization timed out; running lightweight 2D tactical mode.');
+      }
+    }, 8000);
+
     void import('./game/GameEngine')
-      .then(({ GameEngine }) => {
+      .then(async ({ GameEngine }) => {
+        // Yield 1 animation frame so UI / HUD / Entry screen paints cleanly before WebGL setup
+        await new Promise<void>((resolve) => {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => resolve());
+          } else {
+            window.setTimeout(resolve, 16);
+          }
+        });
         if (cancelled || !canvasMountRef.current) return;
+
         engine = new GameEngine(
           canvasMountRef.current,
           {
@@ -1413,12 +1498,24 @@ export default function App() {
             onSelectEntity: (type, id, startAttack) =>
               callbacksRef.current.onSelectEntity(type, id, startAttack),
             onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
+            onFirstFrameRendered: () => {
+              firstFrameReceived = true;
+              clearWatchdog();
+              if (!cancelled) {
+                setEngineError(null);
+              }
+            },
           },
           initialQualityRef.current,
           initialEffectsQualityRef.current,
           initialFpsCapRef.current,
           initialCinematicRenderingRef.current
         );
+        if (cancelled) {
+          engine.dispose();
+          engine = null;
+          return;
+        }
         engineRef.current = engine;
         engine.setLatencyProvider(() => getRtClient().getLatencySnapshot());
         (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine = engine;
@@ -1464,22 +1561,23 @@ export default function App() {
         unsubAutoQuality = engine.subscribeAutoQuality((state) => {
           setGraphicsQuality(state.quality);
           setEffectsQuality(state.effectsQuality);
-          setEffectsAutoReduced(false);
-          setAutoScaleStage('none');
+          setEffectsAutoReduced(state.effectsAutoReduced);
+          setAutoScaleStage(state.stage);
         });
       })
       .catch((err) => {
         if (cancelled) return;
-        console.error('Failed to initialize 3D engine:', err);
-        setEngineError(
+        console.error('Failed to initialize 3D engine; switching to 2D Tactical Fallback:', err);
+        trigger2DFallback(
           err instanceof Error
             ? err.message
-            : 'WebGL 3D graphics context could not be initialized on this device.'
+            : 'WebGL 3D graphics unavailable on this device; running 2D tactical mode.'
         );
       });
 
     return () => {
       cancelled = true;
+      clearWatchdog();
       unsubEffects?.();
       unsubAutoQuality?.();
       if (engine) {
@@ -1492,7 +1590,7 @@ export default function App() {
     };
     // Mount 3D renderer lazily when user visits /play or enters the world; keep instance alive across play session
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needs3dEngine]);
+  }, [needs3dEngine, engineRetryNonce]);
 
   // Sync live 3D Showcase Preview Hero when on character selection screen
   useEffect(() => {
@@ -1517,11 +1615,15 @@ export default function App() {
 
   const navigateTo = useCallback((path: string) => {
     const normalized = path.startsWith('/') ? path : `/${path}`;
-    if (window.location.pathname !== normalized) {
+    const qIdx = normalized.indexOf('?');
+    const pathnameOnly = qIdx >= 0 ? normalized.slice(0, qIdx) || '/' : normalized;
+    const searchOnly = qIdx >= 0 ? normalized.slice(qIdx) : '';
+    if (`${window.location.pathname}${window.location.search}` !== normalized) {
       window.history.pushState({}, '', normalized);
     }
-    setRoutePath(normalized);
-    if (normalized === '/play') {
+    setRoutePath(pathnameOnly);
+    setRouteSearch(searchOnly);
+    if (pathnameOnly === '/play') {
       setViewMode('game');
     } else {
       setViewMode('website');
@@ -1533,6 +1635,7 @@ export default function App() {
     const onPopState = () => {
       const next = window.location.pathname || '/';
       setRoutePath(next);
+      setRouteSearch(window.location.search || '');
       setViewMode(next === '/play' ? 'game' : 'website');
     };
     window.addEventListener('popstate', onPopState);
@@ -1554,16 +1657,29 @@ export default function App() {
         const sess = await portalApi.getSession();
         if (sess.authenticated && sess.account) {
           if (sess.token) setPortalAuthToken(sess.token);
+          portalAccountRef.current = sess.account;
           setPortalAccount(sess.account);
           setPortalCharacters(sess.characters || []);
+          return;
+        }
+        if (userRef.current) {
+          const idToken = await userRef.current.getIdToken();
+          const linked = await portalApi.linkGoogleToken(idToken, cloudCharactersRef.current);
+          setPortalAuthToken(linked.token);
+          portalAccountRef.current = linked.account;
+          setPortalAccount(linked.account);
+          setPortalCharacters(linked.characters || []);
+          pendingGoogleLinkCharsRef.current = null;
+          googleLinkRetryCountRef.current = 0;
         }
         return;
       }
       const res = await portalApi.getAccountMe();
+      portalAccountRef.current = res.account;
       setPortalAccount(res.account);
       setPortalCharacters(res.characters || []);
     } catch {
-      // token may have expired
+      // token may have expired or transient network issue
     }
   }, []);
 
@@ -1699,11 +1815,14 @@ export default function App() {
             const idToken = await u.getIdToken();
             const linked = await portalApi.linkGoogleToken(idToken, cloudChars);
             setPortalAuthToken(linked.token);
+            portalAccountRef.current = linked.account;
             setPortalAccount(linked.account);
             setPortalCharacters(linked.characters || []);
             pendingGoogleLinkCharsRef.current = null;
+            googleLinkRetryCountRef.current = 0;
           } catch (err) {
             pendingGoogleLinkCharsRef.current = cloudChars;
+            setGoogleLinkRetryNonce((n) => n + 1);
             console.warn('Portal link sync deferred:', err instanceof Error ? err.message : err);
           } finally {
             if (linkTask && googleLinkPromiseRef.current === linkTask) {
@@ -1717,6 +1836,7 @@ export default function App() {
         clearCloudRetryTimer();
         pendingCloudSaveRef.current = null;
         pendingGoogleLinkCharsRef.current = null;
+        googleLinkRetryCountRef.current = 0;
         googleLinkPromiseRef.current = null;
         sessionConfirmedCloudSeqRef.current.clear();
         lastSavedFingerprintRef.current.clear();
@@ -1731,28 +1851,38 @@ export default function App() {
     return unsub;
   }, [clearCloudRetryTimer, saveCharacterCloudWithBackup]);
 
-  const pendingGoogleLinkCharsRef = useRef<CharacterData[] | null>(null);
   useEffect(() => {
-    if (!wsConnected || !user || portalAccount || !pendingGoogleLinkCharsRef.current) return;
+    if (!user || portalAccount || !pendingGoogleLinkCharsRef.current) return;
+    const attempt = googleLinkRetryCountRef.current;
+    if (attempt >= 6) return;
+    const delayMs = wsConnected ? 250 : Math.min(20000, 1500 * Math.pow(2, attempt));
     let cancelled = false;
-    const chars = pendingGoogleLinkCharsRef.current;
-    void user
-      .getIdToken()
-      .then((idToken) => portalApi.linkGoogleToken(idToken, chars))
-      .then((linked) => {
-        if (cancelled) return;
-        setPortalAuthToken(linked.token);
-        setPortalAccount(linked.account);
-        setPortalCharacters(linked.characters || []);
-        pendingGoogleLinkCharsRef.current = null;
-      })
-      .catch(() => {
-        // remain gracefully deferred until next reconnect or refresh
-      });
+    const timer = window.setTimeout(() => {
+      if (cancelled || !pendingGoogleLinkCharsRef.current) return;
+      const chars = pendingGoogleLinkCharsRef.current;
+      void user
+        .getIdToken()
+        .then((idToken) => portalApi.linkGoogleToken(idToken, chars))
+        .then((linked) => {
+          if (cancelled) return;
+          setPortalAuthToken(linked.token);
+          portalAccountRef.current = linked.account;
+          setPortalAccount(linked.account);
+          setPortalCharacters(linked.characters || []);
+          pendingGoogleLinkCharsRef.current = null;
+          googleLinkRetryCountRef.current = 0;
+        })
+        .catch(() => {
+          if (cancelled) return;
+          googleLinkRetryCountRef.current = attempt + 1;
+          setGoogleLinkRetryNonce((n) => n + 1);
+        });
+    }, delayMs);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [wsConnected, user, portalAccount]);
+  }, [wsConnected, user, portalAccount, googleLinkRetryNonce]);
 
   // 3. Connect to Authoritative Node.js Multiplayer Server (Compressed WS + Automatic HTTP Wi-Fi Fallback + AOI Delta Sync)
   const connectMultiplayer = useCallback(
@@ -1932,6 +2062,12 @@ export default function App() {
               const nextOffset = msg.serverTime - Date.now();
               serverClockOffsetRef.current = nextOffset;
               setServerClockOffsetMs(nextOffset);
+              engineRef.current?.setServerClockOffsetMs(nextOffset);
+            }
+            if (typeof msg.dayNightCycleSeconds === 'number' && Number.isFinite(msg.dayNightCycleSeconds)) {
+              const nextCycle = clampDayNightCycleSeconds(msg.dayNightCycleSeconds);
+              setDayNightCycleSec(nextCycle);
+              engineRef.current?.setDayNightCycleSeconds(nextCycle);
             }
             if (msg.cooldowns) {
               setSpellCooldowns(msg.cooldowns.spells || {});
@@ -1991,6 +2127,7 @@ export default function App() {
               if (Math.abs(nextOffset - serverClockOffsetRef.current) > 250) {
                 serverClockOffsetRef.current = nextOffset;
                 setServerClockOffsetMs(nextOffset);
+                engineRef.current?.setServerClockOffsetMs(nextOffset);
               }
             }
             const merged = applyWorldDeltaPacket(
@@ -2098,6 +2235,7 @@ export default function App() {
           if (Math.abs(nextOffset - serverClockOffsetRef.current) > 150) {
             serverClockOffsetRef.current = nextOffset;
             setServerClockOffsetMs(nextOffset);
+            engineRef.current?.setServerClockOffsetMs(nextOffset);
           }
         }
         if (msg.cooldowns) {
@@ -2218,10 +2356,18 @@ export default function App() {
           const resolvers = pendingSaveAckResolversRef.current.splice(0);
           for (const resolveAck of resolvers) resolveAck();
         }
-        const savedAtTs = typeof msg.savedAt === 'number' ? msg.savedAt : Date.now();
-        setSaveStatus(
-          `Saved ${new Date(savedAtTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-        );
+        if (msg.ok === false) {
+          setSaveStatus(
+            typeof msg.error === 'string' && msg.error.trim()
+              ? `Save error: ${msg.error}`
+              : 'Save retry needed'
+          );
+        } else {
+          const savedAtTs = typeof msg.savedAt === 'number' ? msg.savedAt : Date.now();
+          setSaveStatus(
+            `Saved ${new Date(savedAtTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          );
+        }
       } else if (msg.type === 'logout_approved') {
         const aid = typeof msg.actionId === 'string' ? msg.actionId : '';
         const resolver = pendingLogoutRef.current.get(aid);
@@ -2450,8 +2596,9 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [user, enteredWorld, persistToCloud]);
 
-  // Immediate debounced Firestore save whenever quest state changes (only after WS init)
+  // Immediate debounced Firestore save whenever quest, level, wealth, or gear state changes (only after WS init)
   const questsFingerprint = useMemo(() => JSON.stringify(character.quests), [character.quests]);
+  const equipmentFingerprint = useMemo(() => JSON.stringify(character.equipment), [character.equipment]);
   useEffect(() => {
     if (!user || !enteredWorld) return;
     if (!authoritativeCharIdRef.current || authoritativeCharIdRef.current !== character.id) return;
@@ -2459,7 +2606,17 @@ export default function App() {
       void persistToCloud();
     }, 650);
     return () => window.clearTimeout(t);
-  }, [questsFingerprint, user, enteredWorld, character.id, persistToCloud]);
+  }, [
+    questsFingerprint,
+    equipmentFingerprint,
+    character.level,
+    character.gold,
+    character.bankGold,
+    user,
+    enteredWorld,
+    character.id,
+    persistToCloud,
+  ]);
 
   // Flush character progress to authoritative server on tab close / pagehide / background
   useEffect(() => {
@@ -2532,28 +2689,39 @@ export default function App() {
     connectMultiplayer(saved.character, saved.playerId);
   }, [authLoading, user, portalAccount, routePath, enteredWorld, connectMultiplayer]);
 
-  const ensureGooglePortalLinked = useCallback(async (seedChars?: CharacterData[]) => {
-    const activeUser = userRef.current;
-    if (!activeUser) return;
-    if (googleLinkPromiseRef.current) {
-      await googleLinkPromiseRef.current.catch(() => null);
-    }
-    if (!portalAccountRef.current || !getPortalAuthToken()) {
-      try {
-        const idToken = await activeUser.getIdToken();
-        const linked = await portalApi.linkGoogleToken(
-          idToken,
-          seedChars ?? cloudCharactersRef.current
-        );
-        setPortalAuthToken(linked.token);
-        setPortalAccount(linked.account);
-        setPortalCharacters(linked.characters || []);
-        portalAccountRef.current = linked.account;
-      } catch {
-        // remain resilient if offline
+  const ensureGooglePortalLinked = useCallback(
+    async (seedChars?: CharacterData[]): Promise<{ ok: boolean; error?: string }> => {
+      const activeUser = userRef.current;
+      if (!activeUser) return { ok: true };
+      if (googleLinkPromiseRef.current) {
+        await googleLinkPromiseRef.current.catch(() => null);
       }
-    }
-  }, []);
+      if (!portalAccountRef.current || !getPortalAuthToken()) {
+        try {
+          const idToken = await activeUser.getIdToken(true);
+          const linked = await portalApi.linkGoogleToken(
+            idToken,
+            seedChars ?? cloudCharactersRef.current
+          );
+          setPortalAuthToken(linked.token);
+          setPortalAccount(linked.account);
+          setPortalCharacters(linked.characters || []);
+          portalAccountRef.current = linked.account;
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Unable to link your Google account with the game server. Please retry.',
+          };
+        }
+      }
+      return { ok: true };
+    },
+    []
+  );
 
   // Enter World handler
   const handleEnterWorld = useCallback(async (
@@ -2566,11 +2734,22 @@ export default function App() {
     authoritativeCharIdRef.current = null;
     const activeUser = userRef.current;
     if (activeUser && (!portalAccountRef.current || !getPortalAuthToken())) {
-      await ensureGooglePortalLinked();
+      const linkRes = await ensureGooglePortalLinked();
+      if (!linkRes.ok || !portalAccountRef.current || !getPortalAuthToken()) {
+        setAuthError(
+          linkRes.error ||
+            'Your permanent Google account could not be verified with the server. Please retry before entering Eldoria.'
+        );
+        return;
+      }
     }
     const activePortal = portalAccountRef.current;
 
     if (useSaved && savedCharacter) {
+      if (activeUser && !activePortal) {
+        setAuthError('Please wait for your Google account to finish linking before entering Eldoria.');
+        return;
+      }
       const uid = savedCharacter.id || activeUser?.uid || `guest_${Math.random().toString(36).slice(2, 10)}`;
       const chosenChar: CharacterData = {
         ...savedCharacter,
@@ -2579,7 +2758,16 @@ export default function App() {
         appearance: sanitizeAppearance(appearance ?? savedCharacter.appearance, savedCharacter.vocation),
       };
       if (activePortal && getPortalAuthToken()) {
-        await portalApi.syncCloudCharacters([chosenChar]).catch(() => null);
+        try {
+          await portalApi.syncCloudCharacters([chosenChar]);
+        } catch (err) {
+          setAuthError(
+            `Could not synchronize character "${chosenChar.name}" with the server: ${
+              err instanceof Error ? err.message : 'network error'
+            }. Please retry.`
+          );
+          return;
+        }
       }
       setCharacter(chosenChar);
       setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
@@ -2603,6 +2791,26 @@ export default function App() {
         });
         setPortalCharacters(created.characters || []);
         const newChar = created.character;
+        if (
+          activeUser &&
+          isCloudSyncableCharacterId(newChar.id, activeUser.uid, activeUser.email, activeUser.emailVerified)
+        ) {
+          setSaveStatus('Confirming cloud save...');
+          const cloudOk = await saveCharacterCloudWithBackup(activeUser.uid, newChar, newChar.id, {
+            allowNew: true,
+          });
+          if (cloudOk) {
+            const confirmedSeq = Math.max(
+              sessionConfirmedCloudSeqRef.current.get(newChar.id) ?? 0,
+              getConfirmedCloudSaveSeq(newChar.id)
+            );
+            const syncedNewChar = mergeSessionSaveSeq(newChar, confirmedSeq);
+            setCloudCharacters((prev) => [syncedNewChar, ...prev.filter((c) => c.id !== newChar.id)]);
+            if (!savedCharacter) setSavedCharacter(syncedNewChar);
+          } else {
+            setSaveStatus('Saved on server — retrying cloud backup...');
+          }
+        }
         setCharacter(newChar);
         setSelfTransform({ x: newChar.posX, z: newChar.posZ, rotY: 0 });
         setActiveWalkPath([]);
@@ -2612,41 +2820,17 @@ export default function App() {
         navigateTo('/play');
         setEnteredWorld(true);
         connectMultiplayer(newChar, newChar.id);
-        if (
-          activeUser &&
-          isCloudSyncableCharacterId(newChar.id, activeUser.uid, activeUser.email, activeUser.emailVerified)
-        ) {
-          void saveCharacterCloudWithBackup(activeUser.uid, newChar, newChar.id, {
-            allowNew: true,
-          }).then((ok) => {
-            if (ok) {
-              setCloudCharacters((prev) => [newChar, ...prev.filter((c) => c.id !== newChar.id)]);
-              if (!savedCharacter) setSavedCharacter(newChar);
-            }
-          });
-        }
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Could not create character.');
       }
       return;
     }
 
+    // Never fall back to Guest if a Google/Firebase user is authenticated
     if (activeUser) {
-      const uid = savedCharacter ? `ch_${Math.random().toString(36).slice(2, 10)}` : activeUser.uid;
-      const chosenChar = createStarterCharacter(uid, name, vocation, appearance);
-      chosenChar.ownerUid = activeUser.uid;
-      setCharacter(chosenChar);
-      setSelfTransform({ x: chosenChar.posX, z: chosenChar.posZ, rotY: 0 });
-      setActiveWalkPath([]);
-      setSelfId(uid);
-      selfIdRef.current = uid;
-      setTrackedQuestId(readTrackedQuest(uid));
-      navigateTo('/play');
-      setEnteredWorld(true);
-      connectMultiplayer(chosenChar, uid);
-      if (isCloudSyncableCharacterId(uid, activeUser.uid, activeUser.email, activeUser.emailVerified)) {
-        void saveCharacterCloudWithBackup(activeUser.uid, chosenChar, uid, { allowNew: true });
-      }
+      setAuthError(
+        'Permanent account linking is required before entering Eldoria with Google Sign-In. Please retry.'
+      );
       return;
     }
 
@@ -2673,10 +2857,26 @@ export default function App() {
       setAuthError(null);
       authoritativeCharIdRef.current = null;
       if (userRef.current && (!portalAccountRef.current || !getPortalAuthToken())) {
-        await ensureGooglePortalLinked(cloudMatch ? [cloudMatch] : undefined);
+        const linkRes = await ensureGooglePortalLinked(cloudMatch ? [cloudMatch] : undefined);
+        if (!linkRes.ok || !portalAccountRef.current || !getPortalAuthToken()) {
+          setAuthError(
+            linkRes.error ||
+              'Unable to verify your permanent Google account with the server. Please retry before entering Eldoria.'
+          );
+          return;
+        }
       }
       if (cloudMatch && portalAccountRef.current && getPortalAuthToken()) {
-        await portalApi.syncCloudCharacters([cloudMatch]).catch(() => null);
+        try {
+          await portalApi.syncCloudCharacters([cloudMatch]);
+        } catch (err) {
+          setAuthError(
+            `Cloud sync failed for "${cloudMatch.name}": ${
+              err instanceof Error ? err.message : 'network error'
+            }. Please retry.`
+          );
+          return;
+        }
       }
       const initialChar: CharacterData = cloudMatch
         ? {
@@ -2802,12 +3002,13 @@ export default function App() {
     [selfTransform.x, selfTransform.z, playerFloor]
   );
 
-  // Selected Target Info
+  // Selected Target Info (strictly floor- and range-validated)
   const targetInfo = useMemo(() => {
     if (!targetId) return null;
+    const playerCtx = { floor: playerFloor, x: character.posX, z: character.posZ };
     if (targetKind === 'monster') {
       const m = monsters.find((x) => x.id === targetId && x.state !== 'dead');
-      if (!m) return null;
+      if (!m || !isTargetStillValid(m, playerCtx)) return null;
       return {
         name: m.name,
         level: m.level,
@@ -2820,7 +3021,7 @@ export default function App() {
     }
     if (targetKind === 'player') {
       const p = onlinePlayers.find((x) => x.id === targetId);
-      if (!p) return null;
+      if (!p || !isTargetStillValid(p, playerCtx)) return null;
       return {
         name: p.name,
         level: p.level,
@@ -2832,7 +3033,7 @@ export default function App() {
       };
     }
     return null;
-  }, [targetId, targetKind, monsters, onlinePlayers, character.posX, character.posZ]);
+  }, [targetId, targetKind, monsters, onlinePlayers, playerFloor, character.posX, character.posZ]);
 
   // Target Next Living Monster helper (floor-scoped)
   const targetNearestMonster = useCallback(() => {
@@ -2916,6 +3117,23 @@ export default function App() {
     engineRef.current?.setTargetId(null);
     sendWs({ type: 'clear_target' });
   }, [sendWs]);
+
+  // Automatically drop stale locked targets when changing floors, teleporting far away, or after death
+  useEffect(() => {
+    if (!targetId || !enteredWorld) return;
+    const playerCtx = { floor: playerFloor, x: character.posX, z: character.posZ };
+    if (targetKind === 'monster') {
+      const m = monsters.find((x) => x.id === targetId);
+      if (m && !isTargetStillValid(m, playerCtx)) {
+        clearTarget();
+      }
+    } else if (targetKind === 'player') {
+      const p = onlinePlayers.find((x) => x.id === targetId);
+      if (p && !isTargetStillValid(p, playerCtx)) {
+        clearTarget();
+      }
+    }
+  }, [targetId, targetKind, enteredWorld, monsters, onlinePlayers, playerFloor, character.posX, character.posZ, clearTarget]);
 
   const handleMapWalk = useCallback(
     (x: number, z: number) => {
@@ -3182,10 +3400,10 @@ export default function App() {
   }, []);
 
   const handleToggleEditHud = useCallback(() => {
-    setEditHudMode((prev) => {
-      if (prev) setSelectedHudId(null);
-      return !prev;
-    });
+    const next = !editHudModeRef.current;
+    editHudModeRef.current = next;
+    if (!next) setSelectedHudId(null);
+    setEditHudMode(next);
   }, []);
 
   const handleUseQuickPotion = useCallback(
@@ -3283,34 +3501,33 @@ export default function App() {
   const handleOpenBag = useCallback(() => openDrawerWindow('backpack'), [openDrawerWindow]);
   const handleOpenQuestLog = useCallback(() => openDrawerWindow('quests'), [openDrawerWindow]);
   const handleCloseDrawer = useCallback(() => {
-    setActiveDrawer((prev) => {
-      if (prev) {
-        const winId = TAB_TO_WINDOW_ID[prev];
-        setHudLayout((layoutPrev) => {
-          const cur = layoutPrev.items[winId];
-          if (!cur) return layoutPrev;
-          return {
-            ...layoutPrev,
-            items: {
-              ...layoutPrev.items,
-              [winId]: { ...cur, open: false },
-            },
-          };
-        });
-      }
-      return null;
-    });
+    const prev = activeDrawerRef.current;
+    activeDrawerRef.current = null;
+    setActiveDrawer(null);
+    if (prev) {
+      const winId = TAB_TO_WINDOW_ID[prev];
+      setHudLayout((layoutPrev) => {
+        const cur = layoutPrev.items[winId];
+        if (!cur) return layoutPrev;
+        return {
+          ...layoutPrev,
+          items: {
+            ...layoutPrev.items,
+            [winId]: { ...cur, open: false },
+          },
+        };
+      });
+    }
   }, []);
   const handleTogglePerfMonitor = useCallback(() => {
-    setShowPerfMonitor((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(PERF_MONITOR_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    const next = !showPerfMonitorRef.current;
+    showPerfMonitorRef.current = next;
+    setShowPerfMonitor(next);
+    try {
+      window.localStorage.setItem(PERF_MONITOR_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
   }, []);
   const handleToggleBattleList = useCallback(() => {
     setBattleListOpen((v) => !v);
@@ -3556,12 +3773,11 @@ export default function App() {
   }, []);
 
   const handleUpdateManualGraphics = useCallback((patch: Partial<ManualGraphicsSettings>) => {
-    setManualGraphics((prev) => {
-      const next = sanitizeManualGraphicsSettings({ ...prev, ...patch });
-      writeManualGraphicsSettings(next);
-      engineRef.current?.applyManualGraphicsSettings(next);
-      return next;
-    });
+    const next = sanitizeManualGraphicsSettings({ ...manualGraphicsRef.current, ...patch });
+    manualGraphicsRef.current = next;
+    setManualGraphics(next);
+    writeManualGraphicsSettings(next);
+    engineRef.current?.applyManualGraphicsSettings(next);
   }, []);
 
   const handleEnableLowGraphics = useCallback(() => {
@@ -3715,6 +3931,20 @@ export default function App() {
   );
   const foodPct = Math.max(0, Math.min(100, (liveFeedSeconds / MAX_FEED_SECONDS) * 100));
   const foodStatus = getFoodStatusLabel(liveFeedSeconds);
+  const isLowFoodWarning = shouldWarnLowFood(liveFeedSeconds, 60);
+  const lowFoodWarnedRef = useRef(false);
+  useEffect(() => {
+    if (!enteredWorld) return;
+    if (isLowFoodWarning && !lowFoodWarnedRef.current) {
+      lowFoodWarnedRef.current = true;
+      setPotionFeedbackMsg({
+        text: `Low Food — ${formatFeedDuration(liveFeedSeconds)} left. Eat soon to keep regenerating!`,
+        kind: 'info',
+      });
+    } else if (liveFeedSeconds > 60) {
+      lowFoodWarnedRef.current = false;
+    }
+  }, [enteredWorld, isLowFoodWarning, liveFeedSeconds]);
   const totalFoodCount = useMemo(
     () => countTotalFoodItems(character.backpack),
     [character.backpack]
@@ -3729,7 +3959,7 @@ export default function App() {
 
   const renderPortalRoute = () => {
     if (routePath === '/news') {
-      return <NewsPage />;
+      return <NewsPage onNavigate={navigateTo} />;
     }
     if (routePath === '/register') {
       return (
@@ -3799,6 +4029,22 @@ export default function App() {
         />
       );
     }
+    if (routePath === '/locations/forgotten-cathedral') {
+      return (
+        <ForgottenCathedralPage
+          onNavigate={navigateTo}
+          onPlayNow={() => navigateTo('/play')}
+        />
+      );
+    }
+    if (routePath === '/locations/ironfist-camp') {
+      return (
+        <IronfistCampPage
+          onNavigate={navigateTo}
+          onPlayNow={() => navigateTo('/play')}
+        />
+      );
+    }
     if (routePath === '/vocations') {
       return <VocationsIndexPage onNavigate={navigateTo} />;
     }
@@ -3829,10 +4075,11 @@ export default function App() {
       return <CreaturesPage onNavigate={navigateTo} />;
     }
     if (routePath === '/items') {
-      return <ItemsPage />;
+      const qParam = new URLSearchParams(routeSearch).get('q') || '';
+      return <ItemsPage initialQuery={qParam} onNavigate={navigateTo} />;
     }
     if (routePath === '/quests') {
-      return <QuestsPage accountCharacters={portalCharacters} />;
+      return <QuestsPage accountCharacters={portalCharacters} onNavigate={navigateTo} />;
     }
     if (routePath === '/support') {
       return <SupportPage account={portalAccount} onNavigate={navigateTo} />;
@@ -3878,23 +4125,83 @@ export default function App() {
       {/* Isolated Full-Bleed Three.js 3D Canvas Container */}
       <div
         ref={canvasMountRef}
-        className={showingWebsite ? 'fixed inset-0 z-0 h-full w-full pointer-events-none opacity-0' : 'fixed inset-0 z-0 h-full w-full'}
+        className={
+          showingWebsite || webglFallback2D
+            ? 'fixed inset-0 z-0 h-full w-full pointer-events-none opacity-0'
+            : 'fixed inset-0 z-0 h-full w-full'
+        }
       />
 
-      {engineError && !showingWebsite && (
+      {/* Playable 2D Tactical Canvas Fallback when WebGL is slow or unavailable */}
+      {webglFallback2D && !showingWebsite && (
+        <Tactical2DFallback
+          enteredWorld={enteredWorld}
+          selfId={selfId}
+          playerX={selfTransform.x}
+          playerZ={selfTransform.z}
+          playerRotY={selfTransform.rotY}
+          playerFloor={playerFloor}
+          playerName={character.name}
+          playerHp={character.hp}
+          playerMaxHp={character.maxHp}
+          players={onlinePlayers}
+          monsters={monsters}
+          lootBags={lootBags}
+          targetId={targetId}
+          activeWalkPath={activeWalkPath}
+          serverClockOffsetMs={serverClockOffsetMs}
+          dayNightCycleSeconds={dayNightCycleSec}
+          onMove={(x, z, rotY, moving, seq) =>
+            callbacksRef.current.onMove(x, z, rotY, moving, seq)
+          }
+          onGroundClick={(x, z) => callbacksRef.current.onGroundClick(x, z)}
+          onSelectEntity={(type, id, startAttack) =>
+            callbacksRef.current.onSelectEntity(type, id, startAttack)
+          }
+        />
+      )}
+
+      {(webglFallback2D || engineError) && !showingWebsite && !fallbackBannerDismissed && (
         <div
-          role="alert"
-          className="fixed inset-x-4 top-4 z-50 mx-auto max-w-md rounded-xl border border-red-500/60 bg-[#1c0f13] px-4 py-3 text-xs text-red-100 shadow-2xl"
+          role="status"
+          data-testid="webgl-fallback-banner"
+          className="fixed inset-x-4 top-3 z-50 mx-auto flex max-w-lg items-center justify-between gap-3 rounded-lg border border-amber-500/50 bg-[#17120c]/90 px-3.5 py-2 text-xs text-amber-100 shadow-xl backdrop-blur"
         >
-          <div className="font-bold text-red-300">3D Renderer Unavailable</div>
-          <p className="mt-1 text-red-200/90">{engineError}</p>
+          <div className="min-w-0">
+            <span className="font-semibold text-amber-300">2D Tactical Mode</span>
+            <span className="ml-2 text-amber-100/85">
+              {engineError || '3D WebGL paused on slow graphics; game remains playable.'}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEngineError(null);
+                setFallbackBannerDismissed(false);
+                setWebglFallback2D(false);
+                setEngineRetryNonce((n) => n + 1);
+              }}
+              className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30"
+            >
+              Retry 3D
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss renderer notice"
+              onClick={() => setFallbackBannerDismissed(true)}
+              className="rounded p-0.5 text-amber-200/70 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
       <OfflineIndicator />
 
       {/* Isolated 2D Projected Nameplates, Combat Floaters & Quest Arrows (decoupled from App state) */}
-      <WorldOverlayLayer engineRef={engineRef} active={enteredWorld} />
+      <WorldOverlayLayer engineRef={engineRef} active={enteredWorld && !webglFallback2D} />
 
       {/* Optional Lightweight Performance Monitor Overlay (F3 or Config drawer) */}
       <PerfMonitorOverlay
@@ -4211,7 +4518,11 @@ export default function App() {
               <div
                 {...makeLiveDragHandlers('food_bar', hudLayout.items.food_bar)}
                 className={`touch-none flex items-center gap-1 rounded-md border bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing ${
-                  liveFeedSeconds <= 0 ? 'border-amber-600/80' : 'border-emerald-900/75'
+                  liveFeedSeconds <= 0
+                    ? 'border-amber-600/80'
+                    : isLowFoodWarning
+                    ? 'border-amber-400/95 ring-1 ring-amber-400/50'
+                    : 'border-emerald-900/75'
                 }`}
               >
                 <GripVertical className="h-3 w-3 shrink-0 text-amber-400/75" />
@@ -4220,6 +4531,8 @@ export default function App() {
                     className={`h-full transition-all duration-200 ${
                       liveFeedSeconds <= 0
                         ? 'bg-slate-800/70'
+                        : isLowFoodWarning
+                        ? 'bg-gradient-to-r from-[#dc2626] to-[#f59e0b]'
                         : liveFeedSeconds >= MAX_FEED_SECONDS - 120
                         ? 'bg-gradient-to-r from-[#047857] to-[#10b981]'
                         : 'bg-gradient-to-r from-[#b45309] to-[#f59e0b]'
@@ -4230,7 +4543,11 @@ export default function App() {
                     <span className="flex items-center gap-1 truncate">
                       <Utensils className="h-2.5 w-2.5 shrink-0 text-amber-200" />
                       <span data-testid="hud-food-status">
-                        {liveFeedSeconds <= 0 ? 'Hungry (No Regen)' : foodStatus}
+                        {liveFeedSeconds <= 0
+                          ? 'Hungry (No Regen)'
+                          : isLowFoodWarning
+                          ? 'Low Food!'
+                          : foodStatus}
                       </span>
                     </span>
                     <span data-testid="hud-food-timer" className="tabular-nums text-amber-100">
@@ -4366,7 +4683,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
-                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[390px] lg:max-w-none cursor-grab active:cursor-grabbing"
+                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[424px] lg:max-w-none cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
                 <div className="grid grid-cols-7 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
@@ -4585,7 +4902,24 @@ export default function App() {
             onSelect={setSelectedHudId}
             onBringToFront={handleBringToFront}
             onUpdateLayout={handleUpdateHudLayout}
+            serverClockOffsetMs={serverClockOffsetMs}
+            dayNightCycleSec={dayNightCycleSec}
           />
+
+          {/* 7b. STANDALONE DRAGGABLE & HIDEABLE DAY/NIGHT HUD CLOCK */}
+          {hudLayout.items.game_clock && (
+            <GameClockHud
+              serverClockOffsetMs={serverClockOffsetMs}
+              dayNightCycleSeconds={dayNightCycleSec}
+              isUnderground={playerFloor < 0}
+              layout={hudLayout.items.game_clock}
+              editMode={editHudMode}
+              selected={selectedHudId === 'game_clock'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+            />
+          )}
 
           {/* 8. DRAGGABLE & COLLAPSIBLE QUEST TRACKER */}
           <QuestTrackerHUD
@@ -5246,9 +5580,16 @@ export default function App() {
                 soundEngine.playShopCoin();
                 sendWs({ type: 'shop_buy', itemId, qty });
               }}
-              onSellItem={(uid) => {
+              onSellItem={(uid, opts) => {
                 soundEngine.playShopCoin();
-                sendWs({ type: 'shop_sell', uid });
+                sendWs({
+                  type: 'shop_sell',
+                  uid,
+                  source: opts?.source ?? 'bag',
+                  ...(opts?.slot ? { slot: opts.slot } : {}),
+                  ...(typeof opts?.qty === 'number' ? { qty: opts.qty } : {}),
+                  ...(opts?.sellToken ? { sellToken: opts.sellToken } : {}),
+                });
               }}
               onSellAllJunk={() => {
                 soundEngine.playShopCoin();

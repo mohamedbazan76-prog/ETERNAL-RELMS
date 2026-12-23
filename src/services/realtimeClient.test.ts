@@ -6,6 +6,7 @@ import {
   computeHeartbeatTimeoutMs,
   computePredictionDeadbandMeters,
   computeReconnectDelayMs,
+  computeRemoteInterpDelayMs,
   diagnoseConnectionIssue,
   measurePingSummary,
   shouldSwitchToHttpFallback,
@@ -166,6 +167,10 @@ test('adaptive interpolation, deadband, and heartbeat scaling absorb real jitter
   assert.equal(computeAdaptiveInterpDelayMs(20, 0), 115);
   const egyptJitterDelay = computeAdaptiveInterpDelayMs(328, 208);
   assert.ok(egyptJitterDelay >= 220 && egyptJitterDelay <= 260, `got ${egyptJitterDelay}`);
+  const crispDelay = computeRemoteInterpDelayMs(140, 45);
+  assert.ok(crispDelay >= 100 && crispDelay <= 150, `got ${crispDelay}`);
+  const clampedDelay = computeRemoteInterpDelayMs(328, 208);
+  assert.ok(clampedDelay >= 100 && clampedDelay <= 150, `got ${clampedDelay}`);
 
   assert.equal(computePredictionDeadbandMeters(7.8, 0, 0), 1.35);
   const highPingLead = computePredictionDeadbandMeters(7.8, 328, 208);

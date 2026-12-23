@@ -1022,49 +1022,75 @@ export function buildRemainingRedesignedMonster(
   // --------------------------------------------------------------------------
   if (templateId === 'rotworm') {
     const hideHit = px.wormHide.clone();
+    hideHit.roughness = 0.26;
+    hideHit.metalness = 0.08;
     const hitMaterials = [hideHit];
-    const mawMat = makeEyeGlowMat(0xe7d6b8, 0xb45309, 0.55);
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xb08b72, roughness: 0.34, metalness: 0.04 });
+    const collarMat = new THREE.MeshStandardMaterial({ color: 0x5c261b, roughness: 0.28, metalness: 0.06 });
+    const gulletMat = new THREE.MeshStandardMaterial({ color: 0x1e090a, roughness: 0.2 });
+    const toothMat = makeEyeGlowMat(0xf5ead2, 0x854d0e, 0.32);
 
     const torsoG = new THREE.Group();
-    torsoG.position.y = 0.42;
+    torsoG.position.y = 0.26;
     body.add(torsoG);
 
-    const segs = new THREE.Mesh(
-      createOrganicLoftGeo(
-        [
-          { pos: [0, 0.14, -0.78], rx: 0.16, rz: 0.16 },
-          { pos: [0, 0.28, -0.44], rx: 0.29, rz: 0.27 },
-          { pos: [0, 0.36, -0.04], rx: 0.36, rz: 0.34 },
-          { pos: [0, 0.46, 0.38], rx: 0.33, rz: 0.32 },
-        ],
-        rPart,
-        'z'
-      ),
-      hideHit
-    );
-    segs.castShadow = true;
-    torsoG.add(segs);
+    // 11 deeply ribbed, glistening undulating body segments along an S-curve
+    const segCount = 11;
+    const segRadii = [0.22, 0.28, 0.33, 0.36, 0.37, 0.36, 0.34, 0.30, 0.26, 0.21, 0.16];
+    for (let i = 0; i < segCount; i++) {
+      const t = i / (segCount - 1);
+      const z = 0.56 - t * 1.56;
+      const x = Math.sin(t * Math.PI * 1.65) * 0.14;
+      const y = 0.32 - t * 0.14 + Math.sin(t * Math.PI) * 0.08;
+      const r = segRadii[i];
+      const seg = new THREE.Mesh(
+        new THREE.SphereGeometry(r, 12, 9),
+        i % 2 === 0 ? hideHit : collarMat
+      );
+      seg.scale.set(1.06, 0.88, 0.72);
+      seg.position.set(x, y, z);
+      seg.castShadow = true;
+      torsoG.add(seg);
 
+      // Ribbed fleshy annuli seam & pale wet underside ridge
+      const belly = new THREE.Mesh(new THREE.SphereGeometry(r * 0.72, 8, 6), bellyMat);
+      belly.scale.set(1.0, 0.45, 0.78);
+      belly.position.set(x, y - r * 0.52, z);
+      torsoG.add(belly);
+    }
+
+    // Distinct flared muscular head collar + gaping dark toothed maw
     const headG = new THREE.Group();
-    headG.position.set(0, 0.48, 0.46);
-    const maw = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.28, 0.24, rPart), hideHit);
-    maw.rotation.x = Math.PI * 0.44;
-    const innerMaw = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.18, 0.26, 8), px.obsidianClaw);
-    innerMaw.rotation.x = Math.PI * 0.44;
-    innerMaw.position.z = 0.03;
-    headG.add(maw, innerMaw);
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.3, 4), mawMat);
-      tooth.position.set(Math.cos(a) * 0.23, Math.sin(a) * 0.23, 0.2);
-      tooth.rotation.x = Math.PI * 0.46;
+    headG.position.set(0.02, 0.42, 0.68);
+    const neckCollar = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.085, 9, 16), collarMat);
+    neckCollar.position.z = -0.02;
+    const mawRim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.058, 8, 14), hideHit);
+    mawRim.position.z = 0.14;
+    const gullet = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.13, 0.24, 12), gulletMat);
+    gullet.rotation.x = Math.PI * 0.5;
+    gullet.position.z = 0.06;
+    headG.add(neckCollar, mawRim, gullet);
+
+    // Outer & inner concentric rings of sharp slender inward-curving needle fangs
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.17, 6), toothMat);
+      tooth.position.set(Math.cos(a) * 0.19, Math.sin(a) * 0.19, 0.17);
+      tooth.rotation.set(Math.PI * 0.62, 0, -a + Math.PI * 0.5);
+      headG.add(tooth);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.35;
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.12, 5), toothMat);
+      tooth.position.set(Math.cos(a) * 0.11, Math.sin(a) * 0.11, 0.15);
+      tooth.rotation.set(Math.PI * 0.66, 0, -a + Math.PI * 0.5);
       headG.add(tooth);
     }
     torsoG.add(headG);
 
     const tailG = new THREE.Group();
-    tailG.position.set(0, 0.14, -0.78);
-    const tailEnd = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.45, 6), hideHit);
+    tailG.position.set(-0.08, 0.16, -1.04);
+    const tailEnd = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.48, 9), hideHit);
     tailEnd.rotation.x = -Math.PI * 0.5;
     tailEnd.position.z = -0.22;
     tailG.add(tailEnd);
@@ -1082,8 +1108,13 @@ export function buildRemainingRedesignedMonster(
 
   if (templateId === 'swamp_slime') {
     const gelHit = px.slimeGel.clone();
+    gelHit.roughness = 0.14;
+    gelHit.metalness = 0.08;
     const hitMaterials = [gelHit];
-    const eyeMat = makeEyeGlowMat(0xbbf7d0, 0x22c55e, 1.9);
+    const baseRimMat = new THREE.MeshStandardMaterial({ color: 0x0b3b24, roughness: 0.58 });
+    const coreMat = makeEyeGlowMat(0xdcfce7, 0x22c55e, 1.35);
+    const eyeMat = makeEyeGlowMat(0xfef9c3, 0x84cc16, 1.85);
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x091a10, roughness: 0.1 });
 
     const torsoG = new THREE.Group();
     torsoG.position.y = 0.46;
@@ -1092,28 +1123,35 @@ export function buildRemainingRedesignedMonster(
     const dome = new THREE.Mesh(
       createOrganicLoftGeo(
         [
-          { pos: [0, -0.42, 0], rx: 0.72, rz: 0.72 },
-          { pos: [0, -0.1, 0], rx: 0.62, rz: 0.62 },
+          { pos: [0, -0.42, 0], rx: 0.74, rz: 0.74 },
+          { pos: [0, -0.08, 0], rx: 0.64, rz: 0.64 },
           { pos: [0, 0.34, 0], rx: 0.42, rz: 0.42 },
-          { pos: [0, 0.58, 0], rx: 0.18, rz: 0.18 },
+          { pos: [0, 0.58, 0], rx: 0.2, rz: 0.2 },
         ],
         rPart
       ),
       gelHit
     );
     dome.castShadow = true;
-    const innerSkull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), px.skelBone);
-    innerSkull.position.set(-0.08, -0.04, -0.06);
-    torsoG.add(dome, innerSkull);
+    const baseRim = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.075, 6, 14), baseRimMat);
+    baseRim.rotation.x = Math.PI * 0.5;
+    baseRim.position.y = -0.39;
+    const innerCore = new THREE.Mesh(new THREE.SphereGeometry(0.24, 7, 6), coreMat);
+    innerCore.position.set(0, 0.08, -0.02);
+    const innerSkull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16, 0), px.skelBone);
+    innerSkull.position.set(-0.08, -0.06, -0.08);
+    torsoG.add(dome, baseRim, innerCore, innerSkull);
 
     const headG = new THREE.Group();
-    headG.position.set(0, 0.14, 0.5);
+    headG.position.set(0, 0.14, 0.52);
     for (const s of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 5), eyeMat);
-      eye.position.set(s * 0.18, 0.04, 0);
-      const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 5), eyeMat);
-      bubble.position.set(s * 0.34, 0.36, -0.35);
-      headG.add(eye, bubble);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.105, 7, 6), eyeMat);
+      eye.position.set(s * 0.21, 0.06, 0.02);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.052, 6, 5), pupilMat);
+      pupil.position.set(s * 0.21, 0.06, 0.105);
+      const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.1, 6, 5), coreMat);
+      bubble.position.set(s * 0.36, 0.38, -0.32);
+      headG.add(eye, pupil, bubble);
     }
     torsoG.add(headG);
 
@@ -1316,71 +1354,129 @@ export function buildRemainingRedesignedMonster(
   }
 
   if (templateId === 'sand_crab') {
+    // Hero redesign: bold, clean Coral Pinchcrab with clear top-down silhouette,
+    // darker underside belly, cream carapace lip, articulated upper/lower crusher claws,
+    // tall stalked eyes with glossy dark pupils & golden sclera, and splayed dark-tipped legs.
     const shellHit = px.crabShell.clone();
+    shellHit.roughness = 0.36;
+    shellHit.metalness = 0.14;
     const hitMaterials = [shellHit];
-    const eyeMat = makeEyeGlowMat(0xfef08a, 0xeab308, 1.6);
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0x451414, roughness: 0.72, metalness: 0.06 });
+    const creamLipMat = new THREE.MeshStandardMaterial({ color: 0xfbe3c4, roughness: 0.44, metalness: 0.06 });
+    const clawTipMat = new THREE.MeshStandardMaterial({ color: 0x2a1414, roughness: 0.28, metalness: 0.22 });
+    const eyeScleraMat = makeEyeGlowMat(0xfef08a, 0xeab308, 1.5);
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.08, metalness: 0.1 });
 
     const torsoG = new THREE.Group();
     torsoG.position.y = 0.38;
     body.add(torsoG);
 
-    const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.8, 0.36, 10), shellHit);
-    shell.scale.set(1.24, 1.0, 0.88);
+    // Sculpted domed coral carapace (replaces flat cylinder blob)
+    const domeGeo = new THREE.SphereGeometry(0.76, Math.max(10, rPart), 7, 0, Math.PI * 2, 0, Math.PI * 0.54);
+    const shell = new THREE.Mesh(domeGeo, shellHit);
+    shell.scale.set(1.28, 0.62, 0.92);
+    shell.position.y = -0.02;
     shell.castShadow = true;
     torsoG.add(shell);
+
+    // Darker underside belly plate for strong ground contrast & grounded volume
+    const belly = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.62, 0.2, 10), bellyMat);
+    belly.scale.set(1.22, 1.0, 0.86);
+    belly.position.y = -0.12;
+    torsoG.add(belly);
+
+    // Crisp ivory/cream rim lip framing the top-down silhouette
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.055, 6, 16), creamLipMat);
+    lip.rotation.x = Math.PI * 0.5;
+    lip.scale.set(1.27, 0.92, 0.85);
+    lip.position.y = -0.02;
+    torsoG.add(lip);
+
+    // Bold symmetrical lateral shell horns (distinct silhouette from top-down)
     for (const s of [-1, 1]) {
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.28, 4), px.obsidianClaw);
-      spike.position.set(s * 0.62, 0.22, -0.04);
-      spike.rotation.z = -s * 0.65;
-      torsoG.add(spike);
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.34, 5), clawTipMat);
+      horn.position.set(s * 0.92, 0.08, 0.02);
+      horn.rotation.z = -s * 1.15;
+      torsoG.add(horn);
+      const backHorn = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 4), creamLipMat);
+      backHorn.position.set(s * 0.72, 0.08, -0.44);
+      backHorn.rotation.set(-0.4, 0, -s * 0.85);
+      torsoG.add(backHorn);
     }
 
+    // Tall, unmistakable stalked eyes with bright golden sclera & bold dark pupils
     const headG = new THREE.Group();
-    headG.position.set(0, 0.18, 0.48);
+    headG.position.set(0, 0.14, 0.56);
     for (const s of [-1, 1]) {
-      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.25, 5), shellHit);
-      stalk.position.set(s * 0.16, 0.13, 0.04);
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.068, 6, 5), eyeMat);
-      eye.position.set(s * 0.16, 0.27, 0.06);
-      headG.add(stalk, eye);
+      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.048, 0.28, 6), creamLipMat);
+      stalk.position.set(s * 0.2, 0.14, 0.05);
+      stalk.rotation.z = -s * 0.12;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), eyeScleraMat);
+      eye.position.set(s * 0.22, 0.3, 0.07);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.048, 6, 5), pupilMat);
+      pupil.position.set(s * 0.22, 0.31, 0.145);
+      headG.add(stalk, eye, pupil);
     }
+    // Cute/fierce coral brow ridge between stalks
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.07, 0.1), bellyMat);
+    brow.position.set(0, 0.05, 0.14);
+    headG.add(brow);
     torsoG.add(headG);
 
+    // Articulated jointed crusher (right) and cutter (left) pincers with distinct upper/lower jaws
     const makePincer = (s: number) => {
       const p = new THREE.Group();
-      p.position.set(s * 0.72, 0.06, 0.34);
-      const clawScale = s > 0 ? 1.4 : 1.02; // iconic big crusher claw!
-      const claw = new THREE.Mesh(new THREE.DodecahedronGeometry(0.26 * clawScale, 0), shellHit);
-      claw.scale.set(0.95, 0.78, 1.52);
-      claw.position.set(s * 0.08, 0, 0.34);
-      const prong = new THREE.Mesh(new THREE.ConeGeometry(0.055 * clawScale, 0.26 * clawScale, 4), px.obsidianClaw);
-      prong.rotation.x = Math.PI * 0.45;
-      prong.position.set(s * 0.02, 0.06, 0.56 * clawScale * 0.9);
-      p.add(claw, prong);
+      p.position.set(s * 0.74, 0.04, 0.38);
+      const clawScale = s > 0 ? 1.38 : 1.02;
+
+      const armSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 0.38, 6), shellHit);
+      armSeg.rotation.set(Math.PI * 0.48, 0, -s * 0.35);
+      armSeg.position.set(s * 0.12, -0.02, 0.14);
+      p.add(armSeg);
+
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.2 * clawScale, 8, 6), shellHit);
+      palm.scale.set(0.92, 0.72, 1.32);
+      palm.position.set(s * 0.16, 0.02, 0.38);
+      palm.castShadow = true;
+      p.add(palm);
+
+      // Upper & lower curved claw jaws separated by dark inner gap so pincer reads clearly from above
+      const upperJaw = new THREE.Mesh(new THREE.ConeGeometry(0.078 * clawScale, 0.36 * clawScale, 5), creamLipMat);
+      upperJaw.rotation.set(Math.PI * 0.46, 0, s * 0.18);
+      upperJaw.position.set(s * 0.08, 0.09, 0.62 + clawScale * 0.08);
+      const lowerJaw = new THREE.Mesh(new THREE.ConeGeometry(0.068 * clawScale, 0.32 * clawScale, 5), clawTipMat);
+      lowerJaw.rotation.set(Math.PI * 0.54, 0, -s * 0.12);
+      lowerJaw.position.set(s * 0.2, -0.04, 0.6 + clawScale * 0.08);
+      p.add(upperJaw, lowerJaw);
       return p;
     };
     const leftArm = makePincer(-1);
     const rightArm = makePincer(1);
     torsoG.add(leftArm, rightArm);
 
+    // 6 wide splayed crab legs with darker tips for crisp silhouette
     const makeCrabLegs = (s: number) => {
       const grp = new THREE.Group();
       for (let i = 0; i < 3; i++) {
+        const zOff = 0.2 - i * 0.24;
         const leg = new THREE.Mesh(
           createTaperedTubeGeo(
             [
-              [s * 0.56, 0.32, 0.16 - i * 0.2],
-              [s * 0.92, 0.44, 0.16 - i * 0.2],
-              [s * 1.05, 0.02, 0.16 - i * 0.2],
+              [s * 0.58, 0.28, zOff],
+              [s * 0.98, 0.44, zOff - i * 0.04],
+              [s * 1.18, 0.02, zOff - i * 0.08],
             ],
-            0.055,
-            0.022,
-            5,
+            0.062,
+            0.026,
+            6,
             5
           ),
-          shellHit
+          i === 2 ? bellyMat : shellHit
         );
-        grp.add(leg);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), clawTipMat);
+        tip.position.set(s * 1.18, 0.05, zOff - i * 0.08);
+        tip.rotation.z = Math.PI;
+        grp.add(leg, tip);
       }
       body.add(grp);
       return grp;
@@ -2144,10 +2240,10 @@ export function buildRemainingRedesignedMonster(
     },
     ice_golem: {
       skinMat: px.iceCrystal,
-      armorMat: px.arcaneMonolith,
+      armorMat: px.aetherPlate,
       trimMat: px.iceCrystal,
       weaponMat: px.iceCrystal,
-      eyeColor: 0xbae6fd,
+      eyeColor: 0xe0f2fe,
       eyeEmissive: 0x38bdf8,
       speciesAnim: 'golem',
       lodArchetype: 'troll',
@@ -2156,7 +2252,8 @@ export function buildRemainingRedesignedMonster(
       hornStyle: 'crystal',
       golemShards: px.iceCrystal,
       glowCoreColor: 0x38bdf8,
-      shoulderWidth: 0.76,
+      shoulderWidth: 0.82,
+      torsoHeight: 1.12,
     },
     frostpeak_king: {
       skinMat: px.iceCrystal,

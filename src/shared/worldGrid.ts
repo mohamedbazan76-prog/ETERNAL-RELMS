@@ -5,19 +5,34 @@
  */
 
 export const TILE_SIZE = 2; // 2 meters per world tile
+import { applyUndergroundOverhaul, UNDERGROUND_OVERHAUL_CHESTS } from './undergroundOverhaul.ts';
+import {
+  applyForgottenCathedral,
+  CATHEDRAL_LANDMARKS,
+  CATHEDRAL_NPCS,
+  CATHEDRAL_SECRET_PASSAGES,
+  CATHEDRAL_TREASURE_CHESTS,
+} from './forgottenCathedral.ts';
+import {
+  applyIronfistCamp,
+  IRONFIST_LANDMARKS,
+  IRONFIST_NPCS,
+  IRONFIST_SECRET_PASSAGES,
+  IRONFIST_TREASURE_CHESTS,
+} from './ironfistCamp.ts';
 
 // Legacy square reference kept for backwards compatibility with older callers
 export const GRID_HALF = 52;
 export const GRID_SIZE = GRID_HALF * 2;
 
-// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt
+// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt + Ironfist Giant Camp
 export const GRID_MIN_TX = -68; // -136m
-export const GRID_MAX_TX = 268; // +538m
+export const GRID_MAX_TX = 340; // +682m (expanded east for The Ironfist Giant Camp surface highlands)
 export const GRID_MIN_TZ = -280; // -560m (expands NORTH for North Desert & Egypt)
 export const GRID_MAX_TZ = 55;  // +112m
 export const LEGACY_MIN_TZ = -56; // Original northern boundary preserved for existing zones & PRNG trees
 export const LEGACY_GRID_HEIGHT = GRID_MAX_TZ - LEGACY_MIN_TZ + 1; // 112 tiles (224m)
-export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 337 tiles (674m)
+export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 409 tiles (818m)
 export const GRID_HEIGHT = GRID_MAX_TZ - GRID_MIN_TZ + 1; // 336 tiles (672m)
 
 export const WORLD_MIN_X = GRID_MIN_TX * TILE_SIZE;
@@ -25,12 +40,14 @@ export const WORLD_MAX_X = (GRID_MAX_TX + 1) * TILE_SIZE;
 export const WORLD_MIN_Z = GRID_MIN_TZ * TILE_SIZE;
 export const WORLD_MAX_Z = (GRID_MAX_TZ + 1) * TILE_SIZE;
 
-export type FloorId = 0 | -1 | -2 | -3;
-export const FLOOR_IDS: FloorId[] = [0, -1, -2, -3];
+export type FloorId = 0 | -1 | -2 | -3 | -4 | -5;
+export const FLOOR_IDS: FloorId[] = [0, -1, -2, -3, -4, -5];
 
 export function normalizeFloor(raw: unknown): FloorId {
   const n = Math.round(Number(raw) || 0);
-  if (n <= -3) return -3;
+  if (n <= -5) return -5;
+  if (n === -4) return -4;
+  if (n === -3) return -3;
   if (n === -2) return -2;
   if (n === -1) return -1;
   return 0;
@@ -1072,6 +1089,13 @@ function buildSurfaceFloor() {
   for (const [px, pz] of egyptPalms) {
     setTile(px, pz, 'tree', 0, 'Egypt Palm');
   }
+
+  // 17. THE IRONFIST GIANT CAMP (Additive Outdoor Surface Highlands East of Darkwood Forest)
+  applyIronfistCamp({
+    setTile,
+    fillRect,
+    carveCorridor,
+  });
 }
 
 function buildUndergroundFloors() {
@@ -2062,6 +2086,49 @@ function buildAdditiveCaveExpansions() {
   fillRectOn(-3, -43, -235, -35, -229, 'cobble', 1, 'Scales of Judgment Dais');
   setTileOn(-3, -39, -228, 'stairs', 0, 'Scales of Judgment Dais');
   carveCorridor(-3, -25, -232, -21, -232, 'basalt', 'Osiris Grand Sanctum', 2);
+
+  // =========================================================================
+  // 13. MAJOR UNDERGROUND WORLD EXPANSION (Additive, Organic & Connected)
+  // =========================================================================
+  const protectedCoords = new Set<string>();
+  for (const sp of WORLD_SECRET_PASSAGES) {
+    protectedCoords.add(`${sp.floor}:${sp.tx}:${sp.tz}`);
+  }
+  for (const ch of WORLD_TREASURE_CHESTS) {
+    if (!ch.id.startsWith('ug_chest_')) {
+      protectedCoords.add(`${ch.floor}:${ch.tx}:${ch.tz}`);
+    }
+  }
+  applyUndergroundOverhaul({
+    setTileOn,
+    getTileKindOn: (floor, tx, tz) => {
+      const gx = tx - GRID_MIN_TX;
+      const gz = tz - GRID_MIN_TZ;
+      if (gx < 0 || gx >= GRID_WIDTH || gz < 0 || gz >= GRID_HEIGHT) return 'wall';
+      return getFloorArray(floor)[idxOf(gx, gz)]?.kind ?? 'wall';
+    },
+    isProtectedTile: (floor, tx, tz) => protectedCoords.has(`${floor}:${tx}:${tz}`),
+    addStairLink,
+  });
+
+  // =========================================================================
+  // 14. THE FORGOTTEN CATHEDRAL (Additive 5-Floor Dungeon, F-1..-5 + Courtyard)
+  // =========================================================================
+  applyForgottenCathedral({
+    setTileOn,
+    fillRectOn,
+    carveCorridor,
+    addStairLink: (opts) =>
+      addStairLink({
+        id: opts.id,
+        upperFloor: opts.upperFloor,
+        lowerFloor: opts.lowerFloor,
+        tx: opts.tx,
+        tz: opts.tz,
+        label: opts.label,
+        caveNetwork: 'forgotten_cathedral',
+      }),
+  });
 }
 
 function buildGrid() {
@@ -2310,6 +2377,16 @@ export const WORLD_LANDMARKS: WorldLandmark[] = [
   { id: 'ug_sphinx_undervault', name: 'Sphinx Undervault', shortLabel: 'Sphinx Vault', x: 264, z: -404, floor: -1, zone: 'north_desert', category: 'fort', levelHint: 'Floor -1/-2 · Lv.72–92' },
   { id: 'ug_great_pyramid_crypts', name: 'Great Pyramid Crypts', shortLabel: 'Pharaoh Sanctum', x: 336, z: -468, floor: -3, zone: 'north_desert', category: 'boss', levelHint: 'Floor -1..-3 · Boss Lv.100' },
   { id: 'ug_osiris_tomb', name: 'Forgotten Tomb of Osiris', shortLabel: 'Osiris Tomb', x: -24, z: -464, floor: -3, zone: 'north_desert', category: 'boss', levelHint: 'Floor -1..-3 · Lv.72–92' },
+  // Major Underground World Expansion Landmarks
+  { id: 'ug_f1_grotto', name: 'Subterranean Spring Grotto', shortLabel: 'Spring Grotto', x: 153, z: -135, floor: -1, zone: 'dark_cave', category: 'fountain', levelHint: 'Floor -1 · Flooded Cavern' },
+  { id: 'ug_f1_mine', name: 'Abandoned Iron Mine', shortLabel: 'Iron Mine', x: 69, z: -203, floor: -1, zone: 'dark_cave', category: 'cave', levelHint: 'Floor -1 · Mine Drift' },
+  { id: 'ug_f2_mirror_lake', name: 'Subterranean Mirror Lake', shortLabel: 'Mirror Lake', x: 133, z: -279, floor: -2, zone: 'north_desert', category: 'fountain', levelHint: 'Floor -2 · Underground Lake' },
+  { id: 'ug_f2_deep_mine', name: 'Forgotten Dwarven Mine Drift', shortLabel: 'Deep Mine', x: -35, z: -183, floor: -2, zone: 'catacombs', category: 'cave', levelHint: 'Floor -2 · Deep Mine' },
+  { id: 'ug_f2_sunken_river', name: 'Sunken River Channel', shortLabel: 'Sunken River', x: 177, z: -111, floor: -2, zone: 'catacombs', category: 'fountain', levelHint: 'Floor -2 · Crossings' },
+  { id: 'ug_f2_buried_temple', name: 'Ancient Buried Temple', shortLabel: 'Buried Temple', x: 313, z: -279, floor: -2, zone: 'north_desert', category: 'graveyard', levelHint: 'Floor -2 · Temple Loop' },
+  { id: 'ug_f3_abyss_sea', name: 'Subterranean Abyss Sea', shortLabel: 'Abyss Sea', x: 149, z: -271, floor: -3, zone: 'north_desert', category: 'fountain', levelHint: 'Floor -3 · Abyss Lake' },
+  { id: 'ug_f3_abyss_spine', name: 'Grand Abyss Spine', shortLabel: 'Abyss Spine', x: 69, z: -135, floor: -3, zone: 'infernal_abyss', category: 'cave', levelHint: 'Floor -3 · Deep Artery' },
+  { id: 'ug_f3_underworld_temple', name: 'Forgotten Underworld Temple', shortLabel: 'Underworld Temple', x: 277, z: -455, floor: -3, zone: 'north_desert', category: 'vault', levelHint: 'Floor -3 · Elite Crypt' },
   // Part 3: Road to Egypt Landmarks
   { id: 'road_rest_oasis', name: 'Caravan Rest Oasis', shortLabel: 'Rest Oasis', x: 125, z: -241, floor: 0, zone: 'north_desert', category: 'fountain', levelHint: 'Safe · Healer & Supplies' },
   { id: 'road_camp_south', name: 'Southern Dune Camp', shortLabel: 'Dune Camp', x: 169, z: -145, floor: 0, zone: 'north_desert', category: 'fort', levelHint: 'Raiders · Lv.52' },
@@ -2320,6 +2397,10 @@ export const WORLD_LANDMARKS: WorldLandmark[] = [
   { id: 'road_caravan_north', name: 'Sunken Spice Caravan', shortLabel: 'Spice Caravan', x: 313, z: -351, floor: 0, zone: 'north_desert', category: 'vault', levelHint: 'Wreck · Loot Chest' },
   { id: 'ug_road_cave_south', name: "Viper's Crevice", shortLabel: 'Viper Cave', x: 105, z: -147, floor: -1, zone: 'north_desert', category: 'cave', levelHint: 'Floor -1 · Lv.47–49' },
   { id: 'ug_road_cave_north', name: "Nomad's Smuggler Den", shortLabel: 'Smuggler Den', x: -67, z: -323, floor: -1, zone: 'north_desert', category: 'cave', levelHint: 'Floor -1 · Lv.52–57' },
+  // The Forgotten Cathedral (14 unique Atlas landmarks across Surface + Floors -1..-5)
+  ...CATHEDRAL_LANDMARKS,
+  // The Ironfist Giant Camp (8 unique outdoor surface landmarks)
+  ...IRONFIST_LANDMARKS,
 ];
 
 export const WORLD_NPCS: WorldNpcMarker[] = [
@@ -2372,6 +2453,16 @@ export const WORLD_NPCS: WorldNpcMarker[] = [
   // Part 3: Road to Egypt Rest Oasis Nomad NPCs (Safe Zone)
   { id: 'npc-road-healer', name: 'Nomad Elder Rashid', role: 'Oasis Healer', x: 121, z: -245, floor: 0 },
   { id: 'npc-road-trader', name: 'Caravan Peddler Samira', role: 'Oasis Supplies', x: 129, z: -245, floor: 0 },
+
+  // City Safe-Zone Practice Dummies (Skill-by-Use Training)
+  { id: 'npc-dummy-eldoria', name: 'Training Dummy', role: 'Practice Dummy', x: 11, z: -11, floor: 0 },
+  { id: 'npc-dummy-solis', name: 'Training Dummy', role: 'Practice Dummy', x: 199, z: 1, floor: 0 },
+  { id: 'npc-dummy-aetherport', name: 'Training Dummy', role: 'Practice Dummy', x: 387, z: 31, floor: 0 },
+  { id: 'npc-dummy-egypt', name: 'Coliseum Dummy', role: 'Practice Dummy', x: 225, z: -431, floor: 0 },
+  // The Forgotten Cathedral Entrance Chronicler (Safe Surface Courtyard)
+  ...CATHEDRAL_NPCS,
+  // The Ironfist Giant Camp Scout (Safe Outpost)
+  ...IRONFIST_NPCS,
 ];
 
 export interface WorldSignpost {
@@ -2636,6 +2727,10 @@ export const WORLD_SECRET_PASSAGES: WorldSecretPassage[] = [
     floor: -3,
     hint: 'Iron-studded stonework conceals an Orc war-vault behind the arena wall.',
   },
+  // The Forgotten Cathedral Secret Walls, Four Seals & Sealed Abyss Gate
+  ...CATHEDRAL_SECRET_PASSAGES,
+  // The Ironfist Giant Camp Hidden Boulder Passage
+  ...IRONFIST_SECRET_PASSAGES,
 ];
 
 export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
@@ -3034,6 +3129,21 @@ export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
       { itemId: 'canopic_urn', qty: 1 },
     ],
   },
+  ...UNDERGROUND_OVERHAUL_CHESTS.map((c) => ({
+    id: c.id,
+    name: c.name,
+    tx: c.tx,
+    tz: c.tz,
+    x: c.tx * TILE_SIZE + 1,
+    z: c.tz * TILE_SIZE + 1,
+    floor: c.floor,
+    gold: c.gold,
+    items: c.items,
+  })),
+  // The Forgotten Cathedral Treasure Chests (7 coffers across Floors -1..-5)
+  ...CATHEDRAL_TREASURE_CHESTS,
+  // The Ironfist Giant Camp Outdoor Treasure Chests (4 chests)
+  ...IRONFIST_TREASURE_CHESTS,
 ];
 
 // Stage 3: Authoritative Cave Traps (Spike Plates & Poison Dart Vents on Floors -1..-3)
@@ -3299,7 +3409,8 @@ export function findPathWorld(
   toX: number,
   toZ: number,
   maxExpanded = 480,
-  floor: FloorId = 0
+  floor: FloorId = 0,
+  isDynamicallyBlocked?: (worldX: number, worldZ: number) => boolean
 ): { x: number; z: number }[] {
   buildGrid();
   const f = normalizeFloor(floor);
@@ -3309,8 +3420,18 @@ export function findPathWorld(
 
   if (start.gx === goal.gx && start.gz === goal.gz) return [];
 
-  // If goal tile is blocked, snap to closest walkable neighbor
-  if (!getTileAtGrid(goal.gx, goal.gz, f).walkable) {
+  const isTileBlocked = (gx: number, gz: number): boolean => {
+    const cell = getTileAtGrid(gx, gz, f);
+    if (!cell.walkable) return true;
+    if (isDynamicallyBlocked) {
+      const wp = gridToWorld(gx, gz);
+      if (isDynamicallyBlocked(wp.x, wp.z)) return true;
+    }
+    return false;
+  };
+
+  // If goal tile is blocked by terrain or a blocking entity, snap to closest open neighbor
+  if (isTileBlocked(goal.gx, goal.gz)) {
     let best: GridPoint | null = null;
     let bestD = Infinity;
     for (let r = 1; r <= 6 && !best; r++) {
@@ -3318,7 +3439,7 @@ export function findPathWorld(
         for (let oz = -r; oz <= r; oz++) {
           const nx = goal.gx + ox;
           const nz = goal.gz + oz;
-          if (!getTileAtGrid(nx, nz, f).walkable) continue;
+          if (isTileBlocked(nx, nz)) continue;
           const d = Math.hypot(nx - start.gx, nz - start.gz);
           if (d < bestD) {
             bestD = d;
@@ -3329,6 +3450,7 @@ export function findPathWorld(
     }
     if (!best) return [];
     goal = best;
+    if (start.gx === goal.gx && start.gz === goal.gz) return [];
   }
 
   const startKey = idxOf(start.gx, start.gz);
@@ -3388,10 +3510,24 @@ export function findPathWorld(
 
       const nCell = floorCells[nKey];
       if (!nCell || !nCell.walkable) continue;
+      if (isDynamicallyBlocked && nKey !== goalKey) {
+        const wp = gridToWorld(ngx, ngz);
+        if (isDynamicallyBlocked(wp.x, wp.z)) continue;
+      }
 
       if (dx !== 0 && dz !== 0) {
-        if (!getTileAtGrid(cgx + dx, cgz, f).walkable || !getTileAtGrid(cgx, cgz + dz, f).walkable) {
+        if (
+          !getTileAtGrid(cgx + dx, cgz, f).walkable ||
+          !getTileAtGrid(cgx, cgz + dz, f).walkable
+        ) {
           continue;
+        }
+        if (isDynamicallyBlocked) {
+          const wpX = gridToWorld(cgx + dx, cgz);
+          const wpZ = gridToWorld(cgx, cgz + dz);
+          if (isDynamicallyBlocked(wpX.x, wpX.z) && isDynamicallyBlocked(wpZ.x, wpZ.z)) {
+            continue;
+          }
         }
       }
 

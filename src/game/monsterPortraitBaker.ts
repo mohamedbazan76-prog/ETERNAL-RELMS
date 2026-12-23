@@ -200,6 +200,144 @@ export function getCachedMonsterPortrait(monsterId: string): string | null {
   return portraitCache.get(`${monsterId}__${getGlobalMonsterStyle()}`) ?? null;
 }
 
+function renderPortraitIntoContext(
+  monsterId: string,
+  renderer: THREE.WebGLRenderer,
+  libs: ProceduralMaterialLibrary,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera
+): string | null {
+  const style = getGlobalMonsterStyle();
+  const rig = createMonsterModel(monsterId, libs, `static_portrait_${monsterId}`, true, 'high', style);
+  try {
+    const id = monsterId.toLowerCase();
+    rig.body.rotation.y =
+      id === 'orc_warrior' || id.includes('orc') || id.includes('minotaur')
+        ? 0.56
+        : id.includes('spider') || id.includes('crab') || id.includes('scarab') || id.includes('scorpion')
+        ? 0.34
+        : id === 'rat' || id.includes('wolf') || id.includes('jackal') || id.includes('sphinx') || id.includes('dragon') || id.includes('wyrm') || id.includes('drake') || id.includes('hydra')
+        ? 0.62
+        : 0.42;
+
+    if (rig.leftArm && (id.includes('mummy') || id === 'pharaoh_akhenor')) {
+      rig.leftArm.rotation.x = -0.68;
+    }
+    if (
+      rig.rightArm &&
+      (id.includes('orc') ||
+        id.includes('skeleton') ||
+        id.includes('demon') ||
+        id.includes('knight') ||
+        id.includes('anubis') ||
+        id.includes('corsair') ||
+        id.includes('pharaoh') ||
+        id.includes('lich') ||
+        id.includes('ironfist') ||
+        id.includes('cathedral'))
+    ) {
+      rig.rightArm.rotation.x = -0.28;
+    }
+
+    scene.add(rig.group);
+    rig.group.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(rig.body);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(0.75, size.x, size.y * 1.08, size.z);
+    const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.5);
+    const dist = (maxDim * 0.62) / Math.tan(halfFovRad);
+
+    const elevFactor =
+      id.includes('scarab') || id.includes('crab') || id.includes('scorpion') || id.includes('slime') || id === 'rotworm'
+        ? 0.68
+        : id.includes('kraken')
+        ? 0.58
+        : 0.52;
+
+    camera.position.set(
+      center.x + dist * 0.18,
+      center.y + dist * elevFactor,
+      center.z + dist * 0.92
+    );
+    camera.lookAt(center.x, center.y + size.y * 0.04, center.z);
+    camera.updateProjectionMatrix();
+
+    renderer.render(scene, camera);
+    return renderer.domElement.toDataURL('image/png');
+  } finally {
+    scene.remove(rig.group);
+    disposeActorRig(rig, libs);
+  }
+}
+
+export function bakeMonsterPortraitBatch(
+  monsterIds: string[],
+  targetSize = 256
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof document === 'undefined' || monsterIds.length === 0) return out;
+  const canvas = document.createElement('canvas');
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+  let renderer: THREE.WebGLRenderer | null = null;
+  let libs: ProceduralMaterialLibrary | null = null;
+  const scene = new THREE.Scene();
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'default',
+    });
+    renderer.setPixelRatio(1);
+    renderer.setSize(targetSize, targetSize, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.3;
+    renderer.setClearColor(0x000000, 0);
+
+    libs = createMaterialLibrary(renderer, false);
+    const hemi = new THREE.HemisphereLight(0xfef3c7, 0x1e293b, 1.45);
+    const key = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    key.position.set(3.2, 5.4, 4.2);
+    const rim = new THREE.DirectionalLight(0x7dd3fc, 1.15);
+    rim.position.set(-4.2, 3.0, -3.4);
+    const fill = new THREE.DirectionalLight(0xfde68a, 0.75);
+    fill.position.set(-2.2, 1.4, 4.0);
+    scene.add(hemi, key, rim, fill);
+
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
+    for (const mid of monsterIds) {
+      if (!isRedesignedMonsterId(mid)) continue;
+      try {
+        const url = renderPortraitIntoContext(mid, renderer, libs, scene, camera);
+        if (url) out[mid] = url;
+      } catch {
+        // skip failed individual model
+      }
+    }
+  } finally {
+    if (libs) {
+      disposeRealisticMonsterMaterialPack(libs);
+      disposeMonsterPixelTextureSet(libs);
+      libs.dispose();
+    }
+    renderer?.dispose();
+  }
+  return out;
+}
+
+/**
+ * Renders a deterministic high-resolution (default 256x256) 3D studio portrait
+ * from the creature's real Three.js model for static portrait asset generation.
+ */
+export function bakeMonsterPortraitAtSize(monsterId: string, targetSize = 256): string | null {
+  return bakeMonsterPortraitBatch([monsterId], targetSize)[monsterId] ?? null;
+}
+
 /**
  * Queues a 3D offscreen snapshot bake for redesigned monster portraits so /creatures
  * renders straight from the actual in-game 3D models.

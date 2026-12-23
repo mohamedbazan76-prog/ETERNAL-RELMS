@@ -94,6 +94,8 @@ export interface OverlayFloaterDraw {
   age: number;
   duration: number;
   scale: number;
+  sizeScale?: number;
+  critBurst?: boolean;
 }
 
 export interface OverlaySpeechDraw {
@@ -896,21 +898,46 @@ export function drawNameplateOverlay(
       const isCrit = fl.variant === 'crit';
       const isMiss = fl.variant === 'miss';
       const isBlocked = fl.variant === 'blocked';
+      const sizeScale = fl.sizeScale ?? 1;
       const pop = isCrit
-        ? 1 + Math.max(0, 1 - fl.age / 0.24) * 0.4
+        ? 1 + Math.max(0, 1 - fl.age / 0.28) * 0.58
         : fl.variant === 'heal'
-        ? 1 + Math.max(0, 1 - fl.age / 0.16) * 0.2
-        : 1;
-      const basePx = isCrit ? 16.5 : isMiss || isBlocked ? 11 : fl.variant === 'info' ? 14 : 13.5;
-      const px = basePx * fl.scale * pop;
+        ? 1 + Math.max(0, 1 - fl.age / 0.18) * 0.28
+        : isMiss || isBlocked
+        ? 1
+        : 1 + Math.max(0, 1 - fl.age / 0.16) * 0.26;
+      const basePx = isCrit ? 19.5 : isMiss || isBlocked ? 11.5 : fl.variant === 'info' ? 14.5 : 15;
+      const px = basePx * fl.scale * sizeScale * pop;
 
       ctx.globalAlpha = alpha;
+      // Crisp radial golden burst spark behind crit numbers during initial pop
+      if (isCrit && fl.critBurst !== false && fl.age < 0.34) {
+        const bt = fl.age / 0.34;
+        const burstAlpha = (1 - bt) * alpha;
+        const innerR = 8 + bt * 12;
+        const outerR = 20 + bt * 24;
+        ctx.save();
+        ctx.translate(fl.screenX, fl.screenY);
+        ctx.globalAlpha = burstAlpha * 0.85;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.4 * (1 - bt * 0.5);
+        for (let r = 0; r < 8; r++) {
+          const ang = (r / 8) * Math.PI * 2 + 0.25;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(ang) * innerR, Math.sin(ang) * innerR * 0.72);
+          ctx.lineTo(Math.cos(ang) * outerR, Math.sin(ang) * outerR * 0.72);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.globalAlpha = alpha;
+      }
+
       ctx.font = getNameFont(px, isCrit || fl.variant === 'heal' || fl.variant === 'info');
       const label = isCrit ? `CRIT ${fl.text}` : fl.text;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.96)';
-      ctx.lineWidth = isCrit ? 4 : 3.2;
+      ctx.strokeStyle = isCrit ? 'rgba(69, 26, 3, 0.96)' : 'rgba(0, 0, 0, 0.96)';
+      ctx.lineWidth = isCrit ? 4.8 : 3.4;
       ctx.strokeText(label, fl.screenX, fl.screenY);
-      ctx.fillStyle = fl.color;
+      ctx.fillStyle = isCrit ? '#fde047' : fl.color;
       ctx.fillText(label, fl.screenX, fl.screenY);
     }
     ctx.globalAlpha = 1;

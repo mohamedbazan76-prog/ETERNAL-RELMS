@@ -207,31 +207,72 @@ export function applyRealisticMonsterBatch3Upgrade(
   }
 
   if (monsterId === 'ice_golem') {
-    // Jagged translucent frost crystal shoulder spires + glowing glacial heart core
-    const spireGeo = new THREE.ConeGeometry(0.12, 0.52, 5);
-    const spL = new THREE.Mesh(spireGeo, p.frostCrystalMat);
-    spL.position.set(-0.56, 0.48, -0.02);
-    spL.rotation.z = 0.52;
-    const spR = new THREE.Mesh(spireGeo, p.frostCrystalMat);
-    spR.position.set(0.56, 0.42, -0.04);
-    spR.scale.y = 0.78;
-    spR.rotation.z = -0.48;
-    const heart = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), p.cyanSoulGlowMat);
-    heart.position.set(0, 0.12, 0.31);
-    torso.add(spL, spR, heart);
-    // Frosted crown shards & icy eyes
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9, metalness: 0.02 });
+    const deepIceMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.38,
+      roughness: 0.16,
+      metalness: 0.15,
+    });
+    // Massive sculpted faceted glacier shoulder spires with snow caps
+    const spireGeo = new THREE.ConeGeometry(0.18, 0.72, 6);
+    for (const s of [-1, 1]) {
+      const sp = new THREE.Mesh(spireGeo, p.frostCrystalMat);
+      sp.position.set(s * 0.68, 0.56, -0.02);
+      sp.scale.y = s < 0 ? 1.05 : 0.88;
+      sp.rotation.z = -s * 0.48;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 6), snowMat);
+      cap.position.set(s * 0.8, 0.84, -0.02);
+      cap.rotation.z = -s * 0.48;
+      torso.add(sp, cap);
+
+      const paul = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 1), deepIceMat);
+      paul.scale.set(1.18, 0.78, 1.0);
+      paul.position.set(s * 0.62, 0.34, 0.04);
+      torso.add(paul);
+    }
+    // Recessed glowing glacial heart core + frosted chest chevron cracks
+    const heart = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), p.cyanSoulGlowMat);
+    heart.position.set(0, 0.16, 0.35);
+    const fissureL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.036, 0.06), p.cyanSoulGlowMat);
+    fissureL.position.set(-0.22, 0.26, 0.36);
+    fissureL.rotation.z = -0.45;
+    const fissureR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.036, 0.06), p.cyanSoulGlowMat);
+    fissureR.position.set(0.22, 0.26, 0.36);
+    fissureR.rotation.z = 0.45;
+    torso.add(heart, fissureL, fissureR);
+
+    // Carved glacial jaw + brow ridge + crystal crown + blazing sapphire eyes
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.18), p.frostCrystalMat);
+    brow.position.set(0, 0.18, 0.26);
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.22), deepIceMat);
+    jaw.position.set(0, -0.08, 0.22);
+    head.add(brow, jaw);
     for (const sx of [-1, 0, 1]) {
-      const crown = new THREE.Mesh(new THREE.ConeGeometry(0.065, sx === 0 ? 0.36 : 0.26, 4), p.frostCrystalMat);
-      crown.position.set(sx * 0.16, 0.3, -0.02);
+      const crown = new THREE.Mesh(
+        new THREE.ConeGeometry(0.08, sx === 0 ? 0.48 : 0.32, 6),
+        p.frostCrystalMat
+      );
+      crown.position.set(sx * 0.18, 0.36, -0.02);
       crown.rotation.z = -sx * 0.32;
       head.add(crown);
     }
-    const eyeGeo = new THREE.SphereGeometry(0.044, 6, 5);
+    const eyeGeo = new THREE.SphereGeometry(0.052, 8, 6);
     const eL = new THREE.Mesh(eyeGeo, p.cyanSoulGlowMat);
-    eL.position.set(-0.12, 0.08, 0.28);
+    eL.position.set(-0.12, 0.08, 0.3);
     const eR = new THREE.Mesh(eyeGeo, p.cyanSoulGlowMat);
-    eR.position.set(0.12, 0.08, 0.28);
+    eR.position.set(0.12, 0.08, 0.3);
     head.add(eL, eR);
+
+    // Swirling cold frost ground mist aura
+    const aura = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.48, 24), p.frostAuraMat);
+    aura.rotation.x = -Math.PI * 0.5;
+    aura.position.y = 0.08;
+    aura.name = 'realisticBossAura';
+    aura.userData.spinSpeed = 0.45;
+    refs.body.add(aura);
+    animatedExtras.push(aura);
     return animatedExtras;
   }
 

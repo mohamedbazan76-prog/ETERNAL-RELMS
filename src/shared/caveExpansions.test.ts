@@ -175,6 +175,8 @@ test('All 18 cave expansion networks on floors -1..-3 are reachable from existin
     [-1]: reachableFromAnyStair(-1),
     [-2]: reachableFromAnyStair(-2),
     [-3]: reachableFromAnyStair(-3),
+    [-4]: new Set(),
+    [-5]: new Set(),
   };
 
   for (const probe of EXPANSION_PROBES) {

@@ -123,52 +123,61 @@ export function getRealisticMonsterMaterialPack(
   const textures: THREE.CanvasTexture[] = [];
   const materials: THREE.MeshStandardMaterial[] = [];
 
-  // Shared 32x32 procedural linear bump & roughness maps (fast to generate, rich tactile read)
+  // Shared 32x32 clean, broad painted bump & albedo maps (zero fine pixel noise; crisp top-down read)
   const hideBump = makeLinearDataTexture(32, (x, y) => {
-    const grain = hash2(x, y, 11) * 55;
-    const ridge = Math.sin(x * 0.65 + y * 0.35) * 28 + Math.cos(y * 0.8) * 18;
-    const scar = Math.abs((x - y * 0.7 - 6) % 24) < 1.2 ? -65 : 0;
-    return 135 + grain + ridge + scar;
+    const wave = Math.sin((x / 32) * Math.PI * 2) * 18 + Math.cos((y / 32) * Math.PI * 2) * 24;
+    const lobe = Math.sin(((x + y * 0.5) / 16) * Math.PI) * 16;
+    return 146 + wave + lobe;
   });
   const furBump = makeLinearDataTexture(32, (x, y) => {
-    const streak = hash2(Math.floor(x / 1), Math.floor(y / 3), 23) * 90;
-    return 95 + streak + Math.sin(x * 1.4) * 22;
+    const tuft = Math.sin((x / 32) * Math.PI * 6) * 26;
+    const flow = Math.cos(((y + Math.sin(x * 0.25) * 3) / 32) * Math.PI * 4) * 22;
+    return 132 + tuft + flow;
   });
   const metalBump = makeLinearDataTexture(32, (x, y) => {
-    const pit = hash2(x, y, 47) > 0.86 ? -70 : 0;
-    const scratch = hash2(x, Math.floor(y / 4), 53) * 40;
-    return 145 + scratch + pit;
+    const bevel = Math.abs(Math.sin((y / 32) * Math.PI * 2)) * 28;
+    const sheen = Math.cos(((x + y) / 32) * Math.PI * 2) * 14;
+    return 154 + bevel + sheen;
   });
   const boneBump = makeLinearDataTexture(32, (x, y) => {
-    const pore = hash2(x, y, 71) * 45;
-    const crack = Math.abs(Math.sin(x * 0.25 + y * 0.31)) < 0.06 ? -80 : 0;
-    return 160 + pore + crack;
+    const ridge = Math.sin((y / 32) * Math.PI * 2) * 22;
+    const smooth = Math.cos((x / 32) * Math.PI * 2) * 14;
+    return 172 + ridge + smooth;
   });
   const chitinBump = makeLinearDataTexture(32, (x, y) => {
-    const band = Math.sin(y * 0.85) * 32;
-    const dimple = hash2(x, y, 91) * 26;
-    return 150 + band + dimple;
+    // Broad overlapping carapace bands instead of noisy speckles
+    const bandPhase = (y % 16) / 16;
+    const arch = Math.sin(bandPhase * Math.PI) * 58;
+    const seam = bandPhase < 0.14 ? -48 : 0;
+    const crown = Math.sin((x / 32) * Math.PI) * 14;
+    return 142 + arch + seam + crown;
   });
   const obsidianEmissive = makeSrgbDetailTexture(32, (x, y) => {
-    const vein = Math.sin(x * 0.42 + Math.sin(y * 0.35) * 2.1);
-    const crack = Math.abs(vein) < 0.14 && hash2(x, y, 105) > 0.28;
-    return crack ? [255, 86, 18] : [6, 4, 8];
+    const vein = Math.sin(x * 0.28 + Math.sin(y * 0.22) * 2.2);
+    const crack = Math.abs(vein) < 0.18;
+    return crack ? [255, 96, 24] : [8, 5, 10];
   });
   const rustedMetalAlbedo = makeSrgbDetailTexture(32, (x, y) => {
-    const n = hash2(x, y, 131);
-    const rust = hash2(Math.floor(x / 2), Math.floor(y / 2), 137) > 0.62;
-    return rust ? [118 + n * 24, 58 + n * 16, 36 + n * 10] : [72 + n * 28, 76 + n * 28, 84 + n * 26];
+    const grad = 0.85 + 0.15 * Math.sin((y / 32) * Math.PI * 2);
+    const warmBand = y > 22 || y < 5;
+    if (warmBand) {
+      return [118 * grad, 64 * grad, 40 * grad];
+    }
+    return [84 * grad, 90 * grad, 102 * grad];
   });
   const linenAlbedo = makeSrgbDetailTexture(32, (x, y) => {
-    const weave = (x + y) % 2 === 0 ? 12 : -10;
-    const stain = hash2(Math.floor(x / 3), Math.floor(y / 3), 151) > 0.72 ? -34 : 0;
-    const v = 166 + weave + stain + hash2(x, y, 157) * 16;
-    return [v, v * 0.88, v * 0.66];
+    const wrapBand = Math.sin((y / 32) * Math.PI * 4) * 18;
+    const edgeDark = y % 8 < 2 ? -22 : 0;
+    const v = 184 + wrapBand + edgeDark;
+    return [v, v * 0.9, v * 0.72];
   });
   const gildedAlbedo = makeSrgbDetailTexture(32, (x, y) => {
-    const n = hash2(x, y, 173) * 22;
-    const tarnish = hash2(Math.floor(x / 3), Math.floor(y / 3), 179) > 0.76;
-    return tarnish ? [138 + n, 96 + n, 32] : [224 + n * 0.6, 172 + n * 0.5, 58 + n * 0.3];
+    const sheen = Math.sin(((x * 0.7 + y) / 32) * Math.PI * 2) * 22;
+    const border = y < 4 || y > 28;
+    if (border) {
+      return [154, 108, 38];
+    }
+    return [228 + sheen * 0.6, 178 + sheen * 0.5, 68 + sheen * 0.3];
   });
   textures.push(
     hideBump,
