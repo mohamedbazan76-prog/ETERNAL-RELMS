@@ -685,7 +685,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
               dialogue.npcId === 'npc-banker' ||
               dialogue.npcId === 'npc-solis-banker' ||
               dialogue.npcId === 'npc-aether-banker' ||
-              dialogue.npcId === 'npc-egypt-banker' ? (
+              dialogue.npcId === 'npc-egypt-banker' ||
+              dialogue.npcId === 'npc-frozen-banker' ? (
                 <Landmark className="h-4 w-4" />
               ) : (
                 <Vault className="h-4 w-4" />
@@ -695,7 +696,8 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                 dialogue.npcId === 'npc-banker' ||
                 dialogue.npcId === 'npc-solis-banker' ||
                 dialogue.npcId === 'npc-aether-banker' ||
-                dialogue.npcId === 'npc-egypt-banker'
+                dialogue.npcId === 'npc-egypt-banker' ||
+                dialogue.npcId === 'npc-frozen-banker'
                   ? 'Open Bank'
                   : 'Open Depot Vault'}
               </span>
@@ -707,6 +709,7 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
               <div className="flex w-full flex-col gap-2">
                 {dialogue.shipDestinations.map((dest) => {
                   const fee = dest.fee ?? dialogue.shipTravelFee ?? 0;
+                  const isPremiumLocked = Boolean(dest.premiumRequired && dest.locked);
                   return (
                     <button
                       key={dest.id}
@@ -714,7 +717,11 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                       data-testid={`npc-ship-travel-${dest.id}`}
                       disabled={playerGold < fee}
                       onClick={() => onShipTravel(dest.id)}
-                      className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl bg-gradient-to-r from-[#b8914c] to-[#e4be6d] px-3.5 py-2 text-left text-xs font-bold text-[#0d1117] shadow-md disabled:opacity-45"
+                      className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-left text-xs font-bold shadow-md disabled:opacity-45 ${
+                        isPremiumLocked
+                          ? 'border border-sky-400/60 bg-gradient-to-r from-[#132238] to-[#1b3352] text-sky-100'
+                          : 'bg-gradient-to-r from-[#b8914c] to-[#e4be6d] text-[#0d1117]'
+                      }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         <Ship className="h-4 w-4 shrink-0" />
@@ -723,8 +730,13 @@ export const NpcDialogueModal: React.FC<NpcDialogueModalProps> = ({
                           {dest.subtitle ? ` — ${dest.subtitle}` : ''}
                         </span>
                       </span>
-                      <span className="shrink-0 font-extrabold">
-                        {fee > 0 ? `${fee} gp` : 'Free'}
+                      <span className="flex shrink-0 items-center gap-1.5 font-extrabold">
+                        {isPremiumLocked && (
+                          <span className="rounded border border-amber-400/60 bg-amber-950/80 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200">
+                            LOCKED · 30D PREMIUM
+                          </span>
+                        )}
+                        <span>{fee > 0 ? `${fee} gp` : 'Free'}</span>
                       </span>
                     </button>
                   );

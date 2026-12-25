@@ -25,8 +25,10 @@ import {
 import {
   PLAYER_COLLISION_RADIUS,
   canStepPastEntities,
+  computeGentleSeparation,
   createEntityObstaclePredicate,
   getMonsterCollisionRadius,
+  resolveSmoothPlayerStep,
   type BlockingEntity,
 } from '../shared/entityCollision';
 import { BloodDecalPool } from './bloodDecals';
@@ -87,6 +89,7 @@ import {
   tileElevationY,
 } from '../shared/worldGrid';
 import { isInsideForgottenCathedral } from '../shared/forgottenCathedral';
+import type { CaveLightNode } from '../shared/caveDecorationPlan';
 import { soundEngine, type ArmorAudioTier } from './audio';
 import { createMaterialLibrary, type ProceduralMaterialLibrary } from './materials';
 import {
@@ -277,6 +280,7 @@ export interface EngineCallbacks {
   onGroundClick: (x: number, z: number) => void;
   onOverlayFrame?: OverlayFrameListener;
   onFirstFrameRendered?: (info: { elapsedMs: number; safeMode: boolean }) => void;
+  onHitMarker?: (info: { isCrit: boolean; isPvp: boolean; amount: number; blocked: boolean }) => void;
 }
 
 interface QualityProfile {
@@ -445,13 +449,15 @@ const _frostpeakFog = new THREE.Color(0x4b6a8a);
 const _venomMarshFog = new THREE.Color(0x1f3629);
 const _calderaFog = new THREE.Color(0x381c18);
 const _caveFog = new THREE.Color(0x1d1422);
-const _undergroundFog = new THREE.Color(0x16242f);
-const _ugF2Fog = new THREE.Color(0x112432);
-const _ugF3Fog = new THREE.Color(0x1d1322);
-const _ugF4Fog = new THREE.Color(0x191229);
-const _ugF5Fog = new THREE.Color(0x210e24);
-const _ugCathedralFog = new THREE.Color(0x22162e);
-const _ugEgyptFog = new THREE.Color(0x281c12);
+const _undergroundFog = new THREE.Color(0x203242);
+const _ugF2Fog = new THREE.Color(0x1c3448);
+const _ugF3Fog = new THREE.Color(0x2f1e35);
+const _ugF4Fog = new THREE.Color(0x2a1f42);
+const _ugF5Fog = new THREE.Color(0x36193b);
+const _ugCathedralFog = new THREE.Color(0x342345);
+const _ugEgyptFog = new THREE.Color(0x3d2c1e);
+const _ugReefFog = new THREE.Color(0x133547);
+const _ugRimepeakFog = new THREE.Color(0x18344c);
 const _ruinsFog = new THREE.Color(0x4c3d32);
 const _curFog = new THREE.Color(0x46516b);
 const _daySkyTint = new THREE.Color(0xffffff);
@@ -468,6 +474,8 @@ const _ugF4SkyTint = new THREE.Color(0x4a3166);
 const _ugF5SkyTint = new THREE.Color(0x6b2654);
 const _ugCathedralSkyTint = new THREE.Color(0x593c6e);
 const _ugEgyptSkyTint = new THREE.Color(0x664930);
+const _ugReefSkyTint = new THREE.Color(0x266575);
+const _ugRimepeakSkyTint = new THREE.Color(0x2b5a82);
 const _ruinsSkyTint = new THREE.Color(0xd1b89a);
 const _curSkyTint = new THREE.Color(0xffffff);
 
@@ -480,7 +488,14 @@ const _frostSunCol = new THREE.Color(0xcce7ff);
 const _venomSunCol = new THREE.Color(0xb6db9c);
 const _calderaSunCol = new THREE.Color(0xff9d6e);
 const _ruinsSunCol = new THREE.Color(0xebcba1);
-const _ugSunCol = new THREE.Color(0x9cb3d9);
+const _ugSunCol = new THREE.Color(0xffe0b2);
+const _ugF2SunCol = new THREE.Color(0x9be2ff);
+const _ugF3SunCol = new THREE.Color(0xff9e70);
+const _ugF4SunCol = new THREE.Color(0xd8b4fe);
+const _ugF5SunCol = new THREE.Color(0xfca5a5);
+const _ugEgyptSunCol = new THREE.Color(0xffdf9e);
+const _ugReefSunCol = new THREE.Color(0x99f6e4);
+const _ugRimepeakSunCol = new THREE.Color(0xb8ecff);
 const _curSunCol = new THREE.Color(0xffe7bf);
 
 const _eldoriaHemiSky = new THREE.Color(0x9cc5f4);
@@ -491,18 +506,30 @@ const _frostHemiSky = new THREE.Color(0xb6dcf9);
 const _venomHemiSky = new THREE.Color(0x628c68);
 const _calderaHemiSky = new THREE.Color(0x8c5646);
 const _ruinsHemiSky = new THREE.Color(0xb09983);
-const _ugHemiSky = new THREE.Color(0x4e5a78);
+const _ugHemiSky = new THREE.Color(0x6b8eb5);
+const _ugF2HemiSky = new THREE.Color(0x6ba6cf);
+const _ugF3HemiSky = new THREE.Color(0xb88492);
+const _ugF4HemiSky = new THREE.Color(0x9a88c2);
+const _ugF5HemiSky = new THREE.Color(0xb5729a);
+const _ugEgyptHemiSky = new THREE.Color(0xd9b88c);
+const _ugReefHemiSky = new THREE.Color(0x52c7d4);
+const _ugRimepeakHemiSky = new THREE.Color(0x7cc8f8);
 const _curHemiSky = new THREE.Color(0x9cc5f4);
 
 const _eldoriaHemiGnd = new THREE.Color(0x424d3b);
 const _desertHemiGnd = new THREE.Color(0x6b4c24);
 const _aetherHemiGnd = new THREE.Color(0x3a352c);
-const _darkwoodHemiGnd = new THREE.Color(0x16221c);
-const _frostHemiGnd = new THREE.Color(0x33475c);
-const _venomHemiGnd = new THREE.Color(0x1d2b1c);
-const _calderaHemiGnd = new THREE.Color(0x3d1a14);
-const _ugHemiGnd = new THREE.Color(0x1a222d);
-const _ugEgyptHemiGnd = new THREE.Color(0x3b2818);
+const _darkwoodHemiGnd = new THREE.Color(0x243b2e);
+const _frostHemiGnd = new THREE.Color(0x3a526a);
+const _venomHemiGnd = new THREE.Color(0x2d442b);
+const _calderaHemiGnd = new THREE.Color(0x56261d);
+const _ugHemiGnd = new THREE.Color(0x996b38);
+const _ugF2HemiGnd = new THREE.Color(0x876a46);
+const _ugF3HemiGnd = new THREE.Color(0xa8663d);
+const _ugF4HemiGnd = new THREE.Color(0x7c5a6e);
+const _ugF5HemiGnd = new THREE.Color(0x8c4a56);
+const _ugEgyptHemiGnd = new THREE.Color(0xa87a3d);
+const _ugReefHemiGnd = new THREE.Color(0x5e7d6c);
 const _curHemiGnd = new THREE.Color(0x2e261d);
 
 const _eldoriaRimCol = new THREE.Color(0x74a4e8);
@@ -513,6 +540,11 @@ const _frostRimCol = new THREE.Color(0x9be2ff);
 const _venomRimCol = new THREE.Color(0x6ee788);
 const _calderaRimCol = new THREE.Color(0xff7738);
 const _ruinsRimCol = new THREE.Color(0xc49a76);
+const _ugF2RimCol = new THREE.Color(0x38bdf8);
+const _ugReefRimCol = new THREE.Color(0x2dd4bf);
+const _ugF3RimCol = new THREE.Color(0xf97316);
+const _ugF4RimCol = new THREE.Color(0xc084fc);
+const _ugF5RimCol = new THREE.Color(0xf43f5e);
 const _curRimCol = new THREE.Color(0x74a4e8);
 const _nightFog = new THREE.Color(0x284068);
 const _nightSun = new THREE.Color(0x88aae0);
@@ -729,9 +761,16 @@ export class GameEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private hemiLight: THREE.HemisphereLight;
+  private caveAmbientLight: THREE.AmbientLight;
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private torchLight: THREE.PointLight;
+  private playerFillLight: THREE.PointLight;
+  private cavePointLightPool: THREE.PointLight[] = [];
+  private cavePoolTargets: Array<CaveLightNode | null> = [];
+  private cavePoolBestDistSq: number[] = [];
+  private lastCavePoolScanFloor: FloorId = 0;
+  private lastCavePoolScanFrame = -99;
   private skyDome: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex: THREE.CanvasTexture };
   private celestialGroup: THREE.Group;
   private sunDisc: THREE.Mesh;
@@ -937,6 +976,10 @@ export class GameEngine {
   private combatShakeEnabled = false;
   private showDamageNumbers = true;
   private shakeIntensity = 0;
+  private screenFlashOpacity = 0;
+  private screenFlashEl: HTMLDivElement | null = null;
+  private biomeGradeEl: HTMLDivElement | null = null;
+  private lastBiomeGradeKey = '';
   private bossDeathSlowMoTimer = 0;
   private lootSparkleAccum = 0;
   private smoothedDt = 1 / 60;
@@ -1095,6 +1138,28 @@ export class GameEngine {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
+    const flashEl = document.createElement('div');
+    flashEl.style.position = 'absolute';
+    flashEl.style.inset = '0';
+    flashEl.style.pointerEvents = 'none';
+    flashEl.style.opacity = '0';
+    flashEl.style.zIndex = '2';
+    container.appendChild(flashEl);
+    this.screenFlashEl = flashEl;
+
+    // Zero-cost mobile-friendly cinematic vignette & subtle biome color grade (no backdrop-filter / no extra WebGL pass)
+    const gradeEl = document.createElement('div');
+    gradeEl.style.position = 'absolute';
+    gradeEl.style.inset = '0';
+    gradeEl.style.pointerEvents = 'none';
+    gradeEl.style.zIndex = '1';
+    gradeEl.style.transition = 'opacity 600ms ease';
+    gradeEl.style.background =
+      'radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 56%, rgba(8,14,24,0.34) 100%)';
+    gradeEl.style.opacity = '1';
+    container.appendChild(gradeEl);
+    this.biomeGradeEl = gradeEl;
+
     this.scene = new THREE.Scene();
     this.scene.background = _curFog;
     this.fog = new THREE.FogExp2(0x46516b, 0.0062);
@@ -1172,9 +1237,13 @@ export class GameEngine {
     );
     this.camera.lookAt(this.camLookAt);
 
-    // 3-Point Stylized Fantasy Outdoor Rig (balanced natural daylight, zero extra PointLights)
+    // 3-Point Stylized Fantasy Outdoor Rig + Dedicated Cave Ambient & Pooled PointLight Rig
     this.hemiLight = new THREE.HemisphereLight(0x9cc5f4, 0x424d3b, 0.86);
     this.scene.add(this.hemiLight);
+
+    // Readable dark-slate cave ambient fill (0 during surface day, lifts shadow faces underground & at night)
+    this.caveAmbientLight = new THREE.AmbientLight(0x557396, 0);
+    this.scene.add(this.caveAmbientLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffe7bf, 2.3);
     this.sunLight.position.set(28, 38, 22);
@@ -1197,11 +1266,28 @@ export class GameEngine {
     this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
     this.scene.add(this.rimLight);
 
-    // Single capped flickering torch light (only attached to scene on capable desktop hardware GPUs;
-    // software GL / weak / mobile / low keep 0 scene PointLights and rely on emissive bulbs + glow pools).
+    // Legacy single flickering surface torch light (kept on capable desktop hardware GPUs only)
     this.torchLight = new THREE.PointLight(0xff9b3d, 2.6, 17, 1.75);
     this.torchLight.position.set(4, 3.2, 6);
     this.syncTorchLightAttachment();
+
+    // Always-on player-following fill PointLight (9.5 tiles = 19m radius) for caves & moonlit nights
+    this.playerFillLight = new THREE.PointLight(0xffdfb0, 0, 19, 1.35);
+    this.playerFillLight.castShadow = false;
+    this.playerFillLight.position.set(0, 3.2, 8);
+    this.scene.add(this.playerFillLight);
+
+    // Fixed pool of 5 cave PointLights pre-attached once (zero dynamic add/remove shader recompiles!)
+    // Constrained/mobile/low tiers drive up to 4 nearest lights; medium/high/ultra drive up to 5.
+    for (let i = 0; i < 5; i++) {
+      const pl = new THREE.PointLight(0xffa64d, 0, 20, 1.45);
+      pl.castShadow = false;
+      pl.position.set(0, -100, 0);
+      this.scene.add(pl);
+      this.cavePointLightPool.push(pl);
+      this.cavePoolTargets.push(null);
+      this.cavePoolBestDistSq.push(Infinity);
+    }
 
     this.libs = createMaterialLibrary(this.renderer, this.isSoftwareGl);
     this.libs.applyQuality(normalizedQuality);
@@ -1230,7 +1316,7 @@ export class GameEngine {
     this.scene.add(this.contactShadowInst);
 
     // Lightweight soft radial glow beneath the player (0 PointLights) so caves and moonlit nights stay readable
-    this.playerCaveGlowGeo = new THREE.PlaneGeometry(13.5, 13.5);
+    this.playerCaveGlowGeo = new THREE.PlaneGeometry(18.0, 18.0);
     this.playerCaveGlowGeo.rotateX(-Math.PI / 2);
     const glowCanvas = document.createElement('canvas');
     glowCanvas.width = 128;
@@ -1497,7 +1583,24 @@ export class GameEngine {
     });
   }
 
+  private syncCaveKeyLightsBudget() {
+    if (!this.world?.caveLampGroups) return;
+    const budget = this.getCurrentLightBudget();
+    const allowRealCaveKeyLights =
+      budget.allowTorchPointLight && this.manualGraphics.lightingAndLamps && this.quality !== 'low';
+    for (const grp of Object.values(this.world.caveLampGroups)) {
+      if (!grp) continue;
+      for (let i = 0; i < grp.children.length; i++) {
+        const child = grp.children[i];
+        if ((child as THREE.PointLight).isLight && (child as THREE.PointLight).isPointLight) {
+          child.visible = allowRealCaveKeyLights;
+        }
+      }
+    }
+  }
+
   private syncTorchLightAttachment() {
+    this.syncCaveKeyLightsBudget();
     if (!this.torchLight) return;
     const budget = this.getCurrentLightBudget();
     const shouldAttach = budget.allowTorchPointLight && this.profile.torchLight;
@@ -1677,6 +1780,7 @@ export class GameEngine {
     } catch {
       // ignore VFX light cleanup errors
     }
+    this.syncCaveKeyLightsBudget();
     this.scene.environment = null;
     try {
       this.libs.disableCustomShaders();
@@ -2247,9 +2351,16 @@ export class GameEngine {
     }
     const cinematicOn = this.manualGraphics.cinematicToneAndVignette !== false;
     this.renderer.toneMapping = cinematicOn ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-    this.renderer.toneMappingExposure = cinematicOn ? 1.12 : 1.0;
+    this.renderer.toneMappingExposure =
+      this.selfFloor < 0
+        ? cinematicOn
+          ? 1.28
+          : 1.12
+        : cinematicOn
+        ? 1.12
+        : 1.0;
     if (this.vignettePass?.uniforms?.darkness) {
-      this.vignettePass.uniforms.darkness.value = cinematicOn ? 0.14 : 0;
+      this.vignettePass.uniforms.darkness.value = cinematicOn ? (this.selfFloor < 0 ? 0.08 : 0.14) : 0;
     }
     if (this.manualGraphics.monsterStyle !== prevMonsterStyle) {
       clearMonsterPortraitCache();
@@ -2940,10 +3051,11 @@ export class GameEngine {
       this.torchLight.distance = 17;
     } else {
       // Subterranean cave floors: atmospheric lantern/torch ambience while keeping monsters & paths crisp
-      this.sunLight.intensity = 0.58;
-      this.hemiLight.intensity = 1.05;
-      this.torchLight.distance = 24;
+      this.sunLight.intensity = 1.08 * (!this.rimLight.visible ? 1.32 : 1.0);
+      this.hemiLight.intensity = 1.40 * (!this.rimLight.visible ? 1.32 : 1.0);
+      this.torchLight.distance = 28;
     }
+    this.syncCaveKeyLightsBudget();
   }
 
   public setFloor(floor: FloorId) {
@@ -3522,6 +3634,9 @@ export class GameEngine {
             if (isBoss && this.manualGraphics.combatStyle === 'enhanced') {
               this.bossDeathSlowMoTimer = 0.48;
               soundEngine.playBossDeathShockwave(m.x, m.z);
+              if (Math.hypot(this.selfPos.x - m.x, this.selfPos.z - m.z) < 24) {
+                this.triggerScreenFlash(0xfacc15, 0.18);
+              }
             }
           }
         } else if (wasDead && !isDead) {
@@ -3780,20 +3895,30 @@ export class GameEngine {
           break;
         }
       }
-      if (!fx.targetId || fx.targetId !== this.selfId) {
-        for (const entry of this.playerRigs.values()) {
-          if (fx.targetId && entry.data.id === fx.targetId && fx.combatSource === 'player_hit') {
-            entry.rig.hitAnim = 1.0;
-            entry.hitFlashColor = flashRgb;
+      let hitPlayerTarget = false;
+      for (const entry of this.playerRigs.values()) {
+        if (fx.targetId && entry.data.id === fx.targetId && fx.combatSource === 'player_hit') {
+          hitPlayerTarget = true;
+          entry.rig.hitAnim = 1.0;
+          entry.hitFlashColor = flashRgb;
+          if (entry.data.id !== this.selfId) {
             entry.knockbackX = nx * kbDist;
             entry.knockbackZ = nz * kbDist;
-            if (hitStopSec > 0) {
-              entry.hitStopTimer = Math.max(entry.hitStopTimer, hitStopSec);
-              freezeAttacker();
-            }
-            break;
           }
+          if (hitStopSec > 0) {
+            entry.hitStopTimer = Math.max(entry.hitStopTimer, hitStopSec);
+            freezeAttacker();
+          }
+          break;
         }
+      }
+      if (isSelfSource && !isSelfTarget) {
+        this.callbacks.onHitMarker?.({
+          isCrit: Boolean(fx.isCrit),
+          isPvp: hitPlayerTarget,
+          amount: typeof fx.amount === 'number' ? fx.amount : 0,
+          blocked: Boolean(fx.blocked),
+        });
       }
     }
 
@@ -3909,8 +4034,25 @@ export class GameEngine {
       const look = resolveSpellVfxLook(fx.spellId, fx.element);
       const boost = look.heavyHitStop || fx.isCrit ? 0.24 : 0.14;
       this.shakeIntensity = Math.min(0.42, this.shakeIntensity + boost);
+      if (
+        this.manualGraphics.combatStyle === 'enhanced' &&
+        (look.heavyHitStop || fx.isCrit || fx.element === 'energy' || fx.element === 'fire')
+      ) {
+        this.triggerScreenFlash(look.primaryColor, look.heavyHitStop || fx.isCrit ? 0.16 : 0.1);
+      }
     }
   };
+
+  private triggerScreenFlash(colorHex: number, peakOpacity: number) {
+    if (!this.screenFlashEl || this.manualGraphics.combatStyle !== 'enhanced') return;
+    if (this.manualGraphics.screenShake === 'off') return;
+    const r = (colorHex >> 16) & 0xff;
+    const g = (colorHex >> 8) & 0xff;
+    const b = colorHex & 0xff;
+    this.screenFlashEl.style.background = `radial-gradient(circle at 50% 50%, rgba(${r},${g},${b},0.35) 0%, rgba(${r},${g},${b},0.9) 100%)`;
+    this.screenFlashOpacity = Math.max(this.screenFlashOpacity, Math.min(0.18, peakOpacity));
+    this.screenFlashEl.style.opacity = this.screenFlashOpacity.toFixed(3);
+  }
 
   private triggerAttackerSwing(fx: CombatEffectEvent) {
     const checkPlayers = fx.combatSource !== 'monster_hit';
@@ -3987,6 +4129,15 @@ export class GameEngine {
         soundEngine.playSpellCast(fx, isSelfSource, isSelfTarget);
 
         if (travelDist > 1.6 && this.vfx.isEnabled()) {
+          const look = resolveSpellVfxLook(fx.spellId, fx.element);
+          this.vfx.spawnTelegraphRing(
+            fx.toX,
+            toGroundY,
+            fx.toZ,
+            look.primaryColor,
+            fx.radius ?? look.shockwaveScale,
+            0.24
+          );
           this.vfx.launchProjectile(fx, fx.fromX, fromY, fx.fromZ, fx.toX, toGroundY + 0.9, fx.toZ, true);
         } else {
           this.handleVfxImpact(fx, fx.toX, toGroundY + 0.9, fx.toZ, false);
@@ -4096,13 +4247,18 @@ export class GameEngine {
     }
   }
 
-  private canStepLocal(fromX: number, fromZ: number, toX: number, toZ: number): boolean {
+  private canTerrainStepLocal(fromX: number, fromZ: number, toX: number, toZ: number): boolean {
     const fromCell = getTileAtWorld(fromX, fromZ, this.selfFloor);
     const toCell = getTileAtWorld(toX, toZ, this.selfFloor);
     if (!toCell.walkable) return false;
     if (fromCell.level !== toCell.level && fromCell.kind !== 'stairs' && toCell.kind !== 'stairs') {
       return false;
     }
+    return true;
+  }
+
+  private canStepLocal(fromX: number, fromZ: number, toX: number, toZ: number): boolean {
+    if (!this.canTerrainStepLocal(fromX, fromZ, toX, toZ)) return false;
     const blockers = this.collectLocalBlockers(this.selfFloor, 8);
     if (
       blockers.length > 0 &&
@@ -4120,6 +4276,26 @@ export class GameEngine {
       return false;
     }
     return true;
+  }
+
+  private resolveStepLocal(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number
+  ): { x: number; z: number; blocked: boolean } {
+    const blockers = this.collectLocalBlockers(this.selfFloor, 8);
+    return resolveSmoothPlayerStep(
+      fromX,
+      fromZ,
+      toX,
+      toZ,
+      PLAYER_COLLISION_RADIUS,
+      this.selfFloor,
+      (fx, fz, tx, tz) => this.canTerrainStepLocal(fx, fz, tx, tz),
+      blockers,
+      this.selfId ?? undefined
+    );
   }
 
   private onResize = () => {
@@ -4313,12 +4489,13 @@ export class GameEngine {
   };
 
   private onVisibilityChange = () => {
+    if (this.disposed) return;
     if (document.visibilityState === 'hidden') {
       this.setPaused(true);
     } else {
-      this.setPaused(false);
       this.lastRenderTickAt = 0;
-      if (!this.frameId) {
+      this.setPaused(false);
+      if (!this.disposed && !this.paused && !this.frameId) {
         this.frameId = requestAnimationFrame(this.tick);
       }
     }
@@ -4650,9 +4827,15 @@ export class GameEngine {
         targetTorsoX = Math.sin(rig.animPhase * 2) * 0.07 * rig.moveBlend - hitRecoil * 0.16 + rearBack;
         targetTorsoZ = Math.cos(rig.animPhase) * 0.08 * rig.moveBlend;
       } else if (sp === 'crab') {
-        // Side-to-side armored scuttle roll
-        targetTorsoZ = Math.sin(rig.animPhase) * 0.16 * rig.moveBlend;
-        targetTorsoX = -0.06 + atkSin * 0.24 - hitRecoil * 0.14;
+        // Side-to-side armored scuttle roll + idle breathing sway + snap telegraph lunge
+        const crabTelegraph =
+          rig.attackAnim > 0.56
+            ? -Math.sin(((rig.attackAnim - 0.56) / 0.44) * Math.PI) * 0.22
+            : atkSlash * 0.34;
+        targetTorsoZ =
+          Math.sin(rig.animPhase) * 0.16 * rig.moveBlend +
+          Math.sin(time * 1.9) * 0.032 * (1 - rig.moveBlend * 0.65);
+        targetTorsoX = -0.06 + crabTelegraph - hitRecoil * 0.14;
       } else if (sp === 'scorpion') {
         // Low coiled desert ambush stance with lunge forward
         targetTorsoX = -0.04 + rig.moveBlend * 0.08 + atkSin * 0.32 - hitRecoil * 0.16;
@@ -4709,12 +4892,23 @@ export class GameEngine {
       } else if (sp === 'spider' || sp === 'beetle') {
         const abdPulse = Math.sin(time * 4.6) * 0.04;
         rig.torso.scale.set(1 + abdPulse, 1 - abdPulse * 0.5, 1 + abdPulse);
+      } else if (sp === 'crab') {
+        const shellPulse = Math.sin(time * 2.8) * 0.028;
+        rig.torso.scale.set(1 + shellPulse * 0.85, 1 - shellPulse * 0.45, 1 + shellPulse);
       } else if (!rig.vocation) {
         const bAmp = isQuad ? 0.028 : 0.022;
+        const atkSquash =
+          this.manualGraphics.combatStyle === 'enhanced' && rig.attackAnim > 0
+            ? rig.attackAnim > 0.62
+              ? 0.065 * Math.sin(((rig.attackAnim - 0.62) / 0.38) * Math.PI)
+              : -0.075 * Math.sin((rig.attackAnim / 0.62) * Math.PI)
+            : 0;
+        const sy = Math.max(0.84, Math.min(1.16, 1 + breath * bAmp + atkSquash));
+        const sxz = 1 / Math.sqrt(sy);
         rig.torso.scale.set(
-          1 + breath * bAmp * 0.72,
-          1 + breath * bAmp,
-          1 + breath * bAmp * 0.85
+          sxz * (1 + breath * bAmp * 0.25),
+          sy,
+          sxz * (1 + breath * bAmp * 0.32)
         );
       } else {
         rig.torso.scale.y = 1 + breath * (isQuad ? 0.025 : 0.018);
@@ -4826,9 +5020,11 @@ export class GameEngine {
       let targetLeftZ = rig.vocation ? -0.06 : isKraken ? Math.cos(time * 2.1) * 0.14 : 0;
 
       if (sp === 'spider' || sp === 'crab' || sp === 'scorpion') {
-        // Snapping pincers/chelicerae idle wave + double-claw snap on attack
-        targetLeftX = Math.sin(time * 5.2) * 0.16 - atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.72 : 0.55);
-        targetLeftZ = -0.14 - atkSin * 0.42;
+        // Snapping pincers/chelicerae idle wave + anticipation pull-back & snap follow-through
+        const clawDrive = sp === 'crab' && rig.attackAnim > 0 ? atkSlash * 0.96 : atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.72 : 0.55);
+        const clawWind = sp === 'crab' && rig.attackAnim > 0.58 ? 0.34 * Math.sin(((rig.attackAnim - 0.58) / 0.42) * Math.PI) : 0;
+        targetLeftX = Math.sin(time * 5.2) * 0.16 - clawDrive + clawWind;
+        targetLeftZ = -0.14 - clawDrive * 0.52 - clawWind * 0.45;
       } else if (sp === 'mummy') {
         // Outstretched mummy curse-arm raised forward
         targetLeftX = -0.82 + Math.sin(time * 2.2) * 0.1 - stride * 0.28 - atkSin * 0.48;
@@ -4903,8 +5099,10 @@ export class GameEngine {
       let targetRightZ = rig.vocation ? 0.06 : isKraken ? -Math.cos(time * 2.1 + 1.4) * 0.14 : 0;
 
       if (sp === 'spider' || sp === 'crab' || sp === 'scorpion') {
-        targetRightX = Math.cos(time * 5.2) * 0.16 - atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.76 : 0.55);
-        targetRightZ = 0.14 + atkSin * 0.42;
+        const clawDriveR = sp === 'crab' && rig.attackAnim > 0 ? atkSlash * 1.02 : atkSin * (sp === 'crab' || sp === 'scorpion' ? 0.76 : 0.55);
+        const clawWindR = sp === 'crab' && rig.attackAnim > 0.58 ? 0.38 * Math.sin(((rig.attackAnim - 0.58) / 0.42) * Math.PI) : 0;
+        targetRightX = Math.cos(time * 5.2) * 0.16 - clawDriveR + clawWindR;
+        targetRightZ = 0.14 + clawDriveR * 0.54 + clawWindR * 0.45;
       } else if (sp === 'mummy') {
         targetRightX = -0.58 + Math.cos(time * 2.2) * 0.08 + stride * 0.25;
         targetRightZ = 0.1;
@@ -5202,7 +5400,10 @@ export class GameEngine {
         regions.far.visible = focusX >= -105 - regReach && focusX <= 105 + regReach;
         regions.solis.visible = focusX >= 100 - regReach && focusX <= 295 + regReach;
         regions.aether.visible = focusX >= 285 - regReach && focusX <= 445 + regReach;
-        regions.darkwood.visible = focusX >= 435 - regReach;
+        regions.darkwood.visible = focusX >= 435 - regReach && focusX <= 712 + regReach;
+        if (regions.iceContinent) {
+          regions.iceContinent.visible = focusX >= 700 - regReach;
+        }
         const egyptVisible = focusZ <= -114 + regReach;
         regions.egypt.visible = egyptVisible;
         if (egyptVisible) {
@@ -5306,9 +5507,12 @@ export class GameEngine {
       this.lodCounts.lod2 = 0;
       this.lodCounts.culled = 0;
 
-    // Animate world crystals, beacons, Nile props & fountain water ripples (skip culled & off-floor regions!)
+    // Animate world crystals, beacons, Nile props, aurora & fountain water ripples (skip culled & off-floor regions!)
     const animProps = this.world.animatedProps;
     const isSurfaceActive = this.showcaseActive || this.selfFloor === 0;
+    if (isSurfaceActive && (this.world.regionArchGroups?.iceContinent?.visible ?? true)) {
+      this.world.updateAurora?.(elapsed);
+    }
     const egyptVis = isSurfaceActive && (this.world.regionArchGroups?.egypt.visible ?? true);
     const waterQ = this.manualGraphics.waterQuality;
     for (let i = 0; i < animProps.length; i++) {
@@ -5457,6 +5661,11 @@ export class GameEngine {
         this.torchLight.position.set(3.8, 3.0, 7.2);
         this.torchLight.intensity = 2.6 + Math.sin(elapsed * 9.5) * 0.35;
       }
+      this.caveAmbientLight.intensity = 0;
+      this.playerFillLight.intensity = 0;
+      for (let i = 0; i < this.cavePointLightPool.length; i++) {
+        this.cavePointLightPool[i].intensity = 0;
+      }
       this.skyDome.mesh.position.copy(this.camera.position);
       this.ambientLife?.update(heroX, heroZ, elapsed, true, false, 0.25, _daySkyTint);
 
@@ -5524,8 +5733,30 @@ export class GameEngine {
               }
             : undefined,
         },
-        (fx, fz, tx, tz) => this.canStepLocal(fx, fz, tx, tz)
+        (fx, fz, tx, tz) => this.canStepLocal(fx, fz, tx, tz),
+        (fx, fz, tx, tz) => this.resolveStepLocal(fx, fz, tx, tz)
       );
+
+      // Gentle anti-overlap separation if another player briefly overlaps after lag/respawn
+      if (this.selfId && !isMoving && this.predictedClickPath.length === 0) {
+        const nearby = this.collectLocalBlockers(this.selfFloor, 4);
+        const sep = computeGentleSeparation(
+          this.selfId,
+          this.moveState.x,
+          this.moveState.z,
+          PLAYER_COLLISION_RADIUS,
+          this.selfFloor,
+          nearby,
+          (fx, fz, tx, tz) => this.canTerrainStepLocal(fx, fz, tx, tz),
+          0.09
+        );
+        if (sep.separated) {
+          this.moveState.x = sep.x;
+          this.moveState.z = sep.z;
+          this.moveState.renderX += (sep.x - this.moveState.renderX) * 0.45;
+          this.moveState.renderZ += (sep.z - this.moveState.renderZ) * 0.45;
+        }
+      }
 
       this.selfPos.x = this.moveState.renderX;
       this.selfPos.z = this.moveState.renderZ;
@@ -5613,6 +5844,13 @@ export class GameEngine {
     } else {
       this.shakeIntensity = 0;
     }
+    if (this.screenFlashEl && this.screenFlashOpacity > 0.002) {
+      this.screenFlashOpacity *= Math.exp(-18 * rawDt);
+      this.screenFlashEl.style.opacity = this.screenFlashOpacity > 0.003 ? this.screenFlashOpacity.toFixed(3) : '0';
+    } else if (this.screenFlashEl && this.screenFlashOpacity !== 0) {
+      this.screenFlashOpacity = 0;
+      this.screenFlashEl.style.opacity = '0';
+    }
 
     this.camera.position.set(
       this.camLookAt.x + dirX * this.camDist + shakeX,
@@ -5675,9 +5913,9 @@ export class GameEngine {
         this.torchLight.position.lerp(_torchTarget, 1 - Math.exp(-6 * dt));
         const flicker = Math.sin(elapsed * 11.3) * 0.28 + Math.sin(elapsed * 17.7) * 0.16;
         if (this.selfFloor < 0) {
-          this.torchLight.distance = 22;
+          this.torchLight.distance = 28;
           this.torchLight.intensity =
-            this.cachedNearestTorchDistSq < 780 ? 3.2 + flicker : 1.1;
+            this.cachedNearestTorchDistSq < 780 ? 3.6 + flicker : 1.8;
         } else {
           this.torchLight.distance = 17 + this.surfaceNightMix * 6;
           const surfaceBase = 0.68 + this.surfaceNightMix * 2.45;
@@ -5692,25 +5930,39 @@ export class GameEngine {
 
     // Dynamic biome & underground floor atmosphere grading across every hunting region
     const inUnderground = this.selfFloor < 0;
-    const inDarkwood = !inUnderground && focusX >= 438;
-    const inAetherport = !inUnderground && !inDarkwood && focusX >= 295;
-    const inPortSolisCoast = !inUnderground && !inAetherport && !inDarkwood && focusX >= 100;
-    const inFrostpeak = !inUnderground && focusX <= -30 && focusZ <= -30;
-    const inVenomMarsh = !inUnderground && !inPortSolisCoast && !inAetherport && !inDarkwood && focusX >= 30 && focusZ <= -30;
+    const inIceContinent = !inUnderground && focusX >= 706 && focusZ > -114;
+    const inDarkwood = !inUnderground && !inIceContinent && focusX >= 438;
+    const inAetherport = !inUnderground && !inIceContinent && !inDarkwood && focusX >= 295;
+    const inPortSolisCoast = !inUnderground && !inIceContinent && !inAetherport && !inDarkwood && focusX >= 100;
+    const inFrostpeak = !inUnderground && !inIceContinent && focusX <= -30 && focusZ <= -30;
+    const inVenomMarsh = !inUnderground && !inPortSolisCoast && !inAetherport && !inDarkwood && !inIceContinent && focusX >= 30 && focusZ <= -30;
     const inCaldera =
       !inUnderground &&
       !inPortSolisCoast &&
       !inAetherport &&
       !inDarkwood &&
+      !inIceContinent &&
       ((focusX >= 30 && focusZ >= 30) || focusZ >= 40);
     const inRuins = !inUnderground && !inFrostpeak && !inCaldera && focusX <= -36 && Math.abs(focusZ) <= 44;
     const inDesert = !inUnderground && focusZ <= -114;
 
     const inEgyptTomb = inUnderground && focusZ <= -114;
+    const inRimepeakCave = inUnderground && focusX >= 706 && focusZ > -114;
     const inCathedral = inUnderground && isInsideForgottenCathedral(focusX, focusZ, this.selfFloor);
+    const inReefVault =
+      inUnderground &&
+      this.selfFloor <= -2 &&
+      focusX >= 205 &&
+      focusX <= 332 &&
+      focusZ >= -80 &&
+      focusZ <= 48;
     const desiredFog = inUnderground
       ? inEgyptTomb
         ? _ugEgyptFog
+        : inRimepeakCave
+        ? _ugRimepeakFog
+        : inReefVault
+        ? _ugReefFog
         : this.selfFloor <= -5
         ? _ugF5Fog
         : this.selfFloor === -4
@@ -5724,6 +5976,8 @@ export class GameEngine {
         : _undergroundFog
       : inDesert
       ? _desertFog
+      : inIceContinent
+      ? _frostpeakFog
       : inDarkwood
       ? _darkwoodFog
       : inAetherport
@@ -5742,18 +5996,24 @@ export class GameEngine {
 
     const baseDensity = inUnderground
       ? inEgyptTomb
-        ? 0.0124
+        ? 0.0096
+        : inRimepeakCave
+        ? 0.0086
+        : inReefVault
+        ? 0.0102
         : this.selfFloor <= -5
-        ? 0.0145
+        ? 0.0118
         : this.selfFloor === -4
-        ? 0.0148
+        ? 0.0114
         : inCathedral
-        ? 0.0138
+        ? 0.0110
         : this.selfFloor === -3
-        ? 0.016
+        ? 0.0124
         : this.selfFloor === -2
-        ? 0.0148
-        : 0.0132
+        ? 0.0112
+        : 0.0102
+      : inIceContinent
+      ? 0.0068
       : inDarkwood
       ? 0.0114
       : inCaldera
@@ -5768,14 +6028,29 @@ export class GameEngine {
       ? 0.0082
       : 0.0062;
 
+    const fogQualityMult = inUnderground
+      ? this.quality === 'low'
+        ? 1.12
+        : this.quality === 'medium'
+        ? 1.06
+        : 1.0
+      : this.quality === 'low'
+      ? 1.55
+      : this.quality === 'medium'
+      ? 1.18
+      : 1.0;
     const desiredDensity =
       baseDensity *
-      (this.quality === 'low' ? 1.55 : this.quality === 'medium' ? 1.18 : 1.0) *
+      fogQualityMult *
       VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].fogMult;
 
     const desiredTint = inUnderground
       ? inEgyptTomb
         ? _ugEgyptSkyTint
+        : inRimepeakCave
+        ? _ugRimepeakSkyTint
+        : inReefVault
+        ? _ugReefSkyTint
         : this.selfFloor <= -5
         ? _ugF5SkyTint
         : this.selfFloor === -4
@@ -5789,6 +6064,8 @@ export class GameEngine {
         : _caveSkyTint
       : inDesert
       ? _desertSkyTint
+      : inIceContinent
+      ? _frostSkyTint
       : inDarkwood
       ? _darkwoodSkyTint
       : inAetherport
@@ -5804,9 +6081,25 @@ export class GameEngine {
       : _daySkyTint;
 
     const desiredSun = inUnderground
-      ? _ugSunCol
+      ? inEgyptTomb
+        ? _ugEgyptSunCol
+        : inRimepeakCave
+        ? _ugRimepeakSunCol
+        : inReefVault
+        ? _ugReefSunCol
+        : this.selfFloor <= -5
+        ? _ugF5SunCol
+        : this.selfFloor === -4
+        ? _ugF4SunCol
+        : this.selfFloor === -3
+        ? _ugF3SunCol
+        : this.selfFloor === -2
+        ? _ugF2SunCol
+        : _ugSunCol
       : inDesert
       ? _desertSunCol
+      : inIceContinent
+      ? _frostSunCol
       : inDarkwood
       ? _darkwoodSunCol
       : inAetherport
@@ -5824,9 +6117,25 @@ export class GameEngine {
       : _eldoriaSunCol;
 
     const desiredHemiSky = inUnderground
-      ? _ugHemiSky
+      ? inEgyptTomb
+        ? _ugEgyptHemiSky
+        : inRimepeakCave
+        ? _ugRimepeakHemiSky
+        : inReefVault
+        ? _ugReefHemiSky
+        : this.selfFloor <= -5
+        ? _ugF5HemiSky
+        : this.selfFloor === -4
+        ? _ugF4HemiSky
+        : this.selfFloor === -3
+        ? _ugF3HemiSky
+        : this.selfFloor === -2
+        ? _ugF2HemiSky
+        : _ugHemiSky
       : inDesert
       ? _desertHemiSky
+      : inIceContinent
+      ? _frostHemiSky
       : inDarkwood
       ? _darkwoodHemiSky
       : inAetherport
@@ -5844,9 +6153,23 @@ export class GameEngine {
     const desiredHemiGnd = inUnderground
       ? inEgyptTomb
         ? _ugEgyptHemiGnd
+        : inRimepeakCave
+        ? _ugF2HemiGnd
+        : inReefVault
+        ? _ugReefHemiGnd
+        : this.selfFloor <= -5
+        ? _ugF5HemiGnd
+        : this.selfFloor === -4
+        ? _ugF4HemiGnd
+        : this.selfFloor === -3
+        ? _ugF3HemiGnd
+        : this.selfFloor === -2
+        ? _ugF2HemiGnd
         : _ugHemiGnd
       : inDesert
       ? _desertHemiGnd
+      : inIceContinent
+      ? _frostHemiGnd
       : inDarkwood
       ? _darkwoodHemiGnd
       : inAetherport
@@ -5859,8 +6182,26 @@ export class GameEngine {
       ? _calderaHemiGnd
       : _eldoriaHemiGnd;
 
-    const desiredRim = inDesert
+    const desiredRim = inUnderground
+      ? inRimepeakCave
+        ? _frostRimCol
+        : inReefVault
+        ? _ugReefRimCol
+        : this.selfFloor <= -5
+        ? _ugF5RimCol
+        : this.selfFloor === -4
+        ? _ugF4RimCol
+        : this.selfFloor === -3
+        ? _ugF3RimCol
+        : this.selfFloor === -2
+        ? _ugF2RimCol
+        : inEgyptTomb
+        ? _desertRimCol
+        : _eldoriaRimCol
+      : inDesert
       ? _desertRimCol
+      : inIceContinent
+      ? _frostRimCol
       : inDarkwood
       ? _darkwoodRimCol
       : inAetherport
@@ -5907,16 +6248,185 @@ export class GameEngine {
     const sunsetMix = dn.twilightMix;
 
     const nbProfile = getNightBrightnessProfile(this.manualGraphics.nightBrightness);
+    const cinematicOnNow = this.manualGraphics.cinematicToneAndVignette !== false;
+    const desiredExposure = inUnderground
+      ? cinematicOnNow
+        ? 1.28
+        : 1.12
+      : cinematicOnNow
+      ? 1.12
+      : 1.0;
+    if (Math.abs(this.renderer.toneMappingExposure - desiredExposure) > 0.005) {
+      this.renderer.toneMappingExposure = desiredExposure;
+    }
+    if (this.vignettePass?.uniforms?.darkness) {
+      this.vignettePass.uniforms.darkness.value = cinematicOnNow ? (inUnderground ? 0.08 : 0.14) : 0;
+    }
+    if (this.biomeGradeEl) {
+      const gradeKey = !cinematicOnNow
+        ? 'off'
+        : inUnderground
+        ? inEgyptTomb
+          ? 'cave_egypt'
+          : inRimepeakCave
+          ? 'cave_ice'
+          : this.selfFloor === -2
+          ? 'cave_reef'
+          : this.selfFloor <= -3
+          ? 'cave_deep'
+          : 'cave_std'
+        : inIceContinent
+        ? 'surf_ice'
+        : inDesert
+        ? 'surf_desert'
+        : nightMix > 0.55
+        ? 'surf_night'
+        : 'surf_day';
+      if (gradeKey !== this.lastBiomeGradeKey) {
+        this.lastBiomeGradeKey = gradeKey;
+        const map: Record<string, string> = {
+          off: 'none',
+          cave_egypt: 'radial-gradient(ellipse at 50% 48%, rgba(255,200,120,0.03) 50%, rgba(28,18,8,0.42) 100%)',
+          cave_ice: 'radial-gradient(ellipse at 50% 48%, rgba(120,210,255,0.04) 50%, rgba(8,22,42,0.42) 100%)',
+          cave_reef: 'radial-gradient(ellipse at 50% 48%, rgba(56,189,248,0.05) 50%, rgba(6,24,38,0.40) 100%)',
+          cave_deep: 'radial-gradient(ellipse at 50% 48%, rgba(249,115,22,0.04) 50%, rgba(24,8,10,0.46) 100%)',
+          cave_std: 'radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 52%, rgba(8,14,24,0.38) 100%)',
+          surf_ice: 'radial-gradient(ellipse at 50% 48%, rgba(186,230,253,0.04) 56%, rgba(12,30,54,0.30) 100%)',
+          surf_desert: 'radial-gradient(ellipse at 50% 48%, rgba(251,191,36,0.04) 58%, rgba(36,20,8,0.28) 100%)',
+          surf_night: 'radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 54%, rgba(8,12,26,0.38) 100%)',
+          surf_day: 'radial-gradient(ellipse at 50% 48%, rgba(255,240,210,0.03) 62%, rgba(10,16,24,0.24) 100%)',
+        };
+        this.biomeGradeEl.style.background = map[gradeKey] || map.surf_day;
+        this.biomeGradeEl.style.opacity = gradeKey === 'off' ? '0' : '1';
+      }
+    }
+
+    const activeLightBudget = this.getCurrentLightBudget();
     if (inUnderground) {
-      // Caves keep atmosphere while staying readable with cool rim light & soft player glow
-      this.sunLight.intensity = nbProfile.caveSunIntensity;
-      this.hemiLight.intensity = nbProfile.caveHemiIntensity;
-      this.rimLight.color.lerp(_nightSun, 0.30);
-      this.playerCaveGlowMesh.visible = nbProfile.playerCaveGlowOpacity > 0.01;
+      // Caves keep rich depth-coded moody slate/amber atmosphere while staying clearly readable on mobile
+      const noRimComp = !this.rimLight.visible ? 1.26 : 1.0;
+      this.sunLight.intensity = nbProfile.caveSunIntensity * noRimComp;
+      this.hemiLight.intensity = nbProfile.caveHemiIntensity * noRimComp;
+      this.caveAmbientLight.color.setHex(
+        inEgyptTomb
+          ? 0x7a654a
+          : inRimepeakCave
+          ? 0x4c78a8
+          : inReefVault
+          ? 0x3b7a8c
+          : this.selfFloor <= -5
+          ? 0x6b4560
+          : this.selfFloor === -4
+          ? 0x5c4d78
+          : this.selfFloor === -3
+          ? 0x73524d
+          : 0x516e8f
+      );
+      this.caveAmbientLight.intensity = nbProfile.caveAmbientIntensity;
+      this.rimLight.color.lerp(_nightSun, 0.14);
+
+      // Always-on player-following fill PointLight (9.5 tiles = 19m radius) for caves on every tier/mobile
+      this.playerFillLight.color.setHex(
+        inEgyptTomb
+          ? 0xffdf9e
+          : inRimepeakCave
+          ? 0x8be2ff
+          : inReefVault
+          ? 0x8ef5eb
+          : this.selfFloor <= -5
+          ? 0xffb3c6
+          : this.selfFloor === -4
+          ? 0xe2ccff
+          : this.selfFloor === -3
+          ? 0xffc694
+          : this.selfFloor === -2
+          ? 0xb5e6ff
+          : 0xffdeb0
+      );
+      this.playerFillLight.distance = 19;
+      this.playerFillLight.position.set(focusX, focusY + 2.85, focusZ);
+      this.playerFillLight.intensity = activeLightBudget.allowPlayerFillLight
+        ? nbProfile.cavePlayerFillIntensity * (0.96 + Math.sin(elapsed * 2.4) * 0.04)
+        : 0;
+
+      // Pooled nearest 4 (constrained/mobile/low) to 5 (medium/high/ultra) placed cave PointLights
+      const poolCap = Math.min(this.cavePointLightPool.length, activeLightBudget.maxCavePointLights);
+      const nodes = this.world.caveLightNodesByFloor[this.selfFloor] ?? [];
+      if (
+        this.selfFloor !== this.lastCavePoolScanFloor ||
+        this.frameCount - this.lastCavePoolScanFrame >= 8
+      ) {
+        this.lastCavePoolScanFloor = this.selfFloor;
+        this.lastCavePoolScanFrame = this.frameCount;
+        for (let slot = 0; slot < this.cavePointLightPool.length; slot++) {
+          this.cavePoolTargets[slot] = null;
+          this.cavePoolBestDistSq[slot] = Infinity;
+        }
+        const maxRangeSq = 36 * 36;
+        for (let i = 0; i < nodes.length; i++) {
+          const nd = nodes[i];
+          const dx = nd.x - focusX;
+          const dz = nd.z - focusZ;
+          const dSq = dx * dx + dz * dz;
+          if (dSq > maxRangeSq) continue;
+          // Insert into small sorted top-K (poolCap <= 5, zero heap allocations)
+          for (let slot = 0; slot < poolCap; slot++) {
+            if (dSq < this.cavePoolBestDistSq[slot]) {
+              for (let s = poolCap - 1; s > slot; s--) {
+                this.cavePoolBestDistSq[s] = this.cavePoolBestDistSq[s - 1];
+                this.cavePoolTargets[s] = this.cavePoolTargets[s - 1];
+              }
+              this.cavePoolBestDistSq[slot] = dSq;
+              this.cavePoolTargets[slot] = nd;
+              break;
+            }
+          }
+        }
+      }
+      const lampsActive = this.manualGraphics.lightingAndLamps;
+      for (let slot = 0; slot < this.cavePointLightPool.length; slot++) {
+        const pl = this.cavePointLightPool[slot];
+        const nd = slot < poolCap && lampsActive ? this.cavePoolTargets[slot] : null;
+        if (!nd) {
+          pl.intensity = 0;
+          continue;
+        }
+        _torchTarget.set(nd.x, nd.y, nd.z);
+        if (pl.position.y < -50 || pl.position.distanceToSquared(_torchTarget) > 64) {
+          pl.position.copy(_torchTarget);
+        } else {
+          pl.position.lerp(_torchTarget, 1 - Math.exp(-8 * dt));
+        }
+        pl.color.setHex(nd.colorHex);
+        pl.distance = nd.distance;
+        const flick =
+          nd.kind === 'torch' || nd.kind === 'brazier' || nd.kind === 'candle' || nd.kind === 'magma'
+            ? 0.92 + Math.sin(elapsed * 8.7 + slot * 2.1) * 0.06 + Math.cos(elapsed * 13.4 + slot) * 0.04
+            : 0.95 + Math.sin(elapsed * 2.2 + slot * 1.7) * 0.05;
+        pl.intensity = nd.intensity * flick;
+      }
+
+      this.playerCaveGlowMesh.visible = true;
       this.playerCaveGlowMesh.position.set(focusX, focusY + 0.055, focusZ);
-      this.playerCaveGlowMat.color.setHex(inEgyptTomb ? 0xffe4ad : 0xdcebff);
+      this.playerCaveGlowMat.color.setHex(
+        inEgyptTomb
+          ? 0xffe4ad
+          : inRimepeakCave
+          ? 0x7dd3fc
+          : inReefVault
+          ? 0x7ef5eb
+          : this.selfFloor <= -5
+          ? 0xffb3c6
+          : this.selfFloor === -4
+          ? 0xe9d5ff
+          : this.selfFloor === -3
+          ? 0xffccaa
+          : this.selfFloor === -2
+          ? 0xbae6fd
+          : 0xffe8c2
+      );
       this.playerCaveGlowMat.opacity =
-        nbProfile.playerCaveGlowOpacity * (0.94 + Math.sin(elapsed * 2.8) * 0.06);
+        Math.max(nbProfile.playerCaveGlowOpacity, 0.36) * (0.94 + Math.sin(elapsed * 2.8) * 0.06);
     } else {
       this.sunLight.color
         .lerp(_nightSun, nightMix * nbProfile.sunTintLerp)
@@ -5928,6 +6438,17 @@ export class GameEngine {
       this.hemiLight.groundColor.lerp(_nightFog, nightMix * nbProfile.hemiGndTintLerp);
       const baseHemi = inDesert ? 0.90 : 0.86;
       this.hemiLight.intensity = baseHemi * (1 - nightMix * (1 - nbProfile.hemiRetain));
+      this.caveAmbientLight.color.setHex(0x5273a0);
+      this.caveAmbientLight.intensity = nbProfile.surfaceNightAmbientIntensity * nightMix;
+      this.playerFillLight.color.setHex(0xdde8ff);
+      this.playerFillLight.distance = 16;
+      this.playerFillLight.position.set(focusX, focusY + 2.85, focusZ);
+      this.playerFillLight.intensity = activeLightBudget.allowPlayerFillLight
+        ? nightMix * 1.45
+        : 0;
+      for (let slot = 0; slot < this.cavePointLightPool.length; slot++) {
+        this.cavePointLightPool[slot].intensity = 0;
+      }
       this.rimLight.color
         .lerp(_nightSun, nightMix * 0.44)
         .lerp(_dawnSun, sunsetMix * 0.14);
@@ -5978,6 +6499,8 @@ export class GameEngine {
     }
     const regionMood: AmbientRegionMood = inDesert
       ? 'desert'
+      : inIceContinent
+      ? 'frostpeak'
       : inDarkwood
       ? 'darkwood'
       : inAetherport
@@ -6010,8 +6533,8 @@ export class GameEngine {
       this.smoothedDt
     );
     this.bloodDecals.update(dt, this.selfFloor, this.getBloodMode());
-    // Stronger rim light underground & readable blue moonlight rim outdoors
-    this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
+    // Keep rim light active underground on every tier so monster silhouettes always separate from cave walls
+    this.rimLight.visible = this.selfFloor < 0 || (!this.safeModeActive && this.profile.rimLight);
     this.rimLight.intensity =
       this.selfFloor < 0
         ? nbProfile.caveRimIntensity
@@ -6595,6 +7118,12 @@ export class GameEngine {
       bag.group.visible = inRange;
       if (inRange) {
         bag.ring.rotation.z = elapsed * 1.8;
+        const rs = (this.selfFloor < 0 ? 1.06 : 0.96) + Math.sin(elapsed * 3.8 + bag.group.position.x * 0.4) * 0.09;
+        bag.ring.scale.set(rs, rs, 1);
+        const rMat = bag.ring.material as THREE.MeshBasicMaterial;
+        if (rMat && typeof rMat.opacity === 'number') {
+          rMat.opacity = this.selfFloor < 0 ? 0.95 : bag.data.items.length >= 2 || bag.data.gold >= 40 ? 0.94 : 0.84;
+        }
         if (emitSparkleNow && dSq < 900 && Math.random() < 0.65) {
           this.vfx.spawnLootSparkle(
             bag.group.position.x,
@@ -7431,6 +7960,16 @@ export class GameEngine {
     this.playerCaveGlowGeo.dispose();
     this.playerCaveGlowMat.dispose();
     this.playerCaveGlowTex.dispose();
+    this.scene.remove(this.caveAmbientLight);
+    this.caveAmbientLight.dispose();
+    this.scene.remove(this.playerFillLight);
+    this.playerFillLight.dispose();
+    for (let i = 0; i < this.cavePointLightPool.length; i++) {
+      this.scene.remove(this.cavePointLightPool[i]);
+      this.cavePointLightPool[i].dispose();
+    }
+    this.cavePointLightPool.length = 0;
+    this.cavePoolTargets.length = 0;
     this.scene.remove(this.bloodDecals.mesh);
     this.bloodDecals.dispose();
     this.skyDome.mesh.geometry.dispose();
@@ -7467,6 +8006,14 @@ export class GameEngine {
     }
     disposeGltfAssetPipeline();
     this.renderer.dispose();
+    if (this.screenFlashEl?.parentElement) {
+      this.screenFlashEl.parentElement.removeChild(this.screenFlashEl);
+    }
+    this.screenFlashEl = null;
+    if (this.biomeGradeEl?.parentElement) {
+      this.biomeGradeEl.parentElement.removeChild(this.biomeGradeEl);
+    }
+    this.biomeGradeEl = null;
     if (dom.parentElement) dom.parentElement.removeChild(dom);
   }
 }

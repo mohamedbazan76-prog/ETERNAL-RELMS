@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { portalApi } from '../services/portalApi';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { NewsArticle } from '../shared/portalTypes';
 import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
 import { ArtworkFrame } from './PortalArtwork';
@@ -27,6 +28,28 @@ interface CuratedDispatch {
 }
 
 const CURATED_EXPANSION_DISPATCHES: CuratedDispatch[] = [
+  {
+    dispatchLabel: 'Underground Visual Update · Floors -1 to -5',
+    media: PORTAL_MEDIA.abyssVolcanicCavern,
+    ctaLabel: 'Explore Continent Atlas',
+    ctaPath: '/world',
+    article: {
+      id: 'dispatch_underground_visual_update',
+      category: 'Update',
+      title: 'Complete Underground World Visual Upgrade Across Floors -1 to -5',
+      summary:
+        'Every cave, crypt, grotto, and abyss chamber now shines with balanced lighting, glowing crystal formations, carved stone reliefs, braziers, runes, and atmospheric depth.',
+      content:
+        'All five subterranean floors have received a full additive visual overhaul while preserving 100% of existing maps, spawns, player saves, stairs, portals, and quests.\n\n' +
+        'Key Visual Improvements:\n' +
+        '• Rich Floor-Themed Environments: Ancient temple ruins on Floor -1, crystal-lit limestone grottos on Floor -2, candlelit crypts on Floor -3, catacombs on Floor -4, and molten obsidian depths on Floor -5.\n' +
+        '• Balanced Subterranean Visibility: Enhanced ambient fill, warm brazier accents, and emissive mineral clusters ensure clear readability in every passage without sacrificing dungeon atmosphere.',
+      author: 'Eldoria Cartography Guild',
+      publishedAt: 0,
+      updatedAt: 0,
+      pinned: true,
+    },
+  },
   {
     dispatchLabel: 'Major Surface Expansion · Outdoor Lv. 20–40',
     media: PORTAL_MEDIA.ironfistPanorama,
@@ -97,7 +120,7 @@ const CURATED_EXPANSION_DISPATCHES: CuratedDispatch[] = [
   },
   {
     dispatchLabel: 'Northern Continent Update · Safe City of Egypt',
-    media: PORTAL_MEDIA.aetherportHarbor,
+    media: PORTAL_MEDIA.egyptSandsPhoto,
     ctaLabel: 'Browse Bestiary & Drops',
     ctaPath: '/creatures',
     article: {
@@ -162,6 +185,8 @@ export const NewsPage: React.FC<NewsPageProps> = ({ onNavigate }) => {
         kicker="Realm Chronicles"
         title="News & World Chronicles"
         subtitle="Official dispatches, world expansions, patch updates, and regional exploration guides across Eternal Realms."
+        breadcrumbs={getBreadcrumbTrail('/news')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8 space-y-6">

@@ -20,19 +20,29 @@ import {
   IRONFIST_SECRET_PASSAGES,
   IRONFIST_TREASURE_CHESTS,
 } from './ironfistCamp.ts';
+import {
+  applyIceContinentSurface,
+  applyIceContinentUnderground,
+  ICE_LANDMARKS,
+  ICE_NPCS,
+  ICE_SECRET_PASSAGES,
+  ICE_SIGNPOSTS,
+  ICE_TREASURE_CHESTS,
+  isFrozenHarborSafeZone,
+} from './iceContinent.ts';
 
 // Legacy square reference kept for backwards compatibility with older callers
 export const GRID_HALF = 52;
 export const GRID_SIZE = GRID_HALF * 2;
 
-// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt + Ironfist Giant Camp
+// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt + Ironfist Giant Camp + Premium Ice Continent
 export const GRID_MIN_TX = -68; // -136m
-export const GRID_MAX_TX = 340; // +682m (expanded east for The Ironfist Giant Camp surface highlands)
+export const GRID_MAX_TX = 495; // +992m (expanded east past Glacial Strait for the Premium Ice Continent)
 export const GRID_MIN_TZ = -280; // -560m (expands NORTH for North Desert & Egypt)
 export const GRID_MAX_TZ = 55;  // +112m
 export const LEGACY_MIN_TZ = -56; // Original northern boundary preserved for existing zones & PRNG trees
 export const LEGACY_GRID_HEIGHT = GRID_MAX_TZ - LEGACY_MIN_TZ + 1; // 112 tiles (224m)
-export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 409 tiles (818m)
+export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 564 tiles (1128m)
 export const GRID_HEIGHT = GRID_MAX_TZ - GRID_MIN_TZ + 1; // 336 tiles (672m)
 
 export const WORLD_MIN_X = GRID_MIN_TX * TILE_SIZE;
@@ -1096,6 +1106,14 @@ function buildSurfaceFloor() {
     fillRect,
     carveCorridor,
   });
+
+  // 18. PREMIUM ICE CONTINENT (Frozen Harbor, Glacial Ridge, Frostwood, Citadel, Frost Sanctum)
+  applyIceContinentSurface({
+    setTile,
+    fillRect,
+    carveCorridor,
+    buildWalledRoom,
+  });
 }
 
 function buildUndergroundFloors() {
@@ -2129,6 +2147,16 @@ function buildAdditiveCaveExpansions() {
         caveNetwork: 'forgotten_cathedral',
       }),
   });
+
+  // =========================================================================
+  // 15. PREMIUM ICE CONTINENT — RIMEPEAK CAVERNS (Floors -1, -2, -3)
+  // =========================================================================
+  applyIceContinentUnderground({
+    setTileOn,
+    fillRectOn,
+    carveCorridor,
+    addStairLink,
+  });
 }
 
 function buildGrid() {
@@ -2401,6 +2429,8 @@ export const WORLD_LANDMARKS: WorldLandmark[] = [
   ...CATHEDRAL_LANDMARKS,
   // The Ironfist Giant Camp (8 unique outdoor surface landmarks)
   ...IRONFIST_LANDMARKS,
+  // Premium Ice Continent (8 unique surface & underground landmarks)
+  ...ICE_LANDMARKS,
 ];
 
 export const WORLD_NPCS: WorldNpcMarker[] = [
@@ -2463,6 +2493,8 @@ export const WORLD_NPCS: WorldNpcMarker[] = [
   ...CATHEDRAL_NPCS,
   // The Ironfist Giant Camp Scout (Safe Outpost)
   ...IRONFIST_NPCS,
+  // Frozen Harbor Town Safe-Zone NPCs (Premium Ice Continent Hub)
+  ...ICE_NPCS,
 ];
 
 export interface WorldSignpost {
@@ -2577,6 +2609,7 @@ export const WORLD_SIGNPOSTS: WorldSignpost[] = [
     title: 'City of Egypt',
     body: 'Welcome traveler! Protection Zone ahead: Temple of the Sun, Royal Palace, Depot, Bank, Market, Shops, and Nile Harbor.',
   },
+  ...ICE_SIGNPOSTS,
 ];
 
 export const WORLD_DIG_SPOTS: WorldDigSpot[] = [
@@ -2731,6 +2764,8 @@ export const WORLD_SECRET_PASSAGES: WorldSecretPassage[] = [
   ...CATHEDRAL_SECRET_PASSAGES,
   // The Ironfist Giant Camp Hidden Boulder Passage
   ...IRONFIST_SECRET_PASSAGES,
+  // Premium Ice Continent Crystal Secret Wall
+  ...ICE_SECRET_PASSAGES,
 ];
 
 export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
@@ -3144,6 +3179,8 @@ export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
   ...CATHEDRAL_TREASURE_CHESTS,
   // The Ironfist Giant Camp Outdoor Treasure Chests (4 chests)
   ...IRONFIST_TREASURE_CHESTS,
+  // Premium Ice Continent Treasure Chests (4 chests)
+  ...ICE_TREASURE_CHESTS,
 ];
 
 // Stage 3: Authoritative Cave Traps (Spike Plates & Poison Dart Vents on Floors -1..-3)
@@ -3254,6 +3291,8 @@ export function isInCitySafeZone(x: number, z: number, floor: FloorId = 0): bool
   if (x >= 52 && x <= 238 && z >= -550 && z <= -412) return true;
   // Part 3: Road to Egypt Halfway Rest Oasis (safe haven with Nomad Healer & Trader)
   if (x >= 112 && x <= 136 && z >= -248 && z <= -232) return true;
+  // Premium Ice Continent: Frozen Harbor Town Safe Hub
+  if (isFrozenHarborSafeZone(x, z, floor)) return true;
   return false;
 }
 
@@ -3264,7 +3303,15 @@ export function getLandmarkAt(x: number, z: number, floor: FloorId = 0): string 
   const f = normalizeFloor(floor);
   const cell = getTileAtWorld(x, z, f);
   if (cell.landmark) return f < 0 ? `${cell.landmark} (Floor ${f})` : cell.landmark;
+  if (f < 0 && x >= 706) return `Rimepeak Caverns (Floor ${f})`;
   if (f < 0) return `Subterranean Caverns (Floor ${f})`;
+  if (x >= 706 && z > -114) {
+    if (isFrozenHarborSafeZone(x, z, 0)) return 'Frozen Harbor Town';
+    if (x <= 852 && z < -44) return 'Glacial Ridge';
+    if (x > 852 && z <= -12) return 'Frozen Citadel Ruins';
+    if (x >= 892 && z > -12) return "Frost Sovereign's Sanctum";
+    return 'Frostwood Forest';
+  }
   if (z <= -114) {
     if (x >= 52 && x <= 238 && z >= -550 && z <= -412) return 'Egypt';
     return 'North Desert';

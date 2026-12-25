@@ -17,8 +17,10 @@ import {
 import { countObjectTriangles, tryHydrateMonsterGltfRig } from './monsterManifest';
 import { getResculptSpec } from './resculptCatalog';
 import { getEgyptCaveResculptSpec } from './egyptCaveModels';
+import { getIceContinentResculptSpec } from './iceContinentModels';
 import { getIronfistResculptSpec } from './ironfistModels';
 import { buildResculptedMonsterRig } from './resculptGeo';
+import { applyVisualVisionSurfaceToMat } from './visualVisionTextures';
 import {
   createBatWingMembraneGeo,
   createBeveledAxeBladeGeo,
@@ -2535,6 +2537,45 @@ export function createCharacterModel(
     drawnAmmo,
   });
 
+  // AAA Hero Visual Vision pass: procedural fabric weave on cloak + dual warm/cool Fresnel rim on hero armor/cloak/skin
+  applyVisualVisionSurfaceToMat(cloakMat, 'fabric_weave', 0.032);
+  if (armorMat.roughness > 0.25) {
+    applyVisualVisionSurfaceToMat(armorMat, 'stone_rune', 0.024);
+  }
+  for (let i = 0; i < hitMaterials.length; i++) {
+    const hm = hitMaterials[i];
+    if (!(hm instanceof THREE.MeshStandardMaterial) || hm.userData?.heroRimInjected) continue;
+    hm.userData = { ...hm.userData, heroRimInjected: true };
+    const prevHeroCompile = hm.onBeforeCompile;
+    const prevHeroCacheKey = hm.customProgramCacheKey;
+    hm.onBeforeCompile = function (shader, renderer) {
+      if (prevHeroCompile) prevHeroCompile.call(this, shader, renderer);
+      if (
+        !shader.fragmentShader.includes('#include <dithering_fragment>') ||
+        !shader.fragmentShader.includes('#include <roughnessmap_fragment>')
+      ) {
+        return;
+      }
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `
+        // Crisp hero silhouette rim & specular edge pop (keeps player readable in caves and at night)
+        float hrUp = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 hrV = normalize(vViewPosition);
+        float hrFres = pow(1.0 - clamp(abs(dot(normalize(normal), hrV)), 0.0, 1.0), 2.1);
+        vec3 hrRimCol = mix(vec3(0.42, 0.62, 0.88), vec3(1.0, 0.94, 0.80), hrUp);
+        float hrGloss = clamp(1.0 - roughnessFactor, 0.0, 1.0);
+        gl_FragColor.rgb += hrRimCol * hrFres * 0.36 + vec3(1.0, 0.97, 0.92) * pow(hrFres, 2.4) * hrGloss * 0.42;
+        #include <dithering_fragment>
+        `
+      );
+    };
+    hm.customProgramCacheKey = function () {
+      const base = prevHeroCacheKey ? prevHeroCacheKey.call(this) : '';
+      return base ? `${base}|er_hero_rim_v1` : 'er_hero_rim_v1';
+    };
+  }
+
   return {
     group,
     body,
@@ -2588,6 +2629,127 @@ const MONSTER_ID_ALIAS: Record<string, string> = {
   gilded_scarab_hatcher: 'desert_scarab',
   chasm_stalker_scorpion: 'sand_scorpion',
 };
+
+const _accentCoreGeo = new THREE.OctahedronGeometry(0.085, 0);
+const _accentCrestGeo = new THREE.TorusGeometry(0.32, 0.026, 6, 18);
+const _accentSpikeGeo = new THREE.ConeGeometry(0.048, 0.22, 4);
+const _accentMatCache = new Map<number, THREE.MeshBasicMaterial>();
+const _accentHaloMatCache = new Map<number, THREE.MeshBasicMaterial>();
+_accentCoreGeo.userData = { sharedCached: true };
+_accentCrestGeo.userData = { sharedCached: true };
+_accentSpikeGeo.userData = { sharedCached: true };
+
+function getSharedAccentMat(hex: number, isHalo = false): THREE.MeshBasicMaterial {
+  const cache = isHalo ? _accentHaloMatCache : _accentMatCache;
+  let mat = cache.get(hex);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      color: hex,
+      transparent: isHalo,
+      opacity: isHalo ? 0.68 : 1.0,
+      blending: isHalo ? THREE.AdditiveBlending : THREE.NormalBlending,
+      depthWrite: !isHalo,
+      toneMapped: false,
+    });
+    mat.userData = { sharedCached: true };
+    cache.set(hex, mat);
+  }
+  return mat;
+}
+
+function resolveMonsterAccentHex(tpl: {
+  id: string;
+  name: string;
+  zone?: string;
+  isBoss?: boolean;
+  inflictsCondition?: string;
+  accentColor: number;
+}): number {
+  const key = `${tpl.id} ${tpl.name} ${tpl.zone ?? ''}`.toLowerCase();
+  if (/frost|ice|glacial|rime|snow|cryo|yeti|winter|blizzard|tundra/.test(key)) return 0x7dd3fc;
+  if (/fire|flame|pyre|magma|lava|ember|cinder|inferno|ash|hell|caldera|dragon|wyrm|drake/.test(key)) return 0xff8a2b;
+  if (/poison|venom|acid|toxic|plague|mire|swamp|marsh|serpent|spider|scorpion|hydra|rot/.test(key) || tpl.inflictsCondition === 'poison') return 0x4ade80;
+  if (/lich|wraith|ghost|specter|shade|shadow|dread|void|necro|vampire|death|abyss|demon|fiend/.test(key)) return 0xc084fc;
+  if (/sun|pharaoh|gold|anubis|sobek|scarab|sphinx|temple|priest|paladin|seraph|angel|radiant|holy|scales/.test(key)) return 0xfacc15;
+  if (/reef|coral|tide|kraken|siren|abyssal|sea|aqua|pearl|crab|shark|eel|jelly/.test(key)) return 0x2dd4bf;
+  if (/storm|thunder|lightning|arc|energy|arcane|sentinel|rune|djinn|mirage/.test(key)) return 0x38bdf8;
+  if (tpl.isBoss) return 0xfacc15;
+  return tpl.accentColor > 0x111111 ? tpl.accentColor : 0xfbbf24;
+}
+
+function attachGlobalMonsterSilhouetteAccents(
+  tpl: { isBoss?: boolean; scale: number; id: string },
+  torso: THREE.Object3D | undefined,
+  head: THREE.Object3D | undefined,
+  body: THREE.Object3D,
+  accentHex: number,
+  hasBossHalo: boolean
+): THREE.Object3D[] {
+  const extras: THREE.Object3D[] = [];
+  const mat = getSharedAccentMat(accentHex, false);
+
+  // Compact glowing elemental core sigil on the upper-back/shoulder crest so monsters read clearly from top-down
+  const coreHost = torso ?? body;
+  const coreBox = new THREE.Box3().setFromObject(coreHost);
+  if (!coreBox.isEmpty()) {
+    const coreSize = new THREE.Vector3();
+    const coreCenter = new THREE.Vector3();
+    coreBox.getSize(coreSize);
+    coreBox.getCenter(coreCenter);
+    const localCenter = coreHost.worldToLocal(coreCenter.clone());
+
+    const core = new THREE.Mesh(_accentCoreGeo, mat);
+    core.name = 'realisticElementCore';
+    const cScale = tpl.isBoss ? 1.55 : 0.92;
+    core.scale.set(cScale, cScale * 1.25, cScale * 0.72);
+    core.position.set(
+      localCenter.x,
+      localCenter.y + coreSize.y * 0.24,
+      localCenter.z + Math.max(0.14, coreSize.z * 0.48)
+    );
+    core.castShadow = false;
+    core.receiveShadow = false;
+    coreHost.add(core);
+    extras.push(core);
+  }
+
+  // Boss silhouette crown crest & faint additive halo ring (only when not already carrying realisticBossHalo)
+  if (tpl.isBoss && !hasBossHalo) {
+    const crestHost = head ?? torso ?? body;
+    const hBox = new THREE.Box3().setFromObject(crestHost);
+    if (!hBox.isEmpty()) {
+      const hSize = new THREE.Vector3();
+      const hCenter = new THREE.Vector3();
+      hBox.getSize(hSize);
+      hBox.getCenter(hCenter);
+      const localTop = crestHost.worldToLocal(new THREE.Vector3(hCenter.x, hBox.max.y, hCenter.z));
+
+      const halo = new THREE.Mesh(_accentCrestGeo, getSharedAccentMat(accentHex, true));
+      halo.name = 'realisticBossHalo';
+      halo.rotation.x = Math.PI * 0.42;
+      halo.scale.setScalar(Math.max(0.95, Math.min(2.1, hSize.x * 1.1)));
+      halo.position.set(localTop.x, localTop.y + 0.16, localTop.z - hSize.z * 0.08);
+      halo.castShadow = false;
+      halo.receiveShadow = false;
+      crestHost.add(halo);
+      extras.push(halo);
+
+      // Twin small dorsal/crown spikes for bold boss silhouette pop
+      for (const side of [-1, 1]) {
+        const sp = new THREE.Mesh(_accentSpikeGeo, mat);
+        sp.name = 'realisticBossCrestSpike';
+        sp.position.set(localTop.x + side * Math.max(0.12, hSize.x * 0.26), localTop.y + 0.08, localTop.z - 0.04);
+        sp.rotation.z = side * -0.45;
+        sp.castShadow = false;
+        sp.receiveShadow = false;
+        crestHost.add(sp);
+        extras.push(sp);
+      }
+    }
+  }
+
+  return extras;
+}
 
 function getOrCreateMonsterPrototype(
   templateId: string,
@@ -2644,8 +2806,13 @@ function getOrCreateMonsterPrototype(
   // Additive Realistic-mode 3D geometry re-sculpt for all 98 remaining monsters (Classic stays 100% untouched!)
   const resculptSpec =
     activeStyle === 'realistic'
-      ? getResculptSpec(templateId) ?? getEgyptCaveResculptSpec(templateId) ?? getIronfistResculptSpec(templateId)
-      : getEgyptCaveResculptSpec(templateId) ?? getIronfistResculptSpec(templateId);
+      ? getResculptSpec(templateId) ??
+        getEgyptCaveResculptSpec(templateId) ??
+        getIronfistResculptSpec(templateId) ??
+        getIceContinentResculptSpec(templateId)
+      : getEgyptCaveResculptSpec(templateId) ??
+        getIronfistResculptSpec(templateId) ??
+        getIceContinentResculptSpec(templateId);
   let resculptExtras: THREE.Object3D[] | null = null;
   if (resculptSpec) {
     while (body.children.length > 0) {
@@ -2701,6 +2868,23 @@ function getOrCreateMonsterPrototype(
           ]
       : [];
 
+  // Worldwide additive stylized-3D emissive accents + boss crest (Realistic mode only; Classic 100% untouched)
+  if (activeStyle === 'realistic') {
+    const accentHex = resolveMonsterAccentHex(tpl);
+    const hasBossHalo = realisticAnimatedExtras.some((o) => o.name === 'realisticBossHalo');
+    const accentBundle = attachGlobalMonsterSilhouetteAccents(
+      tpl,
+      torso,
+      head,
+      body,
+      accentHex,
+      hasBossHalo
+    );
+    for (let i = 0; i < accentBundle.length; i++) {
+      realisticAnimatedExtras.push(accentBundle[i]);
+    }
+  }
+
   // Also preserve any named cloth strips added inside torso/body for swaying animation
   const extraSkip: THREE.Object3D[] = [...realisticAnimatedExtras];
   if (activeStyle === 'realistic') {
@@ -2711,29 +2895,43 @@ function getOrCreateMonsterPrototype(
     });
   }
 
-  // Subtle top-down rim light + darker underside shading in Realistic mode (preserves Classic untouched!)
+  // Stylized top-down rim light + crisp contrast curve in Realistic mode (preserves Classic untouched!)
   if (activeStyle === 'realistic') {
     for (let i = 0; i < hitMaterials.length; i++) {
       const hm = hitMaterials[i];
-      if (hm.userData?.monsterRimInjected) continue;
+      if (!(hm instanceof THREE.MeshStandardMaterial) || hm.userData?.monsterRimInjected) continue;
       hm.userData = { ...hm.userData, monsterRimInjected: true };
       const prevCompile = hm.onBeforeCompile;
-      hm.onBeforeCompile = (shader, renderer) => {
-        if (prevCompile) prevCompile(shader, renderer);
+      const prevCacheKey = hm.customProgramCacheKey;
+      hm.onBeforeCompile = function (shader, renderer) {
+        if (prevCompile) prevCompile.call(this, shader, renderer);
+        if (
+          !shader.fragmentShader.includes('#include <dithering_fragment>') ||
+          !shader.fragmentShader.includes('#include <roughnessmap_fragment>')
+        ) {
+          return;
+        }
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           `
-          // Darker underside + crisp Fresnel rim pop for top-down monster readability
+          // Visual Vision v4: dual warm/cool Fresnel rim + grazing specular pop on metal/ice/wet surfaces
           float erUp = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-          float erUnder = mix(0.68, 1.06, erUp);
+          float erUnder = mix(0.76, 1.14, erUp);
           vec3 erView = normalize(vViewPosition);
-          float erFres = pow(1.0 - clamp(abs(dot(normalize(normal), erView)), 0.0, 1.0), 2.4);
-          gl_FragColor.rgb = gl_FragColor.rgb * erUnder + mix(vec3(0.18, 0.22, 0.30), vec3(1.0, 0.96, 0.86), erUp) * erFres * 0.22;
+          vec3 erN = normalize(normal);
+          float erFres = pow(1.0 - clamp(abs(dot(erN, erView)), 0.0, 1.0), 2.0);
+          vec3 erRimCol = mix(vec3(0.38, 0.56, 0.78), vec3(1.0, 0.94, 0.78), erUp);
+          float erGloss = clamp(1.0 - roughnessFactor, 0.0, 1.0);
+          float erSpec = pow(erFres, 2.2) * erGloss * 0.45;
+          gl_FragColor.rgb = gl_FragColor.rgb * erUnder + erRimCol * erFres * 0.42 + vec3(0.95, 0.98, 1.0) * erSpec;
           #include <dithering_fragment>
           `
         );
       };
-      hm.customProgramCacheKey = () => 'er_monster_rim_v1';
+      hm.customProgramCacheKey = function () {
+        const base = prevCacheKey ? prevCacheKey.call(this) : '';
+        return base ? `${base}|er_monster_rim_v4` : 'er_monster_rim_v4';
+      };
     }
   }
 

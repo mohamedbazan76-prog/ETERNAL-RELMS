@@ -18,6 +18,10 @@ import {
   REALISTIC_BATCH_10_IDS,
   isRealisticBatch10MonsterId,
 } from './realisticMonstersBatch10';
+import { CATHEDRAL_MONSTERS } from '../shared/forgottenCathedral';
+import { EGYPT_CAVE_RESCULPT_SPECS } from './egyptCaveModels';
+import { ICE_CONTINENT_RESCULPT_SPECS } from './iceContinentModels';
+import { IRONFIST_RESCULPT_SPECS } from './ironfistModels';
 import { disposeRealisticMonsterMaterialPack } from './realisticMonsterTextures';
 
 const KNOWN_ALIASES: Record<string, string> = {
@@ -117,9 +121,23 @@ test('Batch 10 contains 9 distinct monsters and completes 100% coverage of every
   const all99 = new Set<string>([...prior, ...REALISTIC_BATCH_10_IDS]);
   assert.equal(all99.size, 99, 'Expected all 99 canonical monster IDs across Batches 1–10');
 
+  const expansionIds = [
+    ...EGYPT_CAVE_RESCULPT_SPECS.map((s) => s.id),
+    ...IRONFIST_RESCULPT_SPECS.map((s) => s.id),
+    ...ICE_CONTINENT_RESCULPT_SPECS.map((s) => s.id),
+    ...Object.keys(CATHEDRAL_MONSTERS),
+  ];
+  const expansionSeen = new Set<string>();
+  for (const id of expansionIds) {
+    assert.equal(all99.has(id), false, `Expansion monster ${id} must not duplicate Batches 1–10`);
+    assert.equal(expansionSeen.has(id), false, `Expansion monster ${id} must not be registered twice`);
+    expansionSeen.add(id);
+  }
+  const allCovered = new Set<string>([...all99, ...expansionIds]);
+
   for (const id of Object.keys(MONSTER_TEMPLATES)) {
     const canonical = KNOWN_ALIASES[id] ?? id;
-    assert.ok(all99.has(canonical), `Monster template ${id} (canonical: ${canonical}) is missing realistic upgrade`);
+    assert.ok(allCovered.has(canonical), `Monster template ${id} (canonical: ${canonical}) is missing realistic upgrade`);
   }
 });
 

@@ -14,6 +14,10 @@ import {
   REALISTIC_BATCH_6_IDS,
   isRealisticBatch6MonsterId,
 } from './realisticMonstersBatch6';
+import { CATHEDRAL_MONSTERS } from '../shared/forgottenCathedral';
+import { EGYPT_CAVE_RESCULPT_SPECS } from './egyptCaveModels';
+import { ICE_CONTINENT_RESCULPT_SPECS } from './iceContinentModels';
+import { IRONFIST_RESCULPT_SPECS } from './ironfistModels';
 import {
   disposeRealisticMonsterMaterialPack,
   getRealisticMonsterMaterialPack,
@@ -94,7 +98,14 @@ test('Batch 6 contains 10 distinct monsters with zero overlap against Batches 1â
     assert.equal(seen.has(id), false, `${id} should not appear twice in Batch 6`);
     seen.add(id);
   }
-  const allUpgraded = new Set<string>([...prior, ...REALISTIC_BATCH_6_IDS]);
+  const allUpgraded = new Set<string>([
+    ...prior,
+    ...REALISTIC_BATCH_6_IDS,
+    ...EGYPT_CAVE_RESCULPT_SPECS.map((s) => s.id),
+    ...IRONFIST_RESCULPT_SPECS.map((s) => s.id),
+    ...ICE_CONTINENT_RESCULPT_SPECS.map((s) => s.id),
+    ...Object.keys(CATHEDRAL_MONSTERS),
+  ]);
   for (const [id, tpl] of Object.entries(MONSTER_TEMPLATES)) {
     if (tpl.isBoss && id !== 'cinder_scale_drake') {
       assert.ok(allUpgraded.has(id), `Boss ${id} must now have realistic upgrade`);

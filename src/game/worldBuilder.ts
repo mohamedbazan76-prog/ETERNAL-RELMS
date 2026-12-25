@@ -4,6 +4,9 @@ import {
   type GraphicsQuality,
 } from '../shared/gameData';
 import { buildCathedralFloorProps } from './cathedralProps';
+import { populateRichCaveDecorations } from './caveDecorations';
+import type { CaveLightNode } from '../shared/caveDecorationPlan';
+import { buildIceContinentProps, buildRimepeakCaveProps } from './iceContinentProps';
 import { buildIronfistCampProps } from './ironfistProps';
 import {
   FLOOR_IDS,
@@ -35,6 +38,7 @@ import type { ProceduralMaterialLibrary } from './materials';
 import { createNpcModel, type NpcRole } from './models';
 import {
   buildLanternGlowPools,
+  classifyCaveTheme,
   createCaveGlowPoolTexture,
   createEgyptMaterialPack,
   populateCaveBeautification,
@@ -102,11 +106,13 @@ export interface BuiltWorld {
     solis: THREE.Group;
     aether: THREE.Group;
     darkwood: THREE.Group;
+    iceContinent: THREE.Group;
     egypt: THREE.Group;
     egyptSouth: THREE.Group;
     egyptMid: THREE.Group;
     egyptNorth: THREE.Group;
   };
+  updateAurora?: (elapsedSec: number) => void;
   setSecretPassageVisual: (id: string, open: boolean) => void;
   collidableMeshesByFloor: Record<FloorId, THREE.Object3D[]>;
   npcHitProxies: THREE.Mesh[];
@@ -117,6 +123,7 @@ export interface BuiltWorld {
   animatedProps: THREE.Object3D[];
   torchPositions: THREE.Vector3[];
   torchPositionsByFloor: Record<FloorId, THREE.Vector3[]>;
+  caveLightNodesByFloor: Record<FloorId, CaveLightNode[]>;
   lanternPoolMat?: THREE.MeshBasicMaterial;
   caveLampGroups?: Partial<Record<FloorId, THREE.Group>>;
   dispose: () => void;
@@ -1564,7 +1571,7 @@ function buildStairPortalVisual(
 function npcIdToRole(id: string): NpcRole {
   if (id.startsWith('npc-dummy-')) return 'dummy';
   if (id.includes('quest') || id === 'npc-nile-anubis' || id === 'npc-nile-isis' || id === 'npc-nile-scribe' || id === 'npc-road-healer') return 'quest';
-  if (id.includes('merchant') || id.includes('magic') || id.includes('food') || id === 'npc-nile-bazaar' || id === 'npc-road-trader') return 'merchant';
+  if (id.includes('merchant') || id.includes('magic') || id.includes('food') || id === 'npc-nile-bazaar' || id === 'npc-road-trader' || id === 'npc-frozen-innkeeper') return 'merchant';
   if (id.includes('banker')) return 'banker';
   if (id.includes('depot')) return 'depot';
   if (id.includes('captain') || id.includes('harbor') || id === 'npc-nile-lighthouse') return 'captain';
@@ -1579,6 +1586,9 @@ function npcRotationForId(id: string): number {
     id === 'npc-aether-banker' ||
     id === 'npc-aether-depot' ||
     id === 'npc-aether-trainer' ||
+    id === 'npc-frozen-banker' ||
+    id === 'npc-frozen-depot' ||
+    id === 'npc-frozen-merchant' ||
     id === 'npc-egypt-depot' ||
     id === 'npc-egypt-banker' ||
     id === 'npc-nile-isis' ||
@@ -1592,6 +1602,8 @@ function npcRotationForId(id: string): number {
     id === 'npc-captain-solis' ||
     id === 'npc-solis-trainer' ||
     id === 'npc-captain-aetherport' ||
+    id === 'npc-captain-frozen' ||
+    id === 'npc-frozen-trainer' ||
     id === 'npc-nile-anubis' ||
     id === 'npc-nile-guild'
   ) {
@@ -1627,6 +1639,14 @@ export function buildFantasyWorld(
     [-5]: [],
   };
   const torchPositionsByFloor: Record<FloorId, THREE.Vector3[]> = {
+    0: [],
+    [-1]: [],
+    [-2]: [],
+    [-3]: [],
+    [-4]: [],
+    [-5]: [],
+  };
+  const caveLightNodesByFloor: Record<FloorId, CaveLightNode[]> = {
     0: [],
     [-1]: [],
     [-2]: [],
@@ -1731,8 +1751,6 @@ export function buildFantasyWorld(
   floorSlabGeo.translate(0, -SLAB_DEPTH * 0.5, 0);
   const caveCeilingGeo = new THREE.PlaneGeometry(TILE_SIZE + 0.08, TILE_SIZE + 0.08);
   caveCeilingGeo.rotateX(Math.PI / 2); // face downward cleanly
-  const caveRoofBackGeo = new THREE.PlaneGeometry(TILE_SIZE + 0.04, TILE_SIZE + 0.04);
-  caveRoofBackGeo.rotateX(-Math.PI / 2);
   const stepGeo = new THREE.BoxGeometry(TILE_SIZE - 0.04, 0.34, TILE_SIZE - 0.04);
   const waterGeo = new THREE.PlaneGeometry(TILE_SIZE + 0.02, TILE_SIZE + 0.02);
   waterGeo.rotateX(-Math.PI / 2);
@@ -1868,7 +1886,6 @@ export function buildFantasyWorld(
     floorQuadGeo,
     floorSlabGeo,
     caveCeilingGeo,
-    caveRoofBackGeo,
     stepGeo,
     waterGeo,
     wallGeo,
@@ -2148,6 +2165,7 @@ export function buildFantasyWorld(
           }
         }
 
+        const isIceContinentTile = tx >= 355 && tz > -57;
         switch (cell.kind) {
           case 'cobble': {
             const isFrostFloor =
@@ -2160,6 +2178,15 @@ export function buildFantasyWorld(
               const gC = Math.min(255, Math.round(237 * shade));
               const b = Math.min(255, Math.round(252 * shade));
               floorFrostSnow.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
+              break;
+            }
+            if (!isUnderground && isIceContinentTile) {
+              const wave = Math.sin(tx * 0.42 + tz * 0.28) * 0.5 + 0.5;
+              const shade = 0.88 + rnd * 0.1 + wave * 0.07;
+              const r = Math.min(255, Math.round(206 * shade));
+              const gC = Math.min(255, Math.round(226 * shade));
+              const b = Math.min(255, Math.round(245 * shade));
+              floorCobble.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
               break;
             }
             const distCenter = Math.hypot(x, z);
@@ -2178,6 +2205,25 @@ export function buildFantasyWorld(
             floorWood.push({ x, y, z, terrace: isTerrace });
             break;
           case 'grass': {
+            if (isIceContinentTile) {
+              const drift = Math.sin(tx * 0.32 - tz * 0.26) * 0.5 + 0.5;
+              const shade = 0.91 + rnd * 0.07 + drift * 0.06;
+              const r = Math.min(255, Math.round(224 * shade));
+              const gC = Math.min(255, Math.round(240 * shade));
+              const b = Math.min(255, Math.round(255 * shade));
+              floorFrostSnow.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
+              const inFrozenHub = tx >= 362 && tx <= 394 && Math.abs(tz) <= 22;
+              if (!inFrozenHub && rnd < 0.032 && Math.abs(tz) > 5) {
+                rockList.push({
+                  x: x + (rnd - 0.015) * 8,
+                  y,
+                  z,
+                  scale: 0.48 + rnd * 8,
+                  rot: rnd * 18,
+                });
+              }
+              break;
+            }
             const isDarkwood = tx >= 220;
             const macroWave =
               Math.sin(tx * 0.24 + tz * 0.18) * 0.045 +
@@ -2220,13 +2266,21 @@ export function buildFantasyWorld(
             break;
           }
           case 'dirt': {
+            if (!isUnderground && isIceContinentTile) {
+              const shade = 0.92 + rnd * 0.08;
+              const r = Math.min(255, Math.round(196 * shade));
+              const gC = Math.min(255, Math.round(215 * shade));
+              const b = Math.min(255, Math.round(235 * shade));
+              floorDirt.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
+              break;
+            }
             const isDarkwood = tx >= 220;
             const macroWave =
               Math.sin(tx * 0.22 + tz * 0.16) * 0.04 +
               Math.cos(tx * 0.15 - tz * 0.25) * 0.03;
             const shade =
               ((isDarkwood ? 0.91 : 0.97) + macroWave + (rnd - 0.5) * 0.04) *
-              (isUnderground ? 0.82 : 1.0);
+              (isUnderground ? 0.96 : 1.0);
             const r = Math.min(255, Math.round(234 * shade));
             const gC = Math.min(255, Math.round(222 * shade));
             const b = Math.min(255, Math.round(205 * shade));
@@ -2237,7 +2291,7 @@ export function buildFantasyWorld(
             break;
           }
           case 'sandstone': {
-            const shade = (0.88 + rnd * 0.2) * (isUnderground ? 0.85 : 1.0);
+            const shade = (0.88 + rnd * 0.2) * (isUnderground ? 0.96 : 1.0);
             const r = Math.min(255, Math.round(238 * shade));
             const gC = Math.min(255, Math.round(226 * shade));
             const b = Math.min(255, Math.round(200 * shade));
@@ -2248,10 +2302,11 @@ export function buildFantasyWorld(
             break;
           }
           case 'basalt': {
-            const shade = (0.84 + rnd * 0.26) * (isUnderground ? 0.86 : 1.0);
-            const r = Math.min(255, Math.round(220 * shade));
-            const gC = Math.min(255, Math.round(212 * shade));
-            const b = Math.min(255, Math.round(232 * shade));
+            const inReefCathedralTile = isUnderground && floorId <= -2 && x >= 268 && x <= 326 && z >= -28 && z <= 42;
+            const shade = (0.9 + rnd * 0.24) * (isUnderground ? 1.06 : 1.0);
+            const r = Math.min(255, Math.round((inReefCathedralTile ? 196 : 232) * shade));
+            const gC = Math.min(255, Math.round((inReefCathedralTile ? 236 : 226) * shade));
+            const b = Math.min(255, Math.round((inReefCathedralTile ? 250 : 246) * shade));
             floorBasalt.push({ x, y, z, color: (r << 16) | (gC << 8) | b, terrace: isTerrace });
             if (rnd < 0.065 && (isUnderground || tz > 21 || tx >= 75)) {
               rockList.push({ x, y, z, scale: 0.56 + rnd * 9, rot: rnd * 24 });
@@ -2265,6 +2320,11 @@ export function buildFantasyWorld(
             waterList.push({ x, y: y - 0.22, z });
             break;
           case 'tree': {
+            if (isIceContinentTile) {
+              floorFrostSnow.push({ x, y, z, color: 0xddf2ff, terrace: isTerrace });
+              pineTreeList.push({ x, y, z, scale: 0.95 + rnd * 0.48, rot: rnd * Math.PI * 2 });
+              break;
+            }
             const isDarkwood = tx >= 220;
             const isFrostPine = !isDarkwood && tz <= -15;
             const isPalm = !isDarkwood && !isFrostPine && tx >= 60 && Math.abs(tz) >= 14;
@@ -2301,9 +2361,24 @@ export function buildFantasyWorld(
             }
 
             const isOuterBorder = !isUnderground && (tz <= GRID_MIN_TZ + 2 || tz >= GRID_MAX_TZ - 2);
+            const isFrozenTownWall =
+              !isUnderground &&
+              isIceContinentTile &&
+              tx >= 362 &&
+              tx <= 394 &&
+              Math.abs(tz) <= 22;
+            const isFrozenCitadelRuin =
+              !isUnderground &&
+              isIceContinentTile &&
+              tx >= 444 &&
+              tx <= 484 &&
+              tz >= -46 &&
+              tz <= -18;
             const isFrostWall =
               !isUnderground &&
-              (cell.landmark === 'Frostpeak Glacier' || cell.landmark === 'Throne of Ymir');
+              (cell.landmark === 'Frostpeak Glacier' ||
+                cell.landmark === 'Throne of Ymir' ||
+                (isIceContinentTile && !isFrozenTownWall && !isFrozenCitadelRuin && !isOuterBorder));
             const isMagmaWall =
               !isUnderground &&
               (cell.landmark === 'Embercrag Cavern' ||
@@ -2364,11 +2439,12 @@ export function buildFantasyWorld(
                       (isUnderground || isFrostWall || isMagmaWall || cell.landmark === 'Mireworm Hollow' || cell.landmark === 'Venomfang Marsh') &&
                       hash2d(tx * 3 + dx + floorId, tz * 5 + dz) > (isUnderground ? 0.84 : 0.78)
                     ) {
-                      const targetCrystals = isFrostWall
-                        ? frostCrystalList
-                        : isMagmaWall
-                        ? calderaCrystalList
-                        : bioCrystalList;
+                      const targetCrystals =
+                        isFrostWall || (isUnderground && isIceContinentTile)
+                          ? frostCrystalList
+                          : isMagmaWall
+                          ? calderaCrystalList
+                          : bioCrystalList;
                       targetCrystals.push({
                         x: x + dx * 0.86,
                         y: y + 0.55 + rnd * 0.85,
@@ -2391,6 +2467,7 @@ export function buildFantasyWorld(
                 });
               }
             } else if (
+              isFrozenCitadelRuin ||
               cell.landmark === 'Ashen Necropolis' ||
               cell.landmark === 'Cursed Catacombs' ||
               cell.landmark === 'Sepulcher of Valthor' ||
@@ -2411,6 +2488,7 @@ export function buildFantasyWorld(
                 });
               }
             } else if (
+              isFrozenTownWall ||
               cell.landmark === 'Aetherport Wall' ||
               cell.landmark === 'Aetherport Cathedral' ||
               cell.landmark === 'Aetherport Guildhall' ||
@@ -2418,7 +2496,7 @@ export function buildFantasyWorld(
               cell.landmark === 'Aetherport Bank' ||
               cell.landmark === 'Aetherport Vault'
             ) {
-              const isAetherWall = cell.landmark === 'Aetherport Wall';
+              const isAetherWall = cell.landmark === 'Aetherport Wall' || cell.landmark === 'Frozen Harbor Wall';
               const h = isAetherWall ? 3.55 : 2.25;
               aetherWallList.push({ x, y, z, h });
               if (isAetherWall && (tx + tz) % 2 === 0) {
@@ -2501,12 +2579,31 @@ export function buildFantasyWorld(
     addFloorInst(floorBasalt, libs.basaltGround, true);
     addFloorInst(floorFrostSnow, libs.frostSnowFloor, true);
 
-    // Underground Cave Ceilings (solid dark rock overhead sealing out surface/sky)
+    const getUndergroundBiomeHex = (wx: number, wz: number, isCeilingOrStalactite = false): number => {
+      if (wx >= 706 && wz > -114) {
+        if (floorId === -3) return isCeilingOrStalactite ? 0x2c4f7a : 0x3e6fa8;
+        if (floorId === -2) return isCeilingOrStalactite ? 0x426a94 : 0x5b92c4;
+        return isCeilingOrStalactite ? 0x587ca1 : 0x7aa7cf;
+      }
+      if (floorId <= -5) return isCeilingOrStalactite ? 0x5c4261 : 0x7c5b82;
+      if (floorId === -4) return isCeilingOrStalactite ? 0x615573 : 0x897aa1;
+      const theme = classifyCaveTheme(wx, wz);
+      if (theme === 'egypt_tomb') return isCeilingOrStalactite ? 0x9b8059 : 0xcfb082;
+      if (theme === 'lava' || (floorId === -3 && theme === 'mine')) return isCeilingOrStalactite ? 0x593e43 : 0x7e5a60;
+      if (theme === 'crystal') return isCeilingOrStalactite ? 0x567794 : 0x7ba8cf;
+      if (theme === 'swamp') return isCeilingOrStalactite ? 0x4f695d : 0x729484;
+      if (theme === 'bone_crypt') return isCeilingOrStalactite ? 0x646175 : 0x8f8ca8;
+      if (floorId === -2) return isCeilingOrStalactite ? 0x576d82 : 0x7b98b3;
+      return isCeilingOrStalactite ? 0x746e66 : 0xa39583;
+    };
+
+    // Underground Cave Ceilings (downward-facing rock underside only; no upward-facing capInst
+    // slab above walkable tiles so top-down cameras & safe-mode fallbacks never get buried behind bricks)
     if (caveCeilingList.length > 0) {
       for (const bucket of bucketByChunk(caveCeilingList)) {
         const sector = bucket.items;
         const ceilInst = new THREE.InstancedMesh(caveCeilingGeo, libs.caveCeilingMat, sector.length);
-        const capInst = new THREE.InstancedMesh(caveRoofBackGeo, libs.caveObsidian, sector.length);
+        ceilInst.userData.isCaveCeiling = true;
         for (let idx = 0; idx < sector.length; idx++) {
           const c = sector[idx];
           dummy.position.set(c.x, c.y, c.z);
@@ -2514,13 +2611,10 @@ export function buildFantasyWorld(
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           ceilInst.setMatrixAt(idx, dummy.matrix);
-
-          dummy.position.set(c.x, c.y + 0.2, c.z);
-          dummy.updateMatrix();
-          capInst.setMatrixAt(idx, dummy.matrix);
+          cTmp.setHex(getUndergroundBiomeHex(c.x, c.z, true));
+          ceilInst.setColorAt(idx, cTmp);
         }
         finalizeChunkInst(ceilInst, bucket.chunkX, bucket.chunkZ, true);
-        finalizeChunkInst(capInst, bucket.chunkX, bucket.chunkZ, false);
       }
     }
 
@@ -2537,6 +2631,8 @@ export function buildFantasyWorld(
           dummy.scale.set(s * 0.72, s * 0.85, s * 0.72);
           dummy.updateMatrix();
           stInst.setMatrixAt(idx, dummy.matrix);
+          cTmp.setHex(getUndergroundBiomeHex(st.x, st.z, true));
+          stInst.setColorAt(idx, cTmp);
         }
         finalizeChunkInst(stInst, bucket.chunkX, bucket.chunkZ);
       }
@@ -2579,6 +2675,13 @@ export function buildFantasyWorld(
       }
     }
 
+    let sharedWallAoGeo: THREE.PlaneGeometry | null = null;
+    if (libs.contactShadow) {
+      sharedWallAoGeo = new THREE.PlaneGeometry(2.68, 2.68);
+      sharedWallAoGeo.rotateX(-Math.PI / 2);
+      disposableGeos.push(sharedWallAoGeo);
+    }
+
     const addWallInst = (list: TileInstance[], mat: THREE.Material) => {
       if (list.length === 0) return;
       for (const bucket of bucketByChunk(list)) {
@@ -2594,8 +2697,28 @@ export function buildFantasyWorld(
           dummy.scale.set(1, h + 0.4, 1);
           dummy.updateMatrix();
           inst.setMatrixAt(idx, dummy.matrix);
+          if (isUnderground && mat === libs.caveRockMat) {
+            cTmp.setHex(getUndergroundBiomeHex(w.x, w.z, false));
+            const shade = 0.92 + ((idx * 19) % 17) / 100;
+            cTmp.multiplyScalar(shade);
+            inst.setColorAt(idx, cTmp);
+          }
         }
         finalizeChunkInst(inst, bucket.chunkX, bucket.chunkZ, true);
+        // Grounded wall-base Ambient Occlusion shadow collar (reuses one shared geometry across all wall chunks)
+        if (sharedWallAoGeo && libs.contactShadow && sector.length > 0) {
+          const aoInst = new THREE.InstancedMesh(sharedWallAoGeo, libs.contactShadow, sector.length);
+          aoInst.renderOrder = 1;
+          for (let idx = 0; idx < sector.length; idx++) {
+            const w = sector[idx];
+            dummy.position.set(w.x, w.y + 0.036, w.z);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            aoInst.setMatrixAt(idx, dummy.matrix);
+          }
+          finalizeChunkInst(aoInst, bucket.chunkX, bucket.chunkZ, false);
+        }
       }
     };
 
@@ -2671,8 +2794,14 @@ export function buildFantasyWorld(
           dummy.scale.set(s, s * hRatio, s * 0.92);
           dummy.updateMatrix();
           bInst.setMatrixAt(idx, dummy.matrix);
-          const shade = 0.78 + ((idx * 23) % 100) / 360;
-          cTmp.setRGB(shade * 0.96, shade * 0.98, shade * 1.05);
+          if (isUnderground && mat === libs.caveRockMat) {
+            cTmp.setHex(getUndergroundBiomeHex(cb.x, cb.z, false));
+            const shade = 0.85 + ((idx * 23) % 100) / 360;
+            cTmp.multiplyScalar(shade);
+          } else {
+            const shade = 0.78 + ((idx * 23) % 100) / 360;
+            cTmp.setRGB(shade * 0.96, shade * 0.98, shade * 1.05);
+          }
           bInst.setColorAt(idx, cTmp);
         }
         finalizeChunkInst(bInst, bucket.chunkX, bucket.chunkZ);
@@ -2868,7 +2997,7 @@ export function buildFantasyWorld(
         for (let idx = 0; idx < sector.length; idx++) {
           const t = sector[idx];
           const s = t.scale ?? 1.0;
-          const isGlacial = t.x < -28;
+          const isGlacial = t.x < -28 || (t.x >= 706 && t.z > -114);
           dummy.position.set(t.x, t.y, t.z);
           dummy.rotation.set(0, t.rot ?? idx * 1.3, 0);
           dummy.scale.set(s, s * (1.02 + (idx % 3) * 0.08), s);
@@ -3066,7 +3195,21 @@ export function buildFantasyWorld(
       disposableGeos.push(...mergeStaticChildrenByMaterial(stGroup, new Set([glow]), true));
       fGroup.add(stGroup);
       for (const tOff of torchOffsets) {
-        fTorches.push(new THREE.Vector3(stair.fromX + tOff.x, sy + tOff.y, stair.fromZ + tOff.z));
+        const tx = stair.fromX + tOff.x;
+        const ty = sy + tOff.y;
+        const tz = stair.fromZ + tOff.z;
+        fTorches.push(new THREE.Vector3(tx, ty, tz));
+        if (isUnderground) {
+          caveLightNodesByFloor[floorId].push({
+            x: tx,
+            y: ty + 0.3,
+            z: tz,
+            colorHex: floorId <= -5 ? 0xfb7185 : floorId === -4 ? 0xc084fc : 0xffb156,
+            intensity: 4.0,
+            distance: 21,
+            kind: 'torch',
+          });
+        }
       }
     }
 
@@ -3178,6 +3321,57 @@ export function buildFantasyWorld(
       } catch (err) {
         console.warn(`Skipped cave beautification on floor ${floorId}:`, err);
       }
+      if (isUnderground) {
+        const floorLightNodes = caveLightNodesByFloor[floorId];
+        // Add Sunken Reef Cathedral bioluminescent light nodes so Floor -2 reef sanctum glows cleanly
+        if (floorId === -2) {
+          for (const [rx, rz] of [
+            [278, -14], [296, -14], [314, -14],
+            [278, 6], [296, 6], [314, 6],
+            [278, 26], [296, 26], [314, 26],
+          ] as const) {
+            floorLightNodes.push({
+              x: rx,
+              y: 2.35,
+              z: rz,
+              colorHex: 0x38bdf8,
+              intensity: 4.1,
+              distance: 22,
+              kind: 'crystal',
+            });
+          }
+        }
+        try {
+          populateRichCaveDecorations({
+            floorId,
+            quality,
+            libs,
+            getChunkGroup: (cx, cz) => getOrCreateFloorChunk(floorId, cx, cz).group,
+            lampTargetGroup: lampGrp,
+            torchPositions: fTorches,
+            lightNodes: floorLightNodes,
+            deferPointLightsToPool: true,
+            maxAniso: _renderer?.capabilities?.getMaxAnisotropy?.() ?? 4,
+            allowKeyLights: false,
+            disposableGeos,
+            disposableMats,
+            disposableTexs,
+          });
+        } catch (err) {
+          console.warn(`Skipped rich cave decorations on floor ${floorId}:`, err);
+        }
+        try {
+          const rimeBundle = buildRimepeakCaveProps(floorId, quality, lampGrp, true);
+          if (rimeBundle) {
+            fGroup.add(rimeBundle.group);
+            floorLightNodes.push(...rimeBundle.lightNodes);
+            disposableGeos.push(...rimeBundle.disposableGeos);
+            disposableMats.push(...rimeBundle.disposableMats);
+          }
+        } catch (err) {
+          console.warn(`Skipped Rimepeak cave props on floor ${floorId}:`, err);
+        }
+      }
       freezeFloorTransforms(fGroup);
     }
     try {
@@ -3185,6 +3379,9 @@ export function buildFantasyWorld(
       if (catBundle) {
         catBundle.group.name = `forgottenCathedral_floor_${floorId}`;
         fGroup.add(catBundle.group);
+        if (isUnderground && catBundle.lightNodes.length > 0) {
+          caveLightNodesByFloor[floorId].push(...catBundle.lightNodes);
+        }
         disposableGeos.push(...catBundle.disposableGeos);
         disposableMats.push(...catBundle.disposableMats);
         disposableTexs.push(...catBundle.disposableTexs);
@@ -3205,12 +3402,13 @@ export function buildFantasyWorld(
   const solisArchGroup = new THREE.Group();
   const aetherArchGroup = new THREE.Group();
   const darkwoodArchGroup = new THREE.Group();
+  const iceContinentArchGroup = new THREE.Group();
   const egyptArchGroup = new THREE.Group();
   const egyptSouthGroup = new THREE.Group(); // Desert approach & oases (z > -290)
   const egyptMidGroup = new THREE.Group(); // Ruins & central desert (-415 < z <= -290)
   const egyptNorthGroup = new THREE.Group(); // Egypt city, Nile, Pyramids & Sphinx (z <= -415)
   egyptArchGroup.add(egyptSouthGroup, egyptMidGroup, egyptNorthGroup);
-  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup, egyptArchGroup);
+  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup, iceContinentArchGroup, egyptArchGroup);
 
   const egyptChunkForZ = (wz: number): THREE.Group => {
     if (wz <= -415) return egyptNorthGroup;
@@ -3220,6 +3418,7 @@ export function buildFantasyWorld(
 
   const regionGroupForX = (wx: number, wz = 0): THREE.Group => {
     if (wz <= -114) return egyptChunkForZ(wz);
+    if (wx >= 706) return iceContinentArchGroup;
     if (wx <= -90) return harborArchGroup;
     if (wx >= 440) return darkwoodArchGroup;
     if (wx >= 300) return aetherArchGroup;
@@ -3307,6 +3506,16 @@ export function buildFantasyWorld(
     { tx1: 187, tz1: 13, tx2: 195, tz2: 22, level: 1, doorSide: 'north', signColor: 0x1d4ed8, roofStyle: 'azure', wallStyle: 'marble', hasSpire: true },
     { tx1: 204, tz1: 13, tx2: 209, tz2: 21, level: 0, doorSide: 'north', signColor: 0xd97706, roofStyle: 'slate', wallStyle: 'marble', hasChimney: true },
     { tx1: 210, tz1: 13, tx2: 215, tz2: 21, level: 0, doorSide: 'north', signColor: 0x334155, roofStyle: 'slate', wallStyle: 'marble', hasChimney: true },
+    // Frozen Harbor Town (Premium Ice Continent Hub) & 5 Player Houses
+    { tx1: 364, tz1: -18, tx2: 371, tz2: -11, level: 1, doorSide: 'south', signColor: 0x0284c7, roofStyle: 'azure', wallStyle: 'marble', hasSpire: true },
+    { tx1: 364, tz1: 11, tx2: 371, tz2: 18, level: 0, doorSide: 'north', signColor: 0x0ea5e9, roofStyle: 'slate', wallStyle: 'marble', hasChimney: true },
+    { tx1: 378, tz1: -18, tx2: 384, tz2: -11, level: 0, doorSide: 'south', signColor: 0xd97706, roofStyle: 'slate', wallStyle: 'timber', hasChimney: true },
+    { tx1: 378, tz1: 11, tx2: 384, tz2: 18, level: 0, doorSide: 'north', signColor: 0x0369a1, roofStyle: 'azure', wallStyle: 'marble', hasChimney: true },
+    { tx1: 387, tz1: -19, tx2: 392, tz2: -13, level: 0, doorSide: 'west', signColor: 0x0284c7, roofStyle: 'slate', wallStyle: 'timber', hasChimney: true },
+    { tx1: 387, tz1: -11, tx2: 392, tz2: -4, level: 0, doorSide: 'west', signColor: 0x0ea5e9, roofStyle: 'slate', wallStyle: 'timber', hasChimney: true },
+    { tx1: 387, tz1: 4, tx2: 392, tz2: 11, level: 0, doorSide: 'west', signColor: 0x2563eb, roofStyle: 'azure', wallStyle: 'marble', hasChimney: true },
+    { tx1: 387, tz1: 13, tx2: 392, tz2: 20, level: 0, doorSide: 'west', signColor: 0x38bdf8, roofStyle: 'azure', wallStyle: 'marble', hasChimney: true },
+    { tx1: 364, tz1: -9, tx2: 371, tz2: -4, level: 0, doorSide: 'east', signColor: 0x1d4ed8, roofStyle: 'azure', wallStyle: 'marble', hasSpire: true },
   ];
   const buildingLod1Dist = quality === 'low' ? 11 : quality === 'medium' ? 15 : quality === 'ultra' ? 32 : 26;
   const buildingLod2Dist = quality === 'low' ? 20 : quality === 'medium' ? 32 : quality === 'ultra' ? 68 : 58;
@@ -3360,6 +3569,7 @@ export function buildFantasyWorld(
   addSafeZoneBorder(134, 205, -36, 36);
   addSafeZoneBorder(322, 436, -50, 50);
   addSafeZoneBorder(52, 238, -550, -412); // Stage 1: Safe City "Egypt" & Nile Harbor
+  addSafeZoneBorder(710, 790, -44, 44); // Frozen Harbor Town Safe Hub
 
   // ============================================================================
   // STAGE 1: EGYPT SANDSTONE ARCHITECTURE, SIGNPOSTS, DIG/ROPE, SECRET WALLS & CHESTS
@@ -5109,6 +5319,26 @@ export function buildFantasyWorld(
       disposableGeos,
       disposableMats
     );
+  } catch (err) {
+    console.warn('Skipped world beautification props:', err);
+  }
+
+  let updateAurora: ((elapsedSec: number) => void) | undefined;
+  let iceAuroraGroup: THREE.Object3D | undefined;
+  try {
+    const iceProps = buildIceContinentProps(quality);
+    iceContinentArchGroup.add(iceProps.group, iceProps.auroraGroup);
+    iceAuroraGroup = iceProps.auroraGroup;
+    updateAurora = iceProps.updateAurora;
+    flameEntries.push(...iceProps.flameEntries);
+    lanternPools.push(...iceProps.lanternPools);
+    disposableGeos.push(...iceProps.disposableGeos);
+    disposableMats.push(...iceProps.disposableMats);
+  } catch (err) {
+    console.warn('Skipped Ice Continent surface props:', err);
+  }
+
+  try {
     const poolMap = egyptPack?.lanternPoolMap ?? (() => {
       const fallbackTex = createCaveGlowPoolTexture();
       disposableTexs.push(fallbackTex);
@@ -5120,7 +5350,7 @@ export function buildFantasyWorld(
       lanternPoolMat = poolBundle.mat;
     }
   } catch (err) {
-    console.warn('Skipped world beautification props:', err);
+    console.warn('Skipped lantern glow pool build:', err);
   }
 
   // Single InstancedMesh for ALL watchtower + street lantern flames (1 draw call total!)
@@ -5161,6 +5391,7 @@ export function buildFantasyWorld(
   trackDynamicMaterialsIn(solisArchGroup);
   trackDynamicMaterialsIn(aetherArchGroup);
   trackDynamicMaterialsIn(darkwoodArchGroup);
+  trackDynamicMaterialsIn(iceContinentArchGroup);
   trackDynamicMaterialsIn(egyptArchGroup);
 
   disposableGeos.push(...mergeStaticChildrenByMaterial(staticArchGroup, skipStaticMerge, true));
@@ -5169,6 +5400,8 @@ export function buildFantasyWorld(
   disposableGeos.push(...mergeStaticChildrenByMaterial(solisArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(aetherArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(darkwoodArchGroup, skipStaticMerge, true));
+  if (iceAuroraGroup) skipStaticMerge.add(iceAuroraGroup);
+  disposableGeos.push(...mergeStaticChildrenByMaterial(iceContinentArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptSouthGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptMidGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptNorthGroup, skipStaticMerge, true));
@@ -5180,6 +5413,7 @@ export function buildFantasyWorld(
     solisArchGroup,
     aetherArchGroup,
     darkwoodArchGroup,
+    iceContinentArchGroup,
     egyptArchGroup
   );
   torchPositions.push(...torchPositionsByFloor[0]);
@@ -5213,11 +5447,13 @@ export function buildFantasyWorld(
       solis: solisArchGroup,
       aether: aetherArchGroup,
       darkwood: darkwoodArchGroup,
+      iceContinent: iceContinentArchGroup,
       egypt: egyptArchGroup,
       egyptSouth: egyptSouthGroup,
       egyptMid: egyptMidGroup,
       egyptNorth: egyptNorthGroup,
     },
+    updateAurora,
     setSecretPassageVisual: (id: string, open: boolean) => {
       const m = secretPassageMeshes.get(id);
       if (m) m.visible = !open;
@@ -5231,6 +5467,7 @@ export function buildFantasyWorld(
     animatedProps,
     torchPositions,
     torchPositionsByFloor,
+    caveLightNodesByFloor,
     lanternPoolMat,
     caveLampGroups,
     dispose: () => {

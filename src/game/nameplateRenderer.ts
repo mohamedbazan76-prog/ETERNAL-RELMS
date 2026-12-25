@@ -635,6 +635,104 @@ function drawSelfDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, 
   ctx.restore();
 }
 
+export interface ResolvedFloaterPos {
+  x: number;
+  y: number;
+}
+
+/**
+ * Pure vertical stacking & nameplate-clearance solver for floating combat text.
+ * Nudges overlapping damage/heal/CRIT numbers upward so they never sit across
+ * player/monster names or stack unreadably on top of one another.
+ */
+export function resolveFloaterStacks(
+  floaters: OverlayFloaterDraw[],
+  items: NameplateItem[],
+  topMargin = 54
+): ResolvedFloaterPos[] {
+  const count = floaters.length;
+  const out: ResolvedFloaterPos[] = new Array(count);
+  if (count === 0) return out;
+
+  // Precompute visible nameplate clearance boxes once (zero per-floater string allocs)
+  const plateBoxes: Array<{ minX: number; maxX: number; topY: number; botY: number }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.alpha <= 0.02 || (!it.showName && !it.showBar)) continue;
+    const estNameW = it.showName
+      ? Math.max(it.barW, it.name.length * it.fontSize * 0.62 + (it.showLevel ? 26 : 6))
+      : it.barW;
+    const halfW = Math.max(24, estNameW * 0.5) + 4;
+    const botY = it.drawY + 2;
+    const topY = it.drawY - (it.showBar ? it.barH : 0) - (it.showName ? it.fontSize + 9 : 4);
+    plateBoxes.push({
+      minX: it.drawX - halfW,
+      maxX: it.drawX + halfW,
+      topY,
+      botY,
+    });
+  }
+
+  // Build sortable entries; newest floaters claim the slot closest above the nameplate
+  const order: Array<{ idx: number; x: number; y: number; halfW: number; h: number; age: number }> = [];
+  for (let i = 0; i < count; i++) {
+    const fl = floaters[i];
+    const isCrit = fl.variant === 'crit';
+    const isMiss = fl.variant === 'miss' || fl.variant === 'blocked';
+    const sizeScale = fl.sizeScale ?? 1;
+    const basePx = isCrit ? 19.5 : isMiss ? 11.5 : fl.variant === 'info' ? 14.5 : 15;
+    const px = basePx * fl.scale * sizeScale;
+    const charLen = (isCrit ? 5 : 0) + fl.text.length;
+    const halfW = Math.max(14, charLen * px * 0.34) + 3;
+    const h = Math.max(13, px * 1.15);
+    let y = fl.screenY;
+
+    // Step 1: lift above any overlapping visible nameplate
+    const x = fl.screenX;
+    for (let p = 0; p < plateBoxes.length; p++) {
+      const box = plateBoxes[p];
+      if (x + halfW <= box.minX || x - halfW >= box.maxX) continue;
+      // If the floater vertical band intersects the nameplate band, lift just above it
+      const flTop = y - h * 0.5;
+      const flBot = y + h * 0.5;
+      if (flBot > box.topY && flTop < box.botY) {
+        const lifted = box.topY - h * 0.5 - 4;
+        if (lifted < y) y = lifted;
+      }
+    }
+
+    order.push({ idx: i, x, y, halfW, h, age: fl.age });
+  }
+
+  // Step 2: older floaters rise higher; newest stays anchored closest above head
+  order.sort((a, b) => a.age - b.age);
+
+  const placed: Array<{ x: number; y: number; halfW: number; h: number }> = [];
+  for (let i = 0; i < order.length; i++) {
+    const cur = order[i];
+    let y = cur.y;
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (let j = 0; j < placed.length; j++) {
+        const prev = placed[j];
+        if (cur.x + cur.halfW <= prev.x - prev.halfW || cur.x - cur.halfW >= prev.x + prev.halfW) continue;
+        const minGap = (cur.h + prev.h) * 0.5 + 3;
+        const dy = Math.abs(y - prev.y);
+        if (dy < minGap) {
+          y = prev.y - minGap;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    if (y < topMargin) y = topMargin;
+    placed.push({ x: cur.x, y, halfW: cur.halfW, h: cur.h });
+    out[cur.idx] = { x: cur.x, y };
+  }
+
+  return out;
+}
+
 /**
  * Draws all projected nameplates, health bars, speech bubbles, floating damage/heal numbers,
  * and quest guide arrow on ONE shared HiDPI Canvas2D surface for smooth 30-60+ FPS with 100+ entities.
@@ -885,11 +983,13 @@ export function drawNameplateOverlay(
     ctx.globalAlpha = 1;
   }
 
-  // 3. Floating Damage & Heal Numbers (always crisp above bars)
+  // 3. Floating Damage & Heal Numbers (vertically stacked & crisp above nameplates)
   if (floaters.length > 0) {
+    const floaterPos = resolveFloaterStacks(floaters, items);
     ctx.textAlign = 'center';
     for (let i = 0; i < floaters.length; i++) {
       const fl = floaters[i];
+      const pos = floaterPos[i];
       const progress = Math.max(0, Math.min(1, fl.age / fl.duration));
       // Hold strong for first 60% of lifetime, then fade smoothly
       const alpha = progress < 0.58 ? 1 : Math.max(0, 1 - (progress - 0.58) / 0.42);
@@ -917,7 +1017,7 @@ export function drawNameplateOverlay(
         const innerR = 8 + bt * 12;
         const outerR = 20 + bt * 24;
         ctx.save();
-        ctx.translate(fl.screenX, fl.screenY);
+        ctx.translate(pos.x, pos.y);
         ctx.globalAlpha = burstAlpha * 0.85;
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 2.4 * (1 - bt * 0.5);
@@ -936,9 +1036,9 @@ export function drawNameplateOverlay(
       const label = isCrit ? `CRIT ${fl.text}` : fl.text;
       ctx.strokeStyle = isCrit ? 'rgba(69, 26, 3, 0.96)' : 'rgba(0, 0, 0, 0.96)';
       ctx.lineWidth = isCrit ? 4.8 : 3.4;
-      ctx.strokeText(label, fl.screenX, fl.screenY);
+      ctx.strokeText(label, pos.x, pos.y);
       ctx.fillStyle = isCrit ? '#fde047' : fl.color;
-      ctx.fillText(label, fl.screenX, fl.screenY);
+      ctx.fillText(label, pos.x, pos.y);
     }
     ctx.globalAlpha = 1;
   }

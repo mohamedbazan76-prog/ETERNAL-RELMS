@@ -1891,6 +1891,215 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <circle cx="20" cy="23.5" r="2.6" fill="#e0f2fe" />
           </g>
         );
+      // ===================== PREMIUM ICE CONTINENT =====================
+      case 'glacial_frost_wolf_pelt':
+        return (
+          <g>
+            <path d="M11 12 Q20 7 29 12 L31 28 L25 32 L20 29 L15 32 L9 28 Z" fill="#cbd5e1" stroke="#38bdf8" strokeWidth="1.2" />
+            <path d="M15 16 Q20 19 25 16" fill="none" stroke="#64748b" strokeWidth="1.3" />
+            <circle cx="17" cy="14" r="1.2" fill="#0ea5e9" />
+            <circle cx="23" cy="14" r="1.2" fill="#0ea5e9" />
+          </g>
+        );
+      case 'glacial_crystal_shard':
+        return (
+          <g>
+            <polygon points="20,6 28,16 25,33 15,33 12,16" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" />
+            <polygon points="20,6 25,17 20,33 16,18" fill="#bae6fd" opacity="0.7" />
+          </g>
+        );
+      case 'yeti_frost_horn':
+        return (
+          <g>
+            <path d="M10 30 Q14 14 31 9 Q26 24 14 32 Z" fill="#f1f5f9" stroke="#38bdf8" strokeWidth="1.2" />
+            <path d="M14 25 L19 22 M17 20 L23 17" stroke="#94a3b8" strokeWidth="1.3" />
+          </g>
+        );
+      case 'sovereign_ice_sigil':
+        return (
+          <g>
+            <polygon points="20,6 32,20 20,34 8,20" fill="#1e3a8a" stroke="#7dd3fc" strokeWidth="1.5" />
+            <polygon points="20,11 27,20 20,29 13,20" fill="#38bdf8" />
+            <circle cx="20" cy="20" r="2.8" fill="#f8fafc" />
+          </g>
+        );
+      case 'ice_furn_crystal_throne':
+        return (
+          <g>
+            <polygon points="14,7 26,7 28,22 12,22" fill="#0284c7" stroke="#e0f2fe" strokeWidth="1.2" />
+            <rect x="11" y="21" width="18" height="5" rx="1" fill="#38bdf8" />
+            <rect x="12" y="26" width="4" height="7" fill="#1e3a8a" />
+            <rect x="24" y="26" width="4" height="7" fill="#1e3a8a" />
+          </g>
+        );
+      case 'ice_furn_frost_hearth':
+        return (
+          <g>
+            <path d="M9 32 V15 Q20 8 31 15 V32 Z" fill="#475569" stroke="#bae6fd" strokeWidth="1.2" />
+            <path d="M14 32 V21 Q20 15 26 21 V32 Z" fill="#0c4a6e" />
+            <path d="M17 30 Q20 20 23 30 Z" fill="#38bdf8" />
+          </g>
+        );
+      case 'ice_furn_aurora_tapestry':
+        return (
+          <g>
+            <line x1="9" y1="9" x2="31" y2="9" stroke="#cbd5e1" strokeWidth="2.2" />
+            <path d="M12 9 H28 V28 L20 33 L12 28 Z" fill="#1e3a8a" stroke="#67e8f9" strokeWidth="1.2" />
+            <path d="M14 14 Q20 22 26 14" fill="none" stroke="#34d399" strokeWidth="1.8" />
+            <path d="M14 19 Q20 27 26 19" fill="none" stroke="#7dd3fc" strokeWidth="1.4" />
+          </g>
+        );
+      case 'ice_furn_glacial_table':
+        return (
+          <g>
+            <rect x="8" y="15" width="24" height="5" rx="1" fill="#bae6fd" stroke="#0284c7" strokeWidth="1.2" />
+            <rect x="11" y="20" width="3.5" height="11" fill="#475569" />
+            <rect x="25.5" y="20" width="3.5" height="11" fill="#475569" />
+            <line x1="14" y1="24" x2="26" y2="24" stroke="#64748b" strokeWidth="1.5" />
+          </g>
+        );
+      case 'frostbite_knight_blade':
+        return (
+          <g>
+            <polygon points="31,7 26,18 17,27 14,24 23,15" fill="#bae6fd" stroke="#0284c7" strokeWidth="1.2" />
+            <line x1="12" y1="22" x2="19" y2="29" stroke="#e2e8f0" strokeWidth="2.6" />
+            <line x1="10" y1="31" x2="15" y2="26" stroke="#1e3a8a" strokeWidth="3.2" strokeLinecap="round" />
+          </g>
+        );
+      case 'glacier_carver_axe':
+        return (
+          <g>
+            <line x1="8" y1="33" x2="28" y2="12" stroke="#334155" strokeWidth="3.2" strokeLinecap="round" />
+            <path d="M17 14 L29 6 Q34 15 27 23 L19 18 Z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" />
+          </g>
+        );
+      case 'sovereign_permafrost_greatsword':
+        return (
+          <g>
+            <polygon points="33,6 28,17 17,28 13,24 24,13" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="1.4" />
+            <path d="M10 21 L20 31" stroke="#7dd3fc" strokeWidth="3" strokeLinecap="round" />
+            <line x1="8" y1="33" x2="15" y2="26" stroke="#1e3a8a" strokeWidth="3.6" />
+          </g>
+        );
+      case 'aegis_of_rimepeak':
+        return (
+          <g>
+            <path d="M10 9 H30 V20 Q30 30 20 34 Q10 30 10 20 Z" fill="#1e3a8a" stroke="#7dd3fc" strokeWidth="1.5" />
+            <polygon points="20,13 24,20 20,27 16,20" fill="#bae6fd" />
+          </g>
+        );
+      case 'boreal_longbow':
+        return (
+          <g>
+            <path d="M12 7 Q28 12 22 20 Q28 28 12 33" fill="none" stroke="#38bdf8" strokeWidth="3.2" strokeLinecap="round" />
+            <line x1="12" y1="7" x2="12" y2="33" stroke="#e0f2fe" strokeWidth="1.1" />
+            <line x1="9" y1="20" x2="31" y2="20" stroke="#7dd3fc" strokeWidth="1.7" />
+          </g>
+        );
+      case 'cryo_repeat_arbalest':
+        return (
+          <g>
+            <path d="M10 13 Q20 7 30 13" fill="none" stroke="#60a5fa" strokeWidth="3" strokeLinecap="round" />
+            <line x1="20" y1="10" x2="20" y2="32" stroke="#1e3a8a" strokeWidth="3.4" strokeLinecap="round" />
+            <line x1="10" y1="13" x2="30" y2="13" stroke="#e0f2fe" strokeWidth="1.2" />
+            <polygon points="20,7 22.5,12 17.5,12" fill="#7dd3fc" />
+          </g>
+        );
+      case 'sovereign_starfrost_bow':
+        return (
+          <g>
+            <path d="M11 6 Q30 11 23 20 Q30 29 11 34" fill="none" stroke="#e0f2fe" strokeWidth="3.4" strokeLinecap="round" />
+            <line x1="11.5" y1="6.5" x2="11.5" y2="33.5" stroke="#67e8f9" strokeWidth="1.2" />
+            <line x1="8" y1="20" x2="33" y2="20" stroke="#38bdf8" strokeWidth="2" />
+            <circle cx="23" cy="20" r="2.2" fill="#f8fafc" />
+          </g>
+        );
+      case 'frost_shards_ammo':
+        return (
+          <g>
+            <line x1="9" y1="31" x2="27" y2="13" stroke="#38bdf8" strokeWidth="2.2" />
+            <line x1="14" y1="33" x2="32" y2="15" stroke="#7dd3fc" strokeWidth="2.2" />
+            <polygon points="29,11 33,11 31,15" fill="#e0f2fe" />
+          </g>
+        );
+      case 'aurora_druid_rod':
+        return (
+          <g>
+            <line x1="8" y1="33" x2="26" y2="15" stroke="#334155" strokeWidth="3" strokeLinecap="round" />
+            <circle cx="28" cy="12" r="5" fill="#065f46" stroke="#34d399" strokeWidth="1.3" />
+            <circle cx="28" cy="12" r="2.4" fill="#67e8f9" />
+          </g>
+        );
+      case 'elder_rime_staff':
+        return (
+          <g>
+            <line x1="8" y1="34" x2="27" y2="14" stroke="#1e293b" strokeWidth="3.2" strokeLinecap="round" />
+            <polygon points="29,6 34,12 29,18 24,12" fill="#67e8f9" stroke="#f8fafc" strokeWidth="1.2" />
+          </g>
+        );
+      case 'cryomancer_spellwand':
+        return (
+          <g>
+            <line x1="9" y1="32" x2="27" y2="14" stroke="#1e3a8a" strokeWidth="3" strokeLinecap="round" />
+            <circle cx="29" cy="12" r="4.6" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" />
+          </g>
+        );
+      case 'sovereign_aurora_scepter':
+        return (
+          <g>
+            <line x1="8" y1="34" x2="26" y2="15" stroke="#0c4a6e" strokeWidth="3.4" strokeLinecap="round" />
+            <polygon points="29,6 34,11 29,17 24,11" fill="#bae6fd" stroke="#38bdf8" strokeWidth="1.4" />
+            <circle cx="29" cy="11.5" r="2" fill="#ffffff" />
+          </g>
+        );
+      case 'glacial_crown_helm':
+        return (
+          <g>
+            <path d="M9 27 V17 L14 10 L20 15 L26 10 L31 17 V27 Z" fill="#1e40af" stroke="#7dd3fc" strokeWidth="1.3" />
+            <circle cx="20" cy="21" r="2.2" fill="#bae6fd" />
+          </g>
+        );
+      case 'frostguard_plate_armor':
+        return (
+          <g>
+            <path d="M10 9 L16 8 L20 11 L24 8 L30 9 L33 16 L28 19 V32 H12 V19 L7 16 Z" fill="#1e3a8a" stroke="#7dd3fc" strokeWidth="1.4" />
+            <polygon points="20,14 23,20 20,26 17,20" fill="#bae6fd" />
+          </g>
+        );
+      case 'boreal_sorcerer_vestments':
+        return (
+          <g>
+            <path d="M12 8 L20 12 L28 8 L33 20 L27 22 L28 33 H12 L13 22 L7 20 Z" fill="#312e81" stroke="#67e8f9" strokeWidth="1.3" />
+            <line x1="20" y1="13" x2="20" y2="32" stroke="#38bdf8" strokeWidth="1.6" />
+          </g>
+        );
+      case 'permafrost_greaves':
+        return (
+          <g>
+            <path d="M11 9 H29 V18 L27 32 H21 L20 20 L19 32 H13 L11 18 Z" fill="#1e40af" stroke="#bae6fd" strokeWidth="1.3" />
+          </g>
+        );
+      case 'aurora_stride_boots':
+        return (
+          <g>
+            <path d="M11 12 H18 V24 L29 26 V31 H11 Z" fill="#0284c7" stroke="#e0f2fe" strokeWidth="1.3" />
+            <line x1="11" y1="15" x2="18" y2="15" stroke="#67e8f9" strokeWidth="2" />
+          </g>
+        );
+      case 'frostheart_amulet':
+        return (
+          <g>
+            <path d="M11 10 Q20 21 29 10" fill="none" stroke="#cbd5e1" strokeWidth="1.8" />
+            <polygon points="20,16 26,23 20,31 14,23" fill="#0284c7" stroke="#e0f2fe" strokeWidth="1.3" />
+          </g>
+        );
+      case 'ring_of_permafrost':
+        return (
+          <g>
+            <circle cx="20" cy="22" r="8.5" fill="none" stroke="#7dd3fc" strokeWidth="3.2" />
+            <polygon points="20,10 24,14 20,18 16,14" fill="#e0f2fe" stroke="#0284c7" strokeWidth="1.1" />
+          </g>
+        );
       default:
         return <circle cx="20" cy="20" r="9" fill="#94a3b8" stroke="#e2e8f0" strokeWidth="1.2" />;
     }

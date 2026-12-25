@@ -310,6 +310,177 @@ export function findNearestFreeEntitySpot(
 }
 
 /**
+ * Smooth player-vs-player / player-vs-entity movement step with circular tangent sliding.
+ * Prevents hard snagging/rubber-banding when players brush past each other diagonally,
+ * while strictly keeping narrow corridors single-file and blocking walk-through overlap.
+ */
+export function resolveSmoothPlayerStep(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  actorRadius: number,
+  floor: FloorId,
+  canTerrainStep: (fx: number, fz: number, tx: number, tz: number) => boolean,
+  blockers: readonly BlockingEntity[],
+  ignoreId?: string
+): { x: number; z: number; blocked: boolean; blockedByEntity: boolean; slid: boolean } {
+  const base = resolveEntityStep(
+    fromX,
+    fromZ,
+    toX,
+    toZ,
+    actorRadius,
+    floor,
+    canTerrainStep,
+    blockers,
+    ignoreId
+  );
+  if (!base.blocked) {
+    return { ...base, slid: base.blockedByEntity };
+  }
+  if (!base.blockedByEntity) {
+    return { ...base, slid: false };
+  }
+
+  // Compute movement vector and find the closest blocking entity causing the collision
+  const mvX = toX - fromX;
+  const mvZ = toZ - fromZ;
+  const mvLen = Math.hypot(mvX, mvZ);
+  if (mvLen < 1e-5) {
+    return { ...base, slid: false };
+  }
+
+  const blocker = findBlockingEntityAt(toX, toZ, actorRadius, floor, blockers, ignoreId);
+  if (!blocker) {
+    return { ...base, slid: false };
+  }
+
+  // Unit normal pointing from blocker center toward actor
+  let nx = fromX - blocker.x;
+  let nz = fromZ - blocker.z;
+  const nLen = Math.hypot(nx, nz);
+  if (nLen < 1e-5) {
+    nx = 1;
+    nz = 0;
+  } else {
+    nx /= nLen;
+    nz /= nLen;
+  }
+
+  // Project intended movement onto the tangent perpendicular to normal
+  const dot = mvX * nx + mvZ * nz;
+  const tx = mvX - nx * dot;
+  const tz = mvZ - nz * dot;
+  const tLen = Math.hypot(tx, tz);
+  if (tLen < mvLen * 0.08) {
+    return { ...base, slid: false };
+  }
+
+  // Slide smoothly at up to 85% of intended step length along the tangent
+  const slideLen = Math.min(mvLen * 0.85, tLen);
+  const slideX = fromX + (tx / tLen) * slideLen;
+  const slideZ = fromZ + (tz / tLen) * slideLen;
+  if (
+    canTerrainStep(fromX, fromZ, slideX, slideZ) &&
+    canStepPastEntities(fromX, fromZ, slideX, slideZ, actorRadius, floor, blockers, ignoreId)
+  ) {
+    return { x: slideX, z: slideZ, blocked: false, blockedByEntity: true, slid: true };
+  }
+
+  // Try half-slide for tight angled brushes near corners
+  const halfX = fromX + (tx / tLen) * (slideLen * 0.5);
+  const halfZ = fromZ + (tz / tLen) * (slideLen * 0.5);
+  if (
+    canTerrainStep(fromX, fromZ, halfX, halfZ) &&
+    canStepPastEntities(fromX, fromZ, halfX, halfZ, actorRadius, floor, blockers, ignoreId)
+  ) {
+    return { x: halfX, z: halfZ, blocked: false, blockedByEntity: true, slid: true };
+  }
+
+  return { ...base, slid: false };
+}
+
+/**
+ * Computes a gentle, capped push-apart separation delta when an actor slightly overlaps
+ * another living player (e.g., after a reconnect, respawn, or latency spike).
+ * Keeps movement smooth (no hard teleport snaps) and strictly respects walkability.
+ */
+export function computeGentleSeparation(
+  actorId: string,
+  x: number,
+  z: number,
+  actorRadius: number,
+  floor: FloorId,
+  blockers: readonly BlockingEntity[],
+  canTerrainStep: (fx: number, fz: number, tx: number, tz: number) => boolean,
+  maxPushPerTick = 0.14
+): { x: number; z: number; separated: boolean } {
+  let pushX = 0;
+  let pushZ = 0;
+  let overlapCount = 0;
+
+  for (let i = 0; i < blockers.length; i++) {
+    const b = blockers[i];
+    if (!b.alive || b.floor !== floor || b.id === actorId || b.kind !== 'player') continue;
+    const minDist = actorRadius + b.radius;
+    const dx = x - b.x;
+    const dz = z - b.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < minDist - 0.005) {
+      overlapCount++;
+      const depth = minDist - dist;
+      if (dist < 1e-4) {
+        // Deterministic opposite sign derived from ID comparison so both players split apart cleanly
+        const sign = actorId < b.id ? -1 : 1;
+        pushX += sign * depth * 0.55;
+      } else {
+        pushX += (dx / dist) * depth * 0.55;
+        pushZ += (dz / dist) * depth * 0.55;
+      }
+    }
+  }
+
+  if (overlapCount === 0) {
+    return { x, z, separated: false };
+  }
+
+  const pLen = Math.hypot(pushX, pushZ);
+  if (pLen < 1e-4) {
+    return { x, z, separated: false };
+  }
+
+  const clampedLen = Math.min(maxPushPerTick, pLen);
+  const nx = x + (pushX / pLen) * clampedLen;
+  const nz = z + (pushZ / pLen) * clampedLen;
+  if (canTerrainStep(x, z, nx, nz)) {
+    return { x: nx, z: nz, separated: true };
+  }
+  if (canTerrainStep(x, z, nx, z)) {
+    return { x: nx, z, separated: true };
+  }
+  if (canTerrainStep(x, z, x, nz)) {
+    return { x, z: nz, separated: true };
+  }
+  return { x, z, separated: false };
+}
+
+/**
+ * Sanity check for server-authoritative combat & movement bounds to block speed/teleport/range/damage exploits.
+ */
+export function isReasonablePvpDamage(
+  rawDamage: number,
+  attackerLevel: number,
+  maxPossibleMultiplier = 12
+): boolean {
+  if (!Number.isFinite(rawDamage) || rawDamage < 0) return false;
+  const safeLv = Math.max(1, Math.min(500, attackerLevel));
+  const maxAllowed = 260 + safeLv * maxPossibleMultiplier;
+  return rawDamage <= maxAllowed;
+}
+
+
+/**
  * Helper to check if a destination tile is occupied by a blocker near (toX, toZ).
  */
 export function findBlockingEntityAt(

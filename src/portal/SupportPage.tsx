@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, LifeBuoy, Send, ShieldCheck } from 'lucide-react';
-import { SPELLS } from '../shared/gameData';
-import { formatVocationsLabel } from '../shared/portalCatalog';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, LifeBuoy, Search, Send, ShieldCheck } from 'lucide-react';
+import type { VocationId } from '../shared/gameData';
+import { PLAYABLE_VOCATION_ORDER, formatVocationsLabel, getVocationDisplayName } from '../shared/portalCatalog';
+import { filterSpellsByQueryAndVocation, getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { PublicAccount, SupportTicket } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { formatDateTime, PageBannerHeader } from './portalHelpers';
@@ -41,6 +42,13 @@ export const SupportPage: React.FC<SupportPageProps> = ({ account, onNavigate })
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
+  const [spellVocFilter, setSpellVocFilter] = useState<'all' | VocationId>('all');
+  const [spellQuery, setSpellQuery] = useState('');
+
+  const filteredSpells = useMemo(
+    () => filterSpellsByQueryAndVocation(spellVocFilter, spellQuery),
+    [spellVocFilter, spellQuery]
+  );
 
   useEffect(() => {
     if (account) {
@@ -87,6 +95,8 @@ export const SupportPage: React.FC<SupportPageProps> = ({ account, onNavigate })
         kicker="Help Desk & Manual"
         title="Support & Realm Guides"
         subtitle="Controls reference, spell words compendium, rules of conduct, and direct support tickets."
+        breadcrumbs={getBreadcrumbTrail('/support')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-10">
@@ -139,42 +149,95 @@ export const SupportPage: React.FC<SupportPageProps> = ({ account, onNavigate })
           </div>
         </section>
 
-        {/* Spells Table */}
-        <section className="rounded-xl border border-slate-800 bg-[#0e131d] overflow-hidden">
-          <div className="border-b border-slate-800 px-5 py-4">
-            <h2 className="font-display text-lg font-bold text-[#fff7e6]">Incantations &amp; Spells</h2>
+        {/* Spells Table with Vocation Tabs & Search */}
+        <section className="rounded-xl er-surface overflow-hidden">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#fff7e6]">
+                Incantations &amp; Spells ({filteredSpells.length})
+              </h2>
+              <p className="text-xs text-slate-400">
+                Filter by class or search incantation words (for example, exura or mas flam).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-[#080b11] p-1">
+                <button
+                  type="button"
+                  onClick={() => setSpellVocFilter('all')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    spellVocFilter === 'all'
+                      ? 'bg-[#b8914c] text-[#090c12]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  All
+                </button>
+                {PLAYABLE_VOCATION_ORDER.map((vid) => (
+                  <button
+                    key={vid}
+                    type="button"
+                    onClick={() => setSpellVocFilter(vid)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      spellVocFilter === vid
+                        ? 'bg-[#b8914c] text-[#090c12]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {getVocationDisplayName(vid)}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  aria-label="Filter spells by name or incantation"
+                  value={spellQuery}
+                  onChange={(e) => setSpellQuery(e.target.value)}
+                  placeholder="Search spell or words..."
+                  className="w-full rounded-lg border border-slate-700 bg-[#080b11] py-1.5 pl-8 pr-3 text-xs text-white outline-none focus:border-[#c5a059]"
+                />
+              </div>
+            </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="border-b border-slate-800 bg-[#0b1019] text-xs uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">Spell</th>
-                  <th className="px-4 py-3">Words</th>
-                  <th className="px-4 py-3">Vocations</th>
-                  <th className="px-4 py-3 text-right">Min Lv</th>
-                  <th className="px-4 py-3 text-right">Mana</th>
-                  <th className="px-4 py-3 text-right">CD</th>
-                  <th className="px-4 py-3 text-right">Range</th>
-                  <th className="px-4 py-3">Effect</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {Object.values(SPELLS).map((sp) => (
-                  <tr key={sp.id} className="hover:bg-[#121927]">
-                    <td className="px-4 py-2.5 font-medium text-white whitespace-nowrap">{sp.name}</td>
-                    <td className="px-4 py-2.5 font-mono-num text-[#f6d365] whitespace-nowrap">{sp.words}</td>
-                    <td className="px-4 py-2.5 text-xs text-[#cbbda4]">
-                      {formatVocationsLabel(sp.vocations)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono-num text-slate-300">{sp.minLevel}</td>
-                    <td className="px-4 py-2.5 text-right font-mono-num text-sky-300">{sp.manaCost}</td>
-                    <td className="px-4 py-2.5 text-right font-mono-num text-amber-300 whitespace-nowrap">{(sp.cooldownMs / 1000).toFixed(1)}s</td>
-                    <td className="px-4 py-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">{sp.range > 0 ? `${sp.range}m` : 'Self'}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-400">{sp.description}</td>
+            {filteredSpells.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs text-slate-400">
+                No spells match that class and query.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="border-b border-slate-800 bg-[#0b1019] text-xs uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3">Spell</th>
+                    <th className="px-4 py-3">Words</th>
+                    <th className="px-4 py-3">Vocations</th>
+                    <th className="px-4 py-3 text-right">Min Lv</th>
+                    <th className="px-4 py-3 text-right">Mana</th>
+                    <th className="px-4 py-3 text-right">CD</th>
+                    <th className="px-4 py-3 text-right">Range</th>
+                    <th className="px-4 py-3">Effect</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {filteredSpells.map((sp) => (
+                    <tr key={sp.id} className="hover:bg-[#121927]">
+                      <td className="px-4 py-2.5 font-medium text-white whitespace-nowrap">{sp.name}</td>
+                      <td className="px-4 py-2.5 font-mono-num text-[#f6d365] whitespace-nowrap">{sp.words}</td>
+                      <td className="px-4 py-2.5 text-xs text-[#cbbda4]">
+                        {formatVocationsLabel(sp.vocations)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono-num text-slate-300">{sp.minLevel}</td>
+                      <td className="px-4 py-2.5 text-right font-mono-num text-sky-300">{sp.manaCost}</td>
+                      <td className="px-4 py-2.5 text-right font-mono-num text-amber-300 whitespace-nowrap">{(sp.cooldownMs / 1000).toFixed(1)}s</td>
+                      <td className="px-4 py-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">{sp.range > 0 ? `${sp.range}m` : 'Self'}</td>
+                      <td className="px-4 py-2.5 text-xs text-slate-400">{sp.description}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </section>
 

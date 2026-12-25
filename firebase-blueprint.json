@@ -117,7 +117,13 @@
             "darkwood_forest",
             "north_desert",
             "egypt",
-            "underworld_caves"
+            "underworld_caves",
+            "frozen_harbor",
+            "glacial_ridge",
+            "frostwood_forest",
+            "frozen_citadel_ruins",
+            "rimepeak_caverns",
+            "frost_sanctum"
           ]
         },
         "posX": {
@@ -322,6 +328,108 @@
     "/guilds/{guildId}/members/{memberUid}": {
       "schema": { "$ref": "#/entities/GuildMember" },
       "description": "Subcollection of members belonging to a guild, gated by parent guild existence."
+    },
+    "/houses/{houseId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "houseId": { "type": "string" },
+          "ownerAccountId": { "type": ["string", "null"] },
+          "ownerName": { "type": ["string", "null"] },
+          "furniture": { "type": "array" },
+          "visitorAccessMode": { "type": "string", "enum": ["private", "friends", "public"] },
+          "allowedVisitorNames": { "type": "array" },
+          "updatedAtMs": { "type": "integer" }
+        },
+        "required": ["houseId", "furniture", "updatedAtMs"]
+      },
+      "description": "Tibia-style purchasable Eldoria and Frozen Harbor Town house ownership, bounded furniture layouts, and visitor permissions."
+    },
+    "/premium_accounts/{accountId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "accountId": { "type": "string" },
+          "active": { "type": "boolean" },
+          "expiresAtMs": { "type": "integer" },
+          "updatedAtMs": { "type": "integer" }
+        },
+        "required": ["accountId", "active", "expiresAtMs", "updatedAtMs"]
+      },
+      "description": "Server-authoritative 30-day Premium status flags; readable only by owner, written only by server/admin."
+    },
+    "/payment_orders/{orderId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "accountId": { "type": "string" },
+          "provider": { "type": "string", "enum": ["paymob_instapay", "manual_instapay", "admin_grant"] },
+          "amountEgp": { "type": "number" },
+          "currency": { "type": "string", "enum": ["EGP"] },
+          "status": { "type": "string", "enum": ["pending", "paid", "rejected", "failed", "refunded"] },
+          "createdAtMs": { "type": "integer" }
+        },
+        "required": ["id", "accountId", "provider", "amountEgp", "currency", "status", "createdAtMs"]
+      },
+      "description": "Server-authoritative Premium payment orders; owner read-only, client writes denied."
+    },
+    "/payment_transactions/{txId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "orderId": { "type": "string" },
+          "accountId": { "type": "string" },
+          "externalTxId": { "type": "string" },
+          "amountEgp": { "type": "number" },
+          "daysGranted": { "type": "integer" },
+          "createdAtMs": { "type": "integer" }
+        },
+        "required": ["id", "orderId", "accountId", "externalTxId", "amountEgp", "daysGranted", "createdAtMs"]
+      },
+      "description": "Immutable verified payment ledger; owner read-only, client writes denied."
+    },
+    "/market_listings/{listingId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "sellerAccountId": { "type": "string" },
+          "itemId": { "type": "string" },
+          "qty": { "type": "integer" },
+          "priceGold": { "type": "integer" },
+          "status": { "type": "string", "enum": ["active", "sold", "cancelled"] }
+        },
+        "required": ["id", "sellerAccountId", "itemId", "qty", "priceGold", "status"]
+      },
+      "description": "Server-authoritative player Market Board listings; signed-in read, client writes denied."
+    },
+    "/arena_ratings/{accountId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "accountId": { "type": "string" },
+          "elo": { "type": "integer" },
+          "wins": { "type": "integer" },
+          "losses": { "type": "integer" }
+        },
+        "required": ["accountId", "elo", "wins", "losses"]
+      },
+      "description": "Server-authoritative ranked PvP ELO standings; signed-in read, client writes denied."
+    },
+    "/guild_banks/{guildId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "guildId": { "type": "string" },
+          "gold": { "type": "integer" },
+          "items": { "type": "array" },
+          "updatedAtMs": { "type": "integer" }
+        },
+        "required": ["guildId", "gold", "items", "updatedAtMs"]
+      },
+      "description": "Shared guild vault; readable by guild members, client writes denied."
     }
   }
 }

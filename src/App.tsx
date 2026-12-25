@@ -7,6 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   Crosshair,
+  Crown,
+  Eye,
+  EyeOff,
   Fish,
   Flame,
   Footprints,
@@ -242,6 +245,18 @@ const SupportPage = lazy(() =>
 );
 const AdminPage = lazy(() =>
   import('./portal/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const PremiumStorePage = lazy(() =>
+  import('./portal/StoreAndCommercialPages').then((m) => ({ default: m.PremiumStorePage }))
+);
+const PaymentResultPage = lazy(() =>
+  import('./portal/StoreAndCommercialPages').then((m) => ({ default: m.PaymentResultPage }))
+);
+const AdminOrdersPage = lazy(() =>
+  import('./portal/StoreAndCommercialPages').then((m) => ({ default: m.AdminOrdersPage }))
+);
+const MarketAndHubPage = lazy(() =>
+  import('./portal/StoreAndCommercialPages').then((m) => ({ default: m.MarketAndHubPage }))
 );
 const VocationsIndexPage = lazy(() =>
   import('./portal/VocationsIndexPage').then((m) => ({ default: m.VocationsIndexPage }))
@@ -1011,8 +1026,23 @@ export default function App() {
   const [dayNightCycleSec, setDayNightCycleSec] = useState(DEFAULT_DAY_NIGHT_CYCLE_SECONDS);
   const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
   const [npcDialogue, setNpcDialogue] = useState<NpcDialoguePacket | null>(null);
+  const [premiumGatePrompt, setPremiumGatePrompt] = useState<string | null>(null);
+  const [socialSubTabHint, setSocialSubTabHint] = useState<{ mode: 'social' | 'housing' | 'premium'; nonce: number } | null>(null);
   const [deathSummary, setDeathSummary] = useState<DeathSummary | null>(null);
   const [dailyRewardBanner, setDailyRewardBanner] = useState<DailyLoginRewardPacket | null>(null);
+  const [killFeedBanner, setKillFeedBanner] = useState<{
+    id: string;
+    attackerName: string;
+    victimName: string;
+    zone: string;
+    justified: boolean;
+  } | null>(null);
+  const [hitMarker, setHitMarker] = useState<{
+    isCrit: boolean;
+    isPvp: boolean;
+    amount: number;
+    blocked: boolean;
+  } | null>(null);
   const [battleListOpen, setBattleListOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -1025,6 +1055,7 @@ export default function App() {
     return loadHudLayout(detectHudBucket(w, h), w, h);
   });
   const [editHudMode, setEditHudMode] = useState(false);
+  const [hudMinimalHidden, setHudMinimalHidden] = useState(false);
   const editHudModeRef = useRef(editHudMode);
   editHudModeRef.current = editHudMode;
   const [selectedHudId, setSelectedHudId] = useState<HudElementId | null>(null);
@@ -1128,6 +1159,18 @@ export default function App() {
     const t = window.setTimeout(() => setDailyRewardBanner(null), 9000);
     return () => window.clearTimeout(t);
   }, [dailyRewardBanner]);
+
+  useEffect(() => {
+    if (!killFeedBanner) return;
+    const t = window.setTimeout(() => setKillFeedBanner(null), 5500);
+    return () => window.clearTimeout(t);
+  }, [killFeedBanner]);
+
+  useEffect(() => {
+    if (!hitMarker) return;
+    const t = window.setTimeout(() => setHitMarker(null), 220);
+    return () => window.clearTimeout(t);
+  }, [hitMarker]);
 
   // Overlays & UI Drawers
   const [trackedQuestId, setTrackedQuestId] = useState<string | null>(null);
@@ -1504,6 +1547,9 @@ export default function App() {
               if (!cancelled) {
                 setEngineError(null);
               }
+            },
+            onHitMarker: (info) => {
+              if (!cancelled) setHitMarker(info);
             },
           },
           initialQualityRef.current,
@@ -2303,6 +2349,22 @@ export default function App() {
         if (bag) soundEngine.playLootPickup();
       } else if (msg.type === 'npc_dialogue' && msg.dialogue) {
         setNpcDialogue(msg.dialogue as NpcDialoguePacket);
+      } else if (msg.type === 'premium_gate_blocked') {
+        const promptMsg = String(
+          msg.message ||
+            'The Ice Continent requires an active 30-Day Premium Account. Upgrade to set sail for Frozen Harbor!'
+        );
+        setPremiumGatePrompt(promptMsg);
+        setChatMessages((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `prem_${Date.now()}`,
+            channel: 'local',
+            sender: 'Premium Gate',
+            text: promptMsg,
+            timestamp: Date.now(),
+          },
+        ]);
       } else if (msg.type === 'secret_passage_state' && Array.isArray(msg.openSecretPassages)) {
         engineRef.current?.syncSecretPassages(msg.openSecretPassages as string[]);
       } else if (msg.type === 'player_death' && msg.summary) {
@@ -2312,6 +2374,35 @@ export default function App() {
         setAutoAttack(false);
         setCorpseBag(null);
         engineRef.current?.setTargetId(null);
+      } else if (msg.type === 'kill_feed' && msg.entry) {
+        const entry = msg.entry as {
+          id?: string;
+          attackerName?: string;
+          victimName?: string;
+          zone?: string;
+          justified?: boolean;
+          timestamp?: number;
+        };
+        const attackerName = String(entry.attackerName || 'Adventurer');
+        const victimName = String(entry.victimName || 'Adventurer');
+        const zone = String(entry.zone || 'eldoria');
+        setKillFeedBanner({
+          id: String(entry.id || Date.now()),
+          attackerName,
+          victimName,
+          zone,
+          justified: Boolean(entry.justified),
+        });
+        setChatMessages((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `kf_${entry.id || Date.now()}`,
+            channel: 'local',
+            sender: 'PvP Kill Feed',
+            text: `${attackerName} defeated ${victimName} (${zone}${entry.justified ? ' · Justified' : ' · Unjustified'})`,
+            timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : Date.now(),
+          },
+        ]);
       } else if (msg.type === 'chat' && msg.message) {
         const cm = msg.message as ChatMessage;
         setChatMessages((prev) => [...prev.slice(-49), cm]);
@@ -4094,6 +4185,33 @@ export default function App() {
         />
       );
     }
+    if (routePath === '/admin/orders') {
+      return <AdminOrdersPage account={portalAccount} onNavigate={navigateTo} />;
+    }
+    if (routePath === '/store' || routePath === '/premium') {
+      return (
+        <PremiumStorePage
+          account={portalAccount}
+          characters={portalCharacters}
+          onNavigate={navigateTo}
+        />
+      );
+    }
+    if (routePath === '/payment/success') {
+      return <PaymentResultPage status="success" onNavigate={navigateTo} />;
+    }
+    if (routePath === '/payment/failure') {
+      return <PaymentResultPage status="failure" onNavigate={navigateTo} />;
+    }
+    if (routePath === '/market') {
+      return (
+        <MarketAndHubPage
+          account={portalAccount}
+          characters={portalCharacters}
+          onNavigate={navigateTo}
+        />
+      );
+    }
     return (
       <HomePage
         summary={realmSummary}
@@ -4322,6 +4440,19 @@ export default function App() {
       {/* Active Customizable Desktop & Mobile MMORPG HUD */}
       {enteredWorld && (
         <>
+          {hudMinimalHidden && !editHudMode && (
+            <button
+              type="button"
+              data-testid="restore-hud-btn"
+              aria-label="Show HUD panels"
+              onClick={() => setHudMinimalHidden(false)}
+              className="er-hud-panel pointer-events-auto fixed right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[85] flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#c5a059]/75 px-3 py-1.5 font-display text-xs font-bold text-[#f6d365] active:scale-95"
+            >
+              <Eye className="h-4 w-4" />
+              <span>Show HUD</span>
+            </button>
+          )}
+          <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
           {/* 1. HERO STATUS PANEL (Independently Draggable & Resizable) */}
           {(hudLayout.items.hero_status.visible || editHudMode) && (
             <HudDraggableBox
@@ -4415,7 +4546,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('hp_bar', hudLayout.items.hp_bar)}
-                className="touch-none flex items-center gap-1 rounded-md border border-red-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-red-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3 w-3 shrink-0 text-red-400/75" />
                 <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#1c1013] border border-red-950/80">
@@ -4449,7 +4580,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('mp_bar', hudLayout.items.mp_bar)}
-                className="touch-none flex items-center gap-1 rounded-md border border-sky-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-sky-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3 w-3 shrink-0 text-sky-400/75" />
                 <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#0f1829] border border-sky-950/80">
@@ -4483,7 +4614,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('xp_bar', hudLayout.items.xp_bar)}
-                className="touch-none flex items-center gap-1 rounded-md border border-[#c5a059]/45 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-[#c5a059]/45 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/75" />
                 <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#161a24] border border-amber-950/70">
@@ -4517,7 +4648,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('food_bar', hudLayout.items.food_bar)}
-                className={`touch-none flex items-center gap-1 rounded-md border bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing ${
+                className={`er-hud-panel touch-none flex items-center gap-1 rounded-md border bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing ${
                   liveFeedSeconds <= 0
                     ? 'border-amber-600/80'
                     : isLowFoodWarning
@@ -4683,7 +4814,7 @@ export default function App() {
             >
               <div
                 {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
-                className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/40 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[424px] lg:max-w-none cursor-grab active:cursor-grabbing"
+                className="er-hud-panel touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[456px] lg:max-w-none cursor-grab active:cursor-grabbing"
               >
                 <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
                 <div className="grid grid-cols-7 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
@@ -4872,6 +5003,24 @@ export default function App() {
                       <Maximize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
                     )}
                   </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-hud-visibility-btn"
+                    aria-label={hudMinimalHidden ? 'Show HUD panels' : 'Hide HUD panels'}
+                    title={hudMinimalHidden ? 'Show HUD Panels' : 'Quick Hide HUD Panels'}
+                    onClick={() => setHudMinimalHidden((prev) => !prev)}
+                    className={`er-hud-btn flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                      hudMinimalHidden
+                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                        : 'text-[#e4be6d] hover:text-[#f6d365]'
+                    }`}
+                  >
+                    {hudMinimalHidden ? (
+                      <Eye className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+                    ) : (
+                      <EyeOff className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+                    )}
+                  </button>
                 </div>
               </div>
             </HudDraggableBox>
@@ -4963,6 +5112,7 @@ export default function App() {
             onBringToFront={handleBringToFront}
             onUpdateLayout={handleUpdateHudLayout}
           />
+          </div>
 
           {/* 10. DRAGGABLE VIRTUAL MOVEMENT JOYSTICK */}
           {(hudLayout.items.joystick.visible || editHudMode) && (
@@ -5001,6 +5151,7 @@ export default function App() {
           />
 
           {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
+          <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
           {(hudLayout.items.chat_window.visible || editHudMode) && (
             <HudDraggableBox
               id="chat_window"
@@ -5013,7 +5164,7 @@ export default function App() {
               testId="hud-chat-window"
               className={!hudLayout.items.chat_window.visible ? 'opacity-45' : ''}
             >
-              <div className="flex flex-col rounded-xl border border-[#b8914c]/40 bg-[#0d121a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] overflow-hidden">
+              <div className="er-hud-panel flex flex-col rounded-xl border border-[#b8914c]/45 bg-[#0d121a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] overflow-hidden">
                 <div
                   {...makeLiveDragHandlers('chat_window', hudLayout.items.chat_window)}
                   className="touch-none flex items-center justify-between gap-1.5 border-b border-slate-800/90 px-2 py-1 text-[11px] cursor-grab active:cursor-grabbing"
@@ -5110,6 +5261,7 @@ export default function App() {
               </div>
             </HudDraggableBox>
           )}
+          </div>
 
           {/* 13. SPELL, STANCE, CONTEXTUAL & PRIMARY ATTACK ACTION PANEL */}
           {(hudLayout.items.action_bar.visible || editHudMode) && (
@@ -5400,6 +5552,40 @@ export default function App() {
             </div>
           )}
 
+          {/* Crisp Combat Hit Marker Pulse (PvP / Crit / Direct Hit) */}
+          {hitMarker && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed left-1/2 top-1/2 z-[72] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
+            >
+              <div
+                className={`h-6 w-6 rotate-45 border-2 transition-transform duration-150 scale-110 ${
+                  hitMarker.isPvp
+                    ? 'border-rose-400 shadow-[0_0_12px_rgba(251,113,133,0.85)]'
+                    : hitMarker.isCrit
+                    ? 'border-amber-300 shadow-[0_0_10px_rgba(252,211,77,0.85)]'
+                    : 'border-white/75'
+                }`}
+              />
+            </div>
+          )}
+
+          {/* PvP Kill Feed Notification Banner */}
+          {killFeedBanner && (
+            <div
+              data-testid="pvp-kill-feed-banner"
+              className="pointer-events-none fixed top-20 sm:top-16 left-1/2 z-[84] -translate-x-1/2 rounded-xl border border-rose-500/60 bg-[#1a0d12]/92 px-3.5 py-1.5 text-center shadow-2xl"
+            >
+              <div className="text-[11px] font-semibold text-rose-100">
+                <span className="text-amber-300">{killFeedBanner.attackerName}</span> slain{' '}
+                <span className="text-rose-300">{killFeedBanner.victimName}</span>
+                <span className="ml-1.5 text-[10px] text-slate-300">
+                  ({killFeedBanner.zone}{killFeedBanner.justified ? ' · Justified' : ' · Unjustified'})
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Daily Login Reward Toast Banner */}
           {dailyRewardBanner && (
             <div
@@ -5544,6 +5730,7 @@ export default function App() {
               rtMode={rtMetrics.mode}
               rtPingMs={rtMetrics.pingMs}
               rtKbPerSec={rtMetrics.kbInPerSec}
+              socialSubTabHint={socialSubTabHint}
               onUseItem={(uid) => {
                 const slot = characterRef.current.backpack.find((s) => s.uid === uid);
                 const def = slot ? ITEMS[slot.itemId] : undefined;
@@ -5761,6 +5948,44 @@ export default function App() {
             >
               <div className="rounded-xl border border-amber-400/50 bg-[#140e08]/90 px-5 py-2.5 text-sm font-bold tracking-wide text-amber-200 shadow-2xl">
                 {floorTransitionLabel}
+              </div>
+            </div>
+          )}
+
+          {/* Premium Ice Continent Gate Upgrade Prompt */}
+          {premiumGatePrompt && (
+            <div
+              data-testid="premium-gate-prompt"
+              className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            >
+              <div className="w-full max-w-md rounded-2xl border border-sky-400/50 bg-[#0d1522] p-5 shadow-2xl space-y-3">
+                <div className="flex items-center gap-2 text-base font-bold text-sky-200">
+                  <Crown className="h-5 w-5 text-amber-300" />
+                  <span>Premium Ice Continent Locked</span>
+                </div>
+                <p className="text-xs leading-relaxed text-slate-300">{premiumGatePrompt}</p>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="premium-gate-dismiss-btn"
+                    onClick={() => setPremiumGatePrompt(null)}
+                    className="min-h-[38px] rounded-xl border border-slate-700 bg-[#141d2c] px-3.5 text-xs font-semibold text-slate-300"
+                  >
+                    Dismiss
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="premium-gate-upgrade-btn"
+                    onClick={() => {
+                      setPremiumGatePrompt(null);
+                      setSocialSubTabHint({ mode: 'premium', nonce: Date.now() });
+                      openDrawerWindow('social');
+                    }}
+                    className="min-h-[38px] rounded-xl bg-gradient-to-r from-[#b8914c] to-[#e4be6d] px-4 text-xs font-bold text-[#0d1117]"
+                  >
+                    View 30-Day Premium
+                  </button>
+                </div>
               </div>
             </div>
           )}

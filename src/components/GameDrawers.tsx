@@ -106,12 +106,19 @@ import { WORLD_NPCS } from '../shared/worldGrid';
 import {
   createGuild,
   joinGuild,
+  kickGuildMember,
   leaveGuild,
   listGuildMembers,
   listGuilds,
+  updateGuildMemberRank,
   type GuildMemberRecord,
   type GuildRecord,
 } from '../services/firebase';
+import {
+  ExpansionQuestsAndEventsPanel,
+  HousingAndDecorPanel,
+  PremiumSanctumPanel,
+} from './ExpansionRealmsPanels';
 import { ItemIcon } from './ItemIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { AudioSettings } from '../game/audio';
@@ -255,6 +262,7 @@ interface GameDrawersProps {
   rtMode?: TransportMode;
   rtPingMs?: number;
   rtKbPerSec?: number;
+  socialSubTabHint?: { mode: 'social' | 'housing' | 'premium'; nonce: number } | null;
 }
 
 const CLASSIC_EQUIP_COLUMNS: {
@@ -636,10 +644,18 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   const [tradeItemUid, setTradeItemUid] = useState<string>('');
   const [tradeQtyInput, setTradeQtyInput] = useState(1);
 
-  // Selected quest
+  // Selected quest & expansion subtabs
   const [selectedQuestId, setSelectedQuestId] = useState<string>(
     props.trackedQuestId || QUESTS[0].id
   );
+  const [questWinMode, setQuestWinMode] = useState<'story' | 'expansion'>('story');
+  const [socialWinMode, setSocialWinMode] = useState<'social' | 'housing' | 'premium'>('social');
+
+  useEffect(() => {
+    if (props.socialSubTabHint) {
+      setSocialWinMode(props.socialSubTabHint.mode);
+    }
+  }, [props.socialSubTabHint?.nonce, props.socialSubTabHint?.mode]);
 
   // Inventory Inspector, Drag-and-Drop, Stack Split, Drop Confirmation, and Shop Category states
   type InspectTarget =
@@ -927,6 +943,30 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
       setGuildStatus('Left guild.');
     } catch (err) {
       setGuildStatus(err instanceof Error ? err.message : 'Could not leave guild');
+    }
+  };
+
+  const handleSetMemberRank = async (memberUid: string, nextRank: 'officer' | 'member') => {
+    if (!user || !character.guildId) return;
+    setGuildStatus(null);
+    try {
+      await updateGuildMemberRank(character.guildId, memberUid, nextRank);
+      setGuildMembers((prev) => prev.map((m) => (m.uid === memberUid ? { ...m, rank: nextRank } : m)));
+      setGuildStatus(`Updated member rank to ${nextRank}.`);
+    } catch (err) {
+      setGuildStatus(err instanceof Error ? err.message : 'Could not update member rank');
+    }
+  };
+
+  const handleKickMember = async (memberUid: string) => {
+    if (!user || !character.guildId) return;
+    setGuildStatus(null);
+    try {
+      await kickGuildMember(character.guildId, memberUid);
+      setGuildMembers((prev) => prev.filter((m) => m.uid !== memberUid));
+      setGuildStatus('Removed member from guild.');
+    } catch (err) {
+      setGuildStatus(err instanceof Error ? err.message : 'Could not remove member');
     }
   };
 
@@ -2646,6 +2686,41 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
 
                   return (
                     <div className="space-y-3">
+                      <div className="flex items-center gap-1.5 border-b border-slate-800 pb-2">
+                        <button
+                          type="button"
+                          onClick={() => setQuestWinMode('story')}
+                          className={`min-h-[34px] flex-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                            questWinMode === 'story'
+                              ? 'bg-[#b8914c] text-[#0d1117]'
+                              : 'border border-slate-700 bg-[#121926] text-slate-300'
+                          }`}
+                        >
+                          Story Quests ({QUESTS.length})
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="tab-quests-expansion"
+                          onClick={() => setQuestWinMode('expansion')}
+                          className={`min-h-[34px] flex-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                            questWinMode === 'expansion'
+                              ? 'bg-[#b8914c] text-[#0d1117]'
+                              : 'border border-slate-700 bg-[#121926] text-slate-300'
+                          }`}
+                        >
+                          20+ Quests, Daily & Events
+                        </button>
+                      </div>
+
+                      {questWinMode === 'expansion' ? (
+                        <ExpansionQuestsAndEventsPanel
+                          characterId={character.id}
+                          characterLevel={character.level}
+                          hasPortalAccount={Boolean(props.hasPortalAccount)}
+                          onClaimSuccess={() => props.onManualSave()}
+                        />
+                      ) : (
+                        <>
                       {/* Quest List */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {QUESTS.map((q) => {
@@ -2867,6 +2942,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                           )}
                         </div>
                       </div>
+                        </>
+                      )}
                     </div>
                   );
                 })()}
@@ -3114,6 +3191,42 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
         testId="window-social"
       >
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2">
+            {(
+              [
+                { id: 'social', label: 'Players & Guilds' },
+                { id: 'housing', label: 'Houses & Decor' },
+                { id: 'premium', label: 'Premium Sanctum' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`tab-social-${t.id}`}
+                onClick={() => setSocialWinMode(t.id)}
+                className={`min-h-[34px] flex-1 rounded-lg px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                  socialWinMode === t.id
+                    ? 'bg-[#b8914c] text-[#0d1117]'
+                    : 'border border-slate-700 bg-[#121926] text-slate-300'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {socialWinMode === 'housing' ? (
+            <HousingAndDecorPanel
+              characterId={character.id}
+              characterGold={character.gold}
+              hasPortalAccount={Boolean(props.hasPortalAccount)}
+              backpackItemIds={character.backpack.map((s) => s.itemId)}
+              onBalanceChanged={() => props.onManualSave()}
+            />
+          ) : socialWinMode === 'premium' ? (
+            <PremiumSanctumPanel hasPortalAccount={Boolean(props.hasPortalAccount)} />
+          ) : (
+            <>
               {/* Open PvP World Card */}
               {(() => {
                 const skullMeta = getSkullLabel(props.skull);
@@ -3431,17 +3544,46 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                             Leave Guild
                           </button>
                         </div>
-                        <div className="border-t border-slate-700/70 pt-2 space-y-1">
-                          {guildMembers.map((gm) => (
-                            <div key={gm.uid} className="flex justify-between text-xs text-slate-300">
-                              <span>
-                                {gm.characterName} ({gm.rank})
-                              </span>
-                              <span className="font-mono-num text-slate-400">
-                                Lv.{gm.level} {VOCATIONS[gm.vocation].name}
-                              </span>
-                            </div>
-                          ))}
+                        <div className="border-t border-slate-700/70 pt-2 space-y-1.5">
+                          {guildMembers.map((gm) => {
+                            const isLeader = currentGuild.leaderUid === user.uid;
+                            const isSelfMember = gm.uid === user.uid;
+                            return (
+                              <div key={gm.uid} className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                                <span className="truncate">
+                                  {gm.characterName}{' '}
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] capitalize text-amber-300">
+                                    {gm.rank}
+                                  </span>
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="font-mono-num text-slate-400">
+                                    Lv.{gm.level} {VOCATIONS[gm.vocation].name}
+                                  </span>
+                                  {isLeader && !isSelfMember && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleSetMemberRank(gm.uid, gm.rank === 'officer' ? 'member' : 'officer')
+                                        }
+                                        className="rounded border border-sky-500/40 px-1.5 py-0.5 text-[10px] text-sky-300"
+                                      >
+                                        {gm.rank === 'officer' ? 'Demote' : 'Officer'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleKickMember(gm.uid)}
+                                        className="rounded border border-red-500/40 px-1.5 py-0.5 text-[10px] text-red-300"
+                                      >
+                                        Kick
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     ) : (
@@ -3513,6 +3655,8 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                   </div>
                 )}
         </div>
+            </>
+          )}
         </div>
       </HudWindow>
 

@@ -152,11 +152,12 @@ function loadExploredMask(characterId: string, floor: FloorId): Uint8Array {
   const f = normalizeFloor(floor);
   const mask = new Uint8Array(GRID_WIDTH * GRID_HEIGHT);
   if (f === 0) {
-    // Pre-reveal Eldoria Citadel, West Harbor Pier, Port Solis, and Aetherport Showcase City
+    // Pre-reveal Eldoria Citadel, West Harbor Pier, Port Solis, Aetherport Showcase City, and Frozen Harbor Town
     revealTileRect(mask, -15, -15, 15, 15);
     revealTileRect(mask, -67, -28, -47, -14);
     revealTileRect(mask, 67, -18, 102, 18);
     revealTileRect(mask, 161, -25, 217, 25);
+    revealTileRect(mask, 355, -22, 394, 22);
   }
   try {
     const raw = window.localStorage.getItem(`er_automap_v3_${characterId}_f${f}`);

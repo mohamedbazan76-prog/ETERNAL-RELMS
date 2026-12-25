@@ -89,8 +89,9 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = React.memo(
         }`}
         style={{ width: outerRadius * 2, height: outerRadius * 2 }}
       >
-        <div className="pointer-events-none absolute inset-2.5 rounded-full border border-[#c5a059]/20" />
-        <span className="pointer-events-none absolute top-1.5 text-[8px] font-mono-num font-bold text-[#c5a059]/65">N</span>
+        <div className="pointer-events-none absolute inset-2.5 rounded-full border border-[#c5a059]/28 shadow-[inset_0_0_12px_rgba(197,160,89,0.08)]" />
+        <div className="pointer-events-none absolute inset-5 rounded-full border border-dashed border-[#c5a059]/14" />
+        <span className="pointer-events-none absolute top-1.5 text-[8px] font-mono-num font-bold text-[#f6d365]/70">N</span>
         <span className="pointer-events-none absolute bottom-1.5 text-[8px] font-mono-num font-bold text-[#c5a059]/65">S</span>
         <span className="pointer-events-none absolute left-2 text-[8px] font-mono-num font-bold text-[#c5a059]/65">W</span>
         <span className="pointer-events-none absolute right-2 text-[8px] font-mono-num font-bold text-[#c5a059]/65">E</span>

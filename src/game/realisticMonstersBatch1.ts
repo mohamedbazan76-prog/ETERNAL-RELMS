@@ -197,16 +197,23 @@ export function applyRealisticMonsterBatch1Upgrade(
     if (detailLevel >= 2) {
       addChainLinkStrip(torso, p.darkChainMat, 0.18, 0.2, 0.22, 3, 0.24);
     }
+    // Layered rusted shoulder guard & brass collar trim for stronger top-down craft
+    const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.17, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55), p.rustedIronMat);
+    pauldron.position.set(-0.33, 0.28, 0);
+    pauldron.rotation.z = 0.45;
+    torso.add(pauldron);
     // Iron ear hoop on asymmetric ear + bulging feral eyes + sneering tooth
     const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.012, 5, 8), p.rustedIronMat);
     hoop.position.set(-0.34, 0.04, -0.02);
+    const snaggle = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.09, 4), p.yellowToothMat);
+    snaggle.position.set(0.075, -0.1, 0.26);
     const eyeGeo = new THREE.SphereGeometry(0.042, 6, 5);
     const eL = new THREE.Mesh(eyeGeo, p.venomGlowMat);
     eL.position.set(-0.1, 0.08, 0.24);
     const eR = new THREE.Mesh(eyeGeo, p.venomGlowMat);
     eR.position.set(0.1, 0.08, 0.24);
     addScarStreak(head, p.driedWoundMat, -0.1, -0.02, 0.27, 0.16, -0.45);
-    head.add(hoop, eL, eR);
+    head.add(hoop, snaggle, eL, eR);
     return animatedExtras;
   }
 

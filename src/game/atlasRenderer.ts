@@ -31,17 +31,23 @@ export const ATLAS_REGION_LABELS: {
   { name: 'CITY OF EGYPT', sub: 'Safe Zone', x: 145, z: -478, kind: 'city', priority: 98, accent: '#fde68a' },
   { name: 'PORT SOLIS', sub: 'Safe Harbor', x: 172, z: 0, kind: 'city', priority: 96, accent: '#fde68a' },
   { name: 'AETHERPORT', sub: 'Safe City', x: 394, z: 0, kind: 'city', priority: 95, accent: '#fde68a' },
+  { name: 'FROZEN HARBOR', sub: 'Safe · 30d Premium', x: 748, z: 1, kind: 'city', priority: 94, accent: '#7dd3fc' },
 
   // Tier 2: Major Regions (always visible)
   { name: 'NORTH DESERT', sub: 'Lv.45–100', x: 178, z: -292, kind: 'region', priority: 86, accent: '#f6cf83' },
   { name: 'DARKWOOD', sub: 'Lv.50–60', x: 496, z: 18, kind: 'region', priority: 84, accent: '#86efac' },
   { name: 'IRONFIST CAMP', sub: 'Lv.20–40', x: 608, z: -12, kind: 'region', priority: 85, accent: '#fca5a5' },
+  { name: 'GLACIAL RIDGE', sub: 'Lv.8–30', x: 780, z: -76, kind: 'region', priority: 83, accent: '#bae6fd' },
+  { name: 'FROSTWOOD', sub: 'Lv.30–60', x: 836, z: 68, kind: 'region', priority: 83, accent: '#a5f3fc' },
+  { name: 'ICE CITADEL', sub: 'Lv.60–90', x: 920, z: -64, kind: 'region', priority: 82, accent: '#93c5fd' },
+  { name: 'FROST SANCTUM', sub: 'Lv.120–150', x: 944, z: 36, kind: 'region', priority: 84, accent: '#67e8f9' },
   { name: 'FROSTPEAK', sub: 'Snow', x: -64, z: -64, kind: 'region', priority: 82, accent: '#bae6fd' },
   { name: 'VENOM MARSH', sub: 'Swamp', x: 66, z: -64, kind: 'region', priority: 80, accent: '#a3e635' },
   { name: 'CATACOMBS', x: -64, z: 68, kind: 'region', priority: 78, accent: '#d8b4fe' },
   { name: 'INFERNAL ABYSS', x: 66, z: 68, kind: 'region', priority: 76, accent: '#fca5a5' },
 
   // Tier 3: Iconic POIs & Sub-regions (revealed as zoom increases or if space permits)
+  { name: 'RIMEPK CAVERNS', sub: 'Floors -1..-3', x: 904, z: 42, kind: 'poi', priority: 67, minZoom: 1.0, accent: '#67e8f9' },
   { name: 'NILE RIVER', x: 146, z: -546, kind: 'poi', priority: 66, minZoom: 1.0, accent: '#7dd3fc' },
   { name: 'GREAT PYRAMIDS', x: 358, z: -474, kind: 'poi', priority: 65, minZoom: 1.0, accent: '#fde68a' },
   { name: 'REST OASIS', sub: 'Safe Camp', x: 124, z: -238, kind: 'poi', priority: 64, minZoom: 1.0, accent: '#6ee7b7' },
@@ -83,6 +89,7 @@ const SAFE_ZONE_RECTS: readonly [number, number, number, number][] = [
   [322, -52, 436, 52], // Aetherport Showcase City
   [52, -550, 238, -412], // City of Egypt & Nile Harbor
   [112, -248, 136, -232], // Caravan Rest Oasis
+  [710, -44, 790, 44], // Frozen Harbor Town (Premium Ice Hub)
 ];
 
 type RGB = [number, number, number];
@@ -135,12 +142,13 @@ function sampleBiomeWeights(wx: number, wz: number) {
   const catacomb = Math.max(0, 1 - Math.hypot(wx + 66, wz - 68) / 74);
   const infernal = Math.max(0, 1 - Math.hypot(wx - 66, wz - 68) / 74);
   const darkwood = smoothstep(415, 468, wx) * (1 - smoothstep(524, 540, wx)) * (1 - desert * 0.9);
-  const ironfist = smoothstep(526, 544, wx) * (1 - desert * 0.95);
+  const ironfist = smoothstep(526, 544, wx) * (1 - smoothstep(684, 704, wx)) * (1 - desert * 0.95);
+  const iceContinent = smoothstep(696, 712, wx) * (1 - desert * 0.98);
   const nileBank =
     wx > -8 && wx < 310 && wz > -562 && wz < -516
       ? Math.max(0, 1 - Math.abs(wz + 544) / 28)
       : 0;
-  return { desert, frost, marsh, catacomb, infernal, darkwood, ironfist, nileBank };
+  return { desert, frost, marsh, catacomb, infernal, darkwood, ironfist, iceContinent, nileBank };
 }
 
 function getBaseTileColor(
@@ -151,38 +159,39 @@ function getBaseTileColor(
   w: ReturnType<typeof sampleBiomeWeights>
 ): RGB {
   if (floor < 0) {
-    // Underground themed stone palettes (warm sandstone crypts beneath Egypt, gothic violet-slate beneath Forgotten Cathedral)
-    const isDesertCrypt = wz < -118;
-    const isCathedral = floor <= -4 || (wx >= 348 && wx <= 526 && wz >= -96 && wz <= 102);
+    // Underground themed stone palettes (warm sandstone crypts beneath Egypt, gothic violet-slate beneath Forgotten Cathedral, glacial blue beneath Rimepeak)
+    const isRimepeak = wx >= 706 && wz > -114;
+    const isDesertCrypt = !isRimepeak && wz < -118;
+    const isCathedral = !isRimepeak && (floor <= -4 || (wx >= 348 && wx <= 526 && wz >= -96 && wz <= 102));
     const depthShade = floor <= -5 ? 0.72 : floor === -4 ? 0.76 : floor === -3 ? 0.78 : floor === -2 ? 0.88 : 1.0;
     let c: RGB;
     switch (kind) {
       case 'cobble':
-        c = isDesertCrypt ? [168, 134, 86] : isCathedral ? [122, 102, 146] : [112, 108, 120];
+        c = isRimepeak ? [138, 178, 212] : isDesertCrypt ? [168, 134, 86] : isCathedral ? [122, 102, 146] : [112, 108, 120];
         break;
       case 'sandstone':
-        c = [184, 144, 92];
+        c = isRimepeak ? [174, 214, 238] : [184, 144, 92];
         break;
       case 'basalt':
-        c = isDesertCrypt ? [98, 78, 66] : isCathedral ? [82, 56, 104] : [68, 60, 82];
+        c = isRimepeak ? [78, 114, 152] : isDesertCrypt ? [98, 78, 66] : isCathedral ? [82, 56, 104] : [68, 60, 82];
         break;
       case 'dirt':
-        c = isDesertCrypt ? [136, 98, 60] : isCathedral ? [96, 68, 90] : [92, 74, 62];
+        c = isRimepeak ? [102, 138, 172] : isDesertCrypt ? [136, 98, 60] : isCathedral ? [96, 68, 90] : [92, 74, 62];
         break;
       case 'floor_wood':
-        c = [124, 86, 52];
+        c = isRimepeak ? [116, 134, 154] : [124, 86, 52];
         break;
       case 'water':
-        c = isDesertCrypt ? [32, 108, 128] : isCathedral ? [56, 38, 108] : [28, 72, 118];
+        c = isRimepeak ? [38, 144, 198] : isDesertCrypt ? [32, 108, 128] : isCathedral ? [56, 38, 108] : [28, 72, 118];
         break;
       case 'stairs':
         c = [245, 178, 48];
         break;
       case 'wall':
-        c = isDesertCrypt ? [56, 42, 30] : isCathedral ? [24, 16, 36] : [28, 26, 38];
+        c = isRimepeak ? [34, 58, 92] : isDesertCrypt ? [56, 42, 30] : isCathedral ? [24, 16, 36] : [28, 26, 38];
         break;
       default:
-        c = isDesertCrypt ? [116, 88, 56] : [64, 60, 74];
+        c = isRimepeak ? [96, 138, 176] : isDesertCrypt ? [116, 88, 56] : [64, 60, 74];
     }
     return [c[0] * depthShade, c[1] * depthShade, c[2] * depthShade];
   }
@@ -193,6 +202,7 @@ function getBaseTileColor(
     if (isNile) return [28, 126, 152];
     const isOasis = wz < -118 && wz >= -515;
     if (isOasis) return [42, 152, 162];
+    if (w.iceContinent > 0.1) return mixRgb([20, 68, 122], [32, 118, 168], w.iceContinent);
     // Coral Shores turquoise tint near (192, -70)
     const coral = Math.max(0, 1 - Math.hypot(wx - 190, wz + 68) / 115);
     return mixRgb([20, 68, 122], [38, 142, 164], coral);
@@ -210,6 +220,7 @@ function getBaseTileColor(
     if (w.infernal > 0) c = mixRgb(c, [86, 54, 44], smoothstep(0.08, 0.65, w.infernal));
     if (w.darkwood > 0) c = mixRgb(c, [34, 76, 48], w.darkwood * 0.9);
     if (w.ironfist > 0) c = mixRgb(c, [88, 132, 60], w.ironfist * 0.9);
+    if (w.iceContinent > 0) c = mixRgb(c, [214, 234, 248], w.iceContinent);
     return c;
   }
 
@@ -220,6 +231,7 @@ function getBaseTileColor(
     if (w.darkwood > 0) c = mixRgb(c, [20, 52, 34], w.darkwood);
     if (w.desert > 0) c = mixRgb(c, [52, 108, 48], w.desert * 0.8); // date palms
     if (w.infernal > 0) c = mixRgb(c, [58, 34, 28], w.infernal * 0.8);
+    if (w.iceContinent > 0) c = mixRgb(c, [122, 168, 198], w.iceContinent);
     return c;
   }
 
@@ -231,6 +243,7 @@ function getBaseTileColor(
       // Port Solis / Aetherport sunlit Mediterranean limestone
       c = mixRgb(c, [206, 194, 168], 0.7);
     }
+    if (w.iceContinent > 0) c = mixRgb(c, [186, 224, 246], w.iceContinent * 0.92);
     return c;
   }
 
@@ -238,9 +251,10 @@ function getBaseTileColor(
     let c: RGB = [152, 146, 134];
     if (w.desert > 0) c = mixRgb(c, [196, 166, 114], w.desert * 0.65);
     if (w.frost > 0) c = mixRgb(c, [168, 184, 198], w.frost * 0.55);
-    if (wx > 125 && wz > -60 && wz < 60) {
+    if (wx > 125 && wx < 680 && wz > -60 && wz < 60) {
       c = mixRgb(c, [182, 172, 152], 0.55);
     }
+    if (w.iceContinent > 0) c = mixRgb(c, [172, 202, 226], w.iceContinent * 0.9);
     return c;
   }
 
@@ -249,14 +263,16 @@ function getBaseTileColor(
     if (w.desert > 0) c = mixRgb(c, [178, 128, 72], w.desert * 0.75);
     if (w.marsh > 0) c = mixRgb(c, [84, 78, 52], w.marsh * 0.65);
     if (w.infernal > 0) c = mixRgb(c, [96, 52, 38], w.infernal * 0.75);
+    if (w.iceContinent > 0) c = mixRgb(c, [146, 174, 198], w.iceContinent * 0.92);
     return c;
   }
 
-  if (kind === 'floor_wood') return [134, 94, 56];
+  if (kind === 'floor_wood') return w.iceContinent > 0.3 ? [116, 132, 148] : [134, 94, 56];
 
   if (kind === 'basalt') {
     let c: RGB = [74, 68, 82];
     if (w.infernal > 0) c = mixRgb(c, [96, 46, 36], w.infernal * 0.65);
+    if (w.iceContinent > 0) c = mixRgb(c, [86, 126, 168], w.iceContinent * 0.9);
     return c;
   }
 
@@ -267,6 +283,7 @@ function getBaseTileColor(
   if (w.marsh > 0) c = mixRgb(c, [44, 54, 42], w.marsh * 0.7);
   if (w.infernal > 0) c = mixRgb(c, [58, 30, 26], w.infernal * 0.75);
   if (w.catacomb > 0) c = mixRgb(c, [52, 46, 64], w.catacomb * 0.7);
+  if (w.iceContinent > 0) c = mixRgb(c, [94, 138, 178], w.iceContinent * 0.95);
   return c;
 }
 
@@ -537,7 +554,7 @@ export function getAtlasTerrainCanvas(floor: FloorId): HTMLCanvasElement {
   ctx.save();
   ctx.strokeStyle = f === 0 ? 'rgba(255, 240, 200, 0.08)' : 'rgba(180, 195, 220, 0.06)';
   ctx.lineWidth = 1;
-  for (let wx = -100; wx <= 600; wx += 100) {
+  for (let wx = -100; wx <= 900; wx += 100) {
     const bx = Math.round(worldToBmpX(wx)) + 0.5;
     ctx.beginPath();
     ctx.moveTo(bx, 0);
@@ -554,7 +571,7 @@ export function getAtlasTerrainCanvas(floor: FloorId): HTMLCanvasElement {
   ctx.restore();
 
   if (f === 0) {
-    // 1. Dotted Caravan Road to Egypt & East Frontier Road to Ironfist Giant Camp
+    // 1. Dotted Caravan Road to Egypt, East Frontier Road & Boreal Highroad (Ice Continent)
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -583,6 +600,20 @@ export function getAtlasTerrainCanvas(floor: FloorId): HTMLCanvasElement {
     ctx.setLineDash([6, 6]);
     ctx.stroke();
     ctx.strokeStyle = '#fca5a5';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([4, 7]);
+    ctx.stroke();
+
+    // Boreal Highroad across Frozen Harbor -> Frostwood -> Frost Sovereign's Sanctum
+    ctx.beginPath();
+    ctx.moveTo(worldToBmpX(718), worldToBmpY(0));
+    ctx.lineTo(worldToBmpX(856), worldToBmpY(0));
+    ctx.lineTo(worldToBmpX(944), worldToBmpY(36));
+    ctx.strokeStyle = 'rgba(10, 26, 48, 0.62)';
+    ctx.lineWidth = 4.5;
+    ctx.setLineDash([6, 6]);
+    ctx.stroke();
+    ctx.strokeStyle = '#7dd3fc';
     ctx.lineWidth = 2.2;
     ctx.setLineDash([4, 7]);
     ctx.stroke();

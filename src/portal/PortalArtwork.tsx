@@ -63,7 +63,11 @@ export const ArtworkFrame: React.FC<ArtworkFrameProps> = ({
         <div
           className="pointer-events-none absolute bottom-2.5 left-3 z-10 text-[11px] font-medium tracking-wide text-[#e8dfcf]/95 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
         >
-          {mediaType === 'screenshot' ? 'In-Game Screenshot' : 'Concept Artwork'}
+          {mediaType === 'screenshot'
+            ? 'In-Game Screenshot'
+            : mediaType === 'photo'
+              ? 'Realm Photography'
+              : 'Concept Artwork'}
         </div>
       )}
 

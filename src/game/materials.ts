@@ -1576,63 +1576,163 @@ function createLeafFoliageTextures(maxAniso: number) {
 }
 
 function createCaveRockTextures(maxAniso: number) {
-  const [c, ctx] = makeCanvas(256, 256);
-  const [b, bctx] = makeCanvas(256, 256);
+  const S = 512;
+  const [c, ctx] = makeCanvas(S, S);
+  const [b, bctx] = makeCanvas(S, S);
 
-  ctx.fillStyle = '#5c5f69';
-  ctx.fillRect(0, 0, 256, 256);
-  bctx.fillStyle = '#767676';
-  bctx.fillRect(0, 0, 256, 256);
+  // Neutral-warm cavern stone base (tinted cleanly per floor & biome via setColorAt)
+  ctx.fillStyle = '#8b8f96';
+  ctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, S, S);
 
-  // Weathered stratified granite & slate rock bands with mossy undertones
-  for (let r = 0; r < 14; r++) {
-    const y = (r / 14) * 256;
-    const h = 14 + hash2(r, 4) * 18;
-    const v = Math.round(78 + hash2(r, 9) * 44);
-    const warm = r % 3 === 0 ? 8 : 0;
-    ctx.fillStyle = `rgba(${v + warm}, ${v + 2}, ${v + 10 - warm}, 0.62)`;
-    ctx.fillRect(0, y, 256, h);
-    const bv = Math.round(80 + hash2(r, 13) * 125);
-    bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bctx.fillRect(0, y, 256, h);
-  }
-
-  // Subtle mineral speckles & lichen blotches
-  for (let i = 0; i < 65; i++) {
-    const x = hash2(i, 31) * 256;
-    const y = hash2(i, 37) * 256;
-    const rad = 5 + hash2(i, 41) * 14;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(130, 136, 124, 0.22)' : 'rgba(54, 58, 66, 0.28)';
-    ctx.beginPath();
-    ctx.arc(x, y, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Jagged rocky fracture cracks
-  for (let i = 0; i < 38; i++) {
-    let x = hash2(i, 2) * 256;
-    let y = hash2(i, 3) * 256;
-    ctx.strokeStyle = 'rgba(28, 30, 36, 0.58)';
-    ctx.lineWidth = 2;
-    bctx.strokeStyle = '#1d1d1d';
-    bctx.lineWidth = 2.6;
-    ctx.beginPath();
-    bctx.beginPath();
-    ctx.moveTo(x, y);
-    bctx.moveTo(x, y);
-    for (let s = 0; s < 4; s++) {
-      x += (hash2(i, s + 10) - 0.5) * 36;
-      y += 8 + hash2(i, s + 20) * 18;
-      ctx.lineTo(x, y);
-      bctx.lineTo(x, y);
+  const drawWrappedCircle = (
+    target: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    r: number,
+    fill: string
+  ) => {
+    target.fillStyle = fill;
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        if (x + ox + r < 0 || x + ox - r > S || y + oy + r < 0 || y + oy - r > S) continue;
+        target.beginPath();
+        target.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        target.fill();
+      }
     }
-    ctx.stroke();
-    bctx.stroke();
+  };
+
+  // Broad organic rock massing (soft radial gradients for sculpted, non-striped facets)
+  for (let i = 0; i < 110; i++) {
+    const x = hash2(i, 11) * S;
+    const y = hash2(i, 17) * S;
+    const r = 34 + hash2(i, 23) * 76;
+    const v = Math.round(98 + hash2(i, 29) * 72);
+    const warm = Math.round((hash2(i, 37) - 0.5) * 14);
+    const bv = Math.round(78 + hash2(i, 41) * 116);
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        if (x + ox + r < 0 || x + ox - r > S || y + oy + r < 0 || y + oy - r > S) continue;
+        const grad = ctx.createRadialGradient(x + ox, y + oy, r * 0.1, x + ox, y + oy, r);
+        grad.addColorStop(0, `rgba(${v + warm}, ${v + 1}, ${v - warm + 4}, 0.34)`);
+        grad.addColorStop(1, `rgba(${v + warm}, ${v + 1}, ${v - warm + 4}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        const bgrad = bctx.createRadialGradient(x + ox, y + oy, r * 0.08, x + ox, y + oy, r);
+        bgrad.addColorStop(0, `rgba(${bv}, ${bv}, ${bv}, 0.42)`);
+        bgrad.addColorStop(1, `rgba(${bv}, ${bv}, ${bv}, 0)`);
+        bctx.fillStyle = bgrad;
+        bctx.beginPath();
+        bctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        bctx.fill();
+      }
+    }
+  }
+
+  // Irregular fractured limestone / basalt plates (soft polygons with bevel-like rim highlights)
+  for (let i = 0; i < 48; i++) {
+    const cx = hash2(i, 53) * S;
+    const cy = hash2(i, 59) * S;
+    const rx = 28 + hash2(i, 61) * 58;
+    const ry = 18 + hash2(i, 67) * 38;
+    const sides = 5 + (i % 3);
+    const v = Math.round(108 + hash2(i, 71) * 58);
+    const bv = Math.round(108 + hash2(i, 73) * 90);
+    const rot = (hash2(i, 79) - 0.5) * 0.9;
+    const drawPoly = (target: CanvasRenderingContext2D, ox: number, oy: number) => {
+      target.beginPath();
+      for (let s = 0; s < sides; s++) {
+        const a = rot + (s / sides) * Math.PI * 2;
+        const wob = 0.78 + hash2(i * 13 + s, 83) * 0.4;
+        const px = cx + ox + Math.cos(a) * rx * wob;
+        const py = cy + oy + Math.sin(a) * ry * wob;
+        if (s === 0) target.moveTo(px, py);
+        else target.lineTo(px, py);
+      }
+      target.closePath();
+    };
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        if (cx + ox + rx * 1.4 < 0 || cx + ox - rx * 1.4 > S || cy + oy + ry * 1.4 < 0 || cy + oy - ry * 1.4 > S) {
+          continue;
+        }
+        drawPoly(ctx, ox, oy);
+        ctx.fillStyle = `rgba(${v + 4}, ${v + 2}, ${v + 6}, 0.22)`;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(42, 46, 54, 0.20)';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        drawPoly(bctx, ox, oy);
+        bctx.fillStyle = `rgba(${bv}, ${bv}, ${bv}, 0.25)`;
+        bctx.fill();
+        bctx.strokeStyle = 'rgba(40, 40, 40, 0.28)';
+        bctx.lineWidth = 2.4;
+        bctx.stroke();
+      }
+    }
+  }
+
+  // Subtle recessed organic bedding seams (mostly gentle diagonal/horizontal, low alpha — never harsh black scribbles)
+  for (let i = 0; i < 20; i++) {
+    let x = hash2(i, 101) * S;
+    let y = hash2(i, 103) * S;
+    ctx.strokeStyle = 'rgba(40, 44, 52, 0.24)';
+    ctx.lineWidth = 1.6 + hash2(i, 107) * 2.0;
+    ctx.lineCap = 'round';
+    bctx.strokeStyle = 'rgba(42, 42, 42, 0.36)';
+    bctx.lineWidth = 2.8 + hash2(i, 109) * 2.2;
+    bctx.lineCap = 'round';
+    const segs = 5;
+    const pts: [number, number][] = [[x, y]];
+    for (let s = 0; s < segs; s++) {
+      x += 22 + hash2(i, s + 115) * 32;
+      y += (hash2(i, s + 127) - 0.48) * 26;
+      pts.push([x, y]);
+    }
+    for (const ox of [-S, 0, S]) {
+      ctx.beginPath();
+      bctx.beginPath();
+      for (let p = 0; p < pts.length; p++) {
+        if (p === 0) {
+          ctx.moveTo(pts[p][0] + ox, pts[p][1]);
+          bctx.moveTo(pts[p][0] + ox, pts[p][1]);
+        } else {
+          ctx.lineTo(pts[p][0] + ox, pts[p][1]);
+          bctx.lineTo(pts[p][0] + ox, pts[p][1]);
+        }
+      }
+      ctx.stroke();
+      bctx.stroke();
+    }
+  }
+
+  // Fine mineral grain, damp lichen speckles & micro-pits for tactile close-up PBR detail
+  for (let i = 0; i < 650; i++) {
+    const x = hash2(i, 211) * S;
+    const y = hash2(i, 223) * S;
+    const r = 1.2 + hash2(i, 227) * 4.2;
+    const mode = i % 5;
+    const col =
+      mode === 0
+        ? 'rgba(182, 186, 192, 0.16)'
+        : mode === 1
+        ? 'rgba(118, 128, 114, 0.14)'
+        : mode === 2
+        ? 'rgba(62, 66, 74, 0.18)'
+        : 'rgba(142, 138, 132, 0.13)';
+    drawWrappedCircle(ctx, x, y, r, col);
+    drawWrappedCircle(bctx, x, y, r * 0.9, mode === 0 ? 'rgba(205,205,205,0.18)' : 'rgba(64,64,64,0.20)');
   }
 
   return {
-    map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.5, 1.5),
-    bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 1.5, 1.5),
+    map: configureTexture(new THREE.CanvasTexture(c), maxAniso, true, 1.0, 1.0),
+    bumpMap: configureTexture(new THREE.CanvasTexture(b), maxAniso, false, 1.0, 1.0),
   };
 }
 
@@ -1755,7 +1855,7 @@ export function createMaterialLibrary(
     metalness: 0.04,
   });
 
-  const caveTex = createStoneBrickTextures(maxAniso, [52, 46, 62], '#14111a', 'rgba(180, 68, 22, 0.08)');
+  const caveTex = createStoneBrickTextures(maxAniso, [76, 70, 90], '#241f30', 'rgba(196, 86, 36, 0.10)');
   const cavePbr = createNormalAndRoughnessFromHeight(
     caveTex.bumpMap.image as HTMLCanvasElement,
     2.4,
@@ -1953,7 +2053,7 @@ export function createMaterialLibrary(
     metalness: 0.03,
   });
 
-  const basaltTex = createOrganicGroundTextures(maxAniso, [44, 40, 52], [66, 58, 76], [24, 20, 30], 1300);
+  const basaltTex = createOrganicGroundTextures(maxAniso, [74, 72, 88], [102, 96, 118], [46, 44, 58], 1300);
   const basaltPbr = createNormalAndRoughnessFromHeight(
     basaltTex.bumpMap.image as HTMLCanvasElement,
     1.85,
@@ -2366,23 +2466,23 @@ if (uWaterDetail > 0.05) {
   const caveRockTex = createCaveRockTextures(maxAniso);
   const caveRockPbr = createNormalAndRoughnessFromHeight(
     caveRockTex.bumpMap.image as HTMLCanvasElement,
-    2.25,
-    0.82,
-    0.26,
+    1.85,
+    0.76,
+    0.22,
     maxAniso,
-    1.5,
-    1.5
+    1.0,
+    1.0
   );
   textures.push(caveRockTex.map, caveRockTex.bumpMap, caveRockPbr.normalMap, caveRockPbr.roughnessMap);
   const caveRockMat = new THREE.MeshStandardMaterial({
     map: caveRockTex.map,
     bumpMap: caveRockTex.bumpMap,
-    bumpScale: 0.22,
+    bumpScale: 0.14,
     normalMap: caveRockPbr.normalMap,
-    normalScale: new THREE.Vector2(0.95, 0.95),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: caveRockPbr.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.14,
+    roughness: 0.72,
+    metalness: 0.16,
   });
 
   const lanternGlowMat = new THREE.MeshStandardMaterial({
@@ -2672,6 +2772,7 @@ if (uWaterDetail > 0.05) {
     cacheKey: string
   ) => {
     const prevCompile = mat.onBeforeCompile;
+    const prevCacheKey = mat.customProgramCacheKey;
     mat.onBeforeCompile = (shader, renderer) => {
       if (prevCompile) prevCompile(shader, renderer);
       if (
@@ -2703,37 +2804,58 @@ vErMacroPos = erMPos.xyz;`
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-float erMac1 = sin(vErMacroPos.x * 0.14 + sin(vErMacroPos.z * 0.09) * 1.4) * cos(vErMacroPos.z * 0.13);
-float erMac2 = sin(vErMacroPos.x * 0.37 - vErMacroPos.z * 0.31) * 0.5 + 0.5;
-float erMac3 = cos(vErMacroPos.x * 0.06 + vErMacroPos.z * 0.07) * 0.5 + 0.5;
-float erBlend = clamp((erMac1 * 0.45 + 0.5) * 0.55 + erMac2 * 0.25 + erMac3 * 0.2, 0.0, 1.0);
+// Rotated multi-octave world-space breakup (kills flat repeated tile seams on mobile & desktop)
+float erRx = vErMacroPos.x * 0.866 - vErMacroPos.z * 0.5;
+float erRz = vErMacroPos.x * 0.5 + vErMacroPos.z * 0.866;
+float erMac1 = sin(erRx * 0.11 + sin(erRz * 0.08) * 1.65) * cos(erRz * 0.12 - cos(erRx * 0.07) * 1.1);
+float erMac2 = sin(vErMacroPos.x * 0.29 - vErMacroPos.z * 0.27 + sin(erRx * 0.19)) * 0.5 + 0.5;
+float erMac3 = cos(vErMacroPos.x * 0.055 + vErMacroPos.z * 0.068) * 0.5 + 0.5;
+float erCrack = smoothstep(0.68, 0.96, abs(sin(erRx * 0.62 + erRz * 0.44)));
+float erBlend = clamp((erMac1 * 0.48 + 0.5) * 0.52 + erMac2 * 0.28 + erMac3 * 0.20, 0.0, 1.0);
 vec3 erMacroTint = mix(vec3(${tintCool}), vec3(${tintWarm}), erBlend);
 diffuseColor.rgb *= mix(vec3(1.0), erMacroTint, ${strength.toFixed(3)});
-diffuseColor.rgb *= mix(0.90, 1.08, erMac2);`
+diffuseColor.rgb *= mix(0.84, 1.12, erMac2) * mix(1.0, 0.88, erCrack * 0.45);`
         );
+      if (shader.fragmentShader.includes('#include <roughnessmap_fragment>')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+float erWet = smoothstep(0.58, 0.92, sin(vErMacroPos.x * 0.18 + vErMacroPos.z * 0.22) * 0.5 + 0.5);
+roughnessFactor = clamp(roughnessFactor + mix(0.08, -0.18, erWet), 0.16, 0.98);`
+        );
+      }
     };
-    mat.customProgramCacheKey = () => cacheKey;
+    mat.customProgramCacheKey = function () {
+      const base = prevCacheKey ? prevCacheKey.call(this) : '';
+      return base ? `${base}|${cacheKey}_v2` : `${cacheKey}_v2`;
+    };
   };
 
-  attachMacroTerrainVariation(grassGround, '1.10, 1.14, 0.88', '0.82, 0.92, 0.78', 0.45, 'er_macro_grass_v1');
-  attachMacroTerrainVariation(dirtGround, '1.12, 1.00, 0.84', '0.78, 0.70, 0.60', 0.48, 'er_macro_dirt_v1');
-  attachMacroTerrainVariation(sandGround, '1.14, 1.06, 0.86', '0.88, 0.76, 0.56', 0.46, 'er_macro_sand_v1');
-  attachMacroTerrainVariation(cobblestone, '1.08, 1.04, 0.98', '0.84, 0.88, 0.80', 0.32, 'er_macro_cobble_v1');
-  attachMacroTerrainVariation(basaltGround, '1.16, 0.96, 0.90', '0.78, 0.80, 0.94', 0.38, 'er_macro_basalt_v1');
-  attachMacroTerrainVariation(frostSnowFloor, '1.06, 1.08, 1.12', '0.70, 0.85, 1.04', 0.52, 'er_macro_frost_v1');
+  attachMacroTerrainVariation(grassGround, '1.12, 1.15, 0.86', '0.80, 0.92, 0.76', 0.48, 'er_macro_grass_v1');
+  attachMacroTerrainVariation(dirtGround, '1.14, 1.00, 0.82', '0.74, 0.66, 0.56', 0.50, 'er_macro_dirt_v1');
+  attachMacroTerrainVariation(sandGround, '1.15, 1.07, 0.85', '0.86, 0.74, 0.54', 0.48, 'er_macro_sand_v1');
+  attachMacroTerrainVariation(cobblestone, '1.10, 1.05, 0.98', '0.80, 0.86, 0.82', 0.38, 'er_macro_cobble_v1');
+  attachMacroTerrainVariation(basaltGround, '1.18, 0.96, 0.88', '0.74, 0.80, 0.98', 0.44, 'er_macro_basalt_v1');
+  attachMacroTerrainVariation(frostSnowFloor, '1.06, 1.09, 1.14', '0.68, 0.84, 1.06', 0.54, 'er_macro_frost_v1');
+  attachMacroTerrainVariation(woodFloor, '1.09, 1.01, 0.92', '0.80, 0.72, 0.62', 0.30, 'er_macro_wood_v1');
+  attachMacroTerrainVariation(stoneWall, '1.08, 1.05, 0.98', '0.78, 0.82, 0.86', 0.34, 'er_macro_swall_v1');
+  attachMacroTerrainVariation(ruinSandstone, '1.12, 1.02, 0.88', '0.76, 0.68, 0.54', 0.40, 'er_macro_ruin_v1');
+  attachMacroTerrainVariation(caveObsidian, '1.08, 0.98, 1.14', '0.72, 0.80, 0.96', 0.42, 'er_macro_cobs_v1');
+  attachMacroTerrainVariation(caveRockMat, '1.10, 1.04, 0.98', '0.72, 0.82, 0.96', 0.46, 'er_macro_crock_v1');
+  attachMacroTerrainVariation(frostRockMat, '1.08, 1.10, 1.16', '0.68, 0.84, 1.04', 0.46, 'er_macro_frock_v1');
 
   const magmaRockMat = new THREE.MeshStandardMaterial({
-    color: 0x2c2224,
+    color: 0x3b282b,
     map: caveRockTex.map,
     bumpMap: caveRockTex.bumpMap,
-    bumpScale: 0.22,
+    bumpScale: 0.18,
     normalMap: caveRockPbr.normalMap,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(0.98, 0.98),
     roughnessMap: caveRockPbr.roughnessMap,
-    emissive: 0xc2410c,
-    emissiveIntensity: 0.36,
-    roughness: 0.62,
-    metalness: 0.22,
+    emissive: 0xe8590c,
+    emissiveIntensity: 0.48,
+    roughness: 0.58,
+    metalness: 0.24,
   });
 
   const worldTimber = timber.clone();
@@ -2752,7 +2874,12 @@ diffuseColor.rgb *= mix(0.90, 1.08, erMac2);`
   const attachOcclusionFade = (mat: THREE.MeshStandardMaterial, isCeiling = false) => {
     occlusionPatchedMaterials.push(mat);
     const prevOnBeforeCompile = mat.onBeforeCompile;
-    mat.customProgramCacheKey = () => (isCeiling ? 'er_occl_ceil_v1' : 'er_occl_wall_v1');
+    const prevCacheKey = mat.customProgramCacheKey;
+    const occlKey = isCeiling ? 'er_occl_ceil_v1' : 'er_occl_wall_v1';
+    mat.customProgramCacheKey = function () {
+      const base = prevCacheKey ? prevCacheKey.call(this) : '';
+      return base ? `${base}|${occlKey}` : occlKey;
+    };
     mat.onBeforeCompile = (shader, rendererRef) => {
       try {
         if (customShadersDisabled) return;
@@ -2789,7 +2916,7 @@ vOcclWorldPos = occlWp.xyz;`
         ? `
   if (uOcclUnderground > 0.5 && vOcclWorldPos.y > uOcclPlayerPos.y + 1.85) {
     float horizDist = length(vOcclWorldPos.xz - uOcclPlayerPos.xz);
-    float ceilFade = 1.0 - smoothstep(10.0, 15.0, horizDist);
+    float ceilFade = 1.0 - smoothstep(18.0, 26.0, horizDist);
     occlFade = max(occlFade, ceilFade);
   }`
         : '';

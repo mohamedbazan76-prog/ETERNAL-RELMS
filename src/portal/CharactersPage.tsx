@@ -10,6 +10,7 @@ import {
   type EquipSlot,
 } from '../shared/gameData';
 import { getVocationDisplayName } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { PublicCharacterProfile } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
@@ -125,6 +126,8 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
               ? `Level ${profile.level} ${getVocationDisplayName(profile.vocation)} · ${ZONES[profile.zone]?.name || profile.zone}`
               : 'Public character record on Eldoria'
           }
+          breadcrumbs={getBreadcrumbTrail(`/characters/${encodeURIComponent(profile ? profile.name : selectedNameOrId)}`)}
+          onNavigate={onNavigate}
           rightSlot={
             <button
               type="button"
@@ -375,6 +378,8 @@ export const CharactersPage: React.FC<CharactersPageProps> = ({
         kicker="Community Directory"
         title="Characters"
         subtitle={`Inspect any hero on Eldoria. Currently ${onlineCount} adventurer(s) online in the world.`}
+        breadcrumbs={getBreadcrumbTrail('/characters')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8 space-y-6">

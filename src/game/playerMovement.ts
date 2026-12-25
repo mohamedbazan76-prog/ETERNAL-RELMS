@@ -161,7 +161,13 @@ export function stepCameraElevationY(
 export function stepPlayerMovementFrame(
   state: PlayerMovementState,
   input: PlayerMovementInput,
-  canStep: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean
+  canStep: (fromX: number, fromZ: number, toX: number, toZ: number) => boolean,
+  resolveStep?: (
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number
+  ) => { x: number; z: number; blocked: boolean }
 ): PlayerMovementStepResult {
   const clampedFrameDt = clampVal(input.dtSec, 0, MAX_FRAME_DT);
   state.accumulator += clampedFrameDt;
@@ -244,7 +250,18 @@ export function stepPlayerMovementFrame(
     if (Math.abs(stepX) > 1e-6 || Math.abs(stepZ) > 1e-6) {
       const candX = clampVal(state.x + stepX, input.minX, input.maxX);
       const candZ = clampVal(state.z + stepZ, input.minZ, input.maxZ);
-      if (canStep(state.x, state.z, candX, candZ)) {
+      if (resolveStep) {
+        const res = resolveStep(state.x, state.z, candX, candZ);
+        if (res.blocked) {
+          state.vx = 0;
+          state.vz = 0;
+        } else {
+          if (Math.abs(res.x - candX) > 1e-4) state.vx *= 0.65;
+          if (Math.abs(res.z - candZ) > 1e-4) state.vz *= 0.65;
+          state.x = res.x;
+          state.z = res.z;
+        }
+      } else if (canStep(state.x, state.z, candX, candZ)) {
         state.x = candX;
         state.z = candZ;
       } else if (canStep(state.x, state.z, candX, state.z)) {

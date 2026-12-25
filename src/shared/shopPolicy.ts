@@ -2,6 +2,7 @@ import { ITEMS, isNonCombatExcludedItem, type ItemDef } from './gameData.ts';
 import { EGYPT_CAVE_ITEMS } from './egyptCaveExpansion.ts';
 import { CATHEDRAL_ITEMS } from './forgottenCathedral.ts';
 import { IRONFIST_ITEMS } from './ironfistCamp.ts';
+import { ICE_ITEMS } from './iceContinent.ts';
 
 /**
  * Authoritative NPC shop blocklist & policy (Parts 1 & 2).
@@ -18,6 +19,7 @@ export const SHOP_ALLOWED_EXCEPTIONS = new Set<string>([
   'amulet_of_safeguard', // Only protective amulet for sale (10,000 gp)
   'sunfire_arrows', // Consumable quiver arrows (ammo)
   'adamant_bolts', // Consumable crossbow bolts (ammo)
+  'frost_shards_ammo', // Consumable Glacial Shard Arrows (ammo)
 ]);
 
 const GEAR_CATEGORIES = new Set<ItemDef['category']>([
@@ -39,6 +41,8 @@ export const SHOP_BLOCKLIST_IDS = new Set<string>([
   ...Object.keys(CATHEDRAL_ITEMS),
   // All Ironfist Giant Camp giant-crafted gear & trophies (loot/chest/quest-only)
   ...Object.keys(IRONFIST_ITEMS),
+  // All Premium Ice Continent loot, gear, relics & furniture drops (except shop ammo)
+  ...Object.keys(ICE_ITEMS).filter((id) => id !== 'frost_shards_ammo'),
 ]);
 
 // Also block any top-tier / epic / legendary weapon, shield, armor, headgear, legs, boots, ring, or amulet

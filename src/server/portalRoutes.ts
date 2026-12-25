@@ -21,6 +21,36 @@ import {
 } from '../shared/cloudSyncGuard.ts';
 import { mergeCharacterRecordsPreservingProgress } from '../shared/accountMerge.ts';
 import {
+  DAILY_TASKS,
+  EXPANSION_QUESTS,
+  WEEKLY_TASKS,
+  getActiveWorldEvents,
+} from '../shared/expansionQuestsEvents.ts';
+import {
+  FURNITURE_CATALOG,
+  HOUSE_DEFINITIONS,
+  PREMIUM_DEFAULT_DAYS,
+  PREMIUM_SANCTUM_GATE,
+  canEnterPremiumSanctum,
+  computeHouseSellRefund,
+  computeMerchantSellPrice,
+  grantPremiumDays,
+  isPremiumActive,
+  revokePremium,
+  sanitizeAllowedVisitorNames,
+  validateHouseFurnitureList,
+} from '../shared/housingPremium.ts';
+import {
+  getHouseRecord,
+  getPlayerExpansionProgress,
+  getPremiumRecord,
+  listHouseRecords,
+  saveExpansionProgress,
+  setHouseRecord,
+  setPremiumRecord,
+} from './expansionStore.ts';
+import { attachCommercialRoutes } from './paymobRoutes.ts';
+import {
   evaluateAchievements,
   type AccountCharacterSummary,
   type GuildRank,
@@ -111,6 +141,7 @@ export interface PortalRouteDeps {
       x: number;
       z: number;
       floor?: number;
+      dirtySync?: boolean;
       char: CharacterData;
       ws: { readyState: number; send: (data: string) => void; close: () => void };
     }
@@ -2480,6 +2511,331 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       itemsCount: Object.keys(ITEMS).length,
       monstersCount: Object.keys(MONSTER_TEMPLATES).length,
     });
+  });
+
+  // =========================================================================
+  // ADDITIVE EXPANSION: 20 New Quests, Daily/Weekly Tasks & World Events
+  // =========================================================================
+  router.get('/expansion/overview', (_req, res) => {
+    res.json({
+      quests: EXPANSION_QUESTS,
+      dailyTasks: DAILY_TASKS,
+      weeklyTasks: WEEKLY_TASKS,
+      worldEvents: getActiveWorldEvents(Date.now()),
+    });
+  });
+
+  router.get('/expansion/progress', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const progress = getPlayerExpansionProgress(acc.id, Date.now());
+    res.json({ progress, worldEvents: getActiveWorldEvents(Date.now()) });
+  });
+
+  router.post('/expansion/claim', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const kind = req.body?.kind === 'daily' || req.body?.kind === 'weekly' ? req.body.kind : 'quest';
+    const taskId = typeof req.body?.taskId === 'string' ? req.body.taskId.trim() : '';
+    const charId = typeof req.body?.characterId === 'string' ? req.body.characterId.trim() : acc.characterIds[0] || '';
+    const progress = getPlayerExpansionProgress(acc.id, Date.now());
+
+    const def =
+      kind === 'daily'
+        ? DAILY_TASKS.find((t) => t.id === taskId)
+        : kind === 'weekly'
+        ? WEEKLY_TASKS.find((t) => t.id === taskId)
+        : EXPANSION_QUESTS.find((q) => q.id === taskId);
+    if (!def) {
+      res.status(404).json({ error: 'Unknown quest or task.' });
+      return;
+    }
+
+    const bucketMap = kind === 'daily' ? progress.daily : kind === 'weekly' ? progress.weekly : progress.quests;
+    const bucket = bucketMap[def.id];
+    if (!bucket || bucket.kills < def.targetCount) {
+      res.status(400).json({ error: 'Objective not yet completed.' });
+      return;
+    }
+    if (bucket.claimed) {
+      res.status(409).json({ error: 'Reward already claimed.' });
+      return;
+    }
+
+    bucket.claimed = true;
+    saveExpansionProgress();
+
+    // Grant gold & XP safely if character belongs to this account
+    if (charId && acc.characterIds.includes(charId)) {
+      const saved = deps.savedSessions.get(charId);
+      if (saved) {
+        saved.gold = Math.max(0, (saved.gold || 0) + def.rewardGold);
+        saved.xp = Math.max(0, (saved.xp || 0) + def.rewardXp);
+      }
+      const live = deps.players.get(charId);
+      if (live) {
+        live.char.gold = Math.max(0, (live.char.gold || 0) + def.rewardGold);
+        live.char.xp = Math.max(0, (live.char.xp || 0) + def.rewardXp);
+        live.dirtySync = true;
+      }
+    }
+
+    res.json({
+      ok: true,
+      rewardGold: def.rewardGold,
+      rewardXp: def.rewardXp,
+      rewardItemId: def.rewardItemId || null,
+      rewardItemQty: def.rewardItemQty || 0,
+      progress,
+    });
+  });
+
+  // =========================================================================
+  // ADDITIVE PREMIUM ACCOUNT (Server-Authoritative 30-day Duration + Gate)
+  // =========================================================================
+  router.get('/premium/status', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const now = Date.now();
+    const rec = getPremiumRecord(acc.id);
+    const active = isPremiumActive(rec, now);
+    res.json({
+      active,
+      expiresAtMs: active ? rec!.expiresAtMs : 0,
+      daysRemaining: active ? Math.ceil((rec!.expiresAtMs - now) / 86_400_000) : 0,
+      sanctumGate: PREMIUM_SANCTUM_GATE,
+    });
+  });
+
+  router.post('/premium/enter-sanctum', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const gateCheck = canEnterPremiumSanctum(getPremiumRecord(acc.id), Date.now());
+    if (!gateCheck.allowed) {
+      res.status(403).json({ allowed: false, error: gateCheck.reason });
+      return;
+    }
+    res.json({ allowed: true, sanctum: PREMIUM_SANCTUM_GATE });
+  });
+
+  router.post('/admin/premium', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const targetAccountId = typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
+    const action = req.body?.action === 'revoke' ? 'revoke' : 'grant';
+    const days = Number(req.body?.days) || PREMIUM_DEFAULT_DAYS;
+    if (!targetAccountId) {
+      res.status(400).json({ error: 'accountId is required.' });
+      return;
+    }
+    const existing = getPremiumRecord(targetAccountId);
+    const next =
+      action === 'revoke'
+        ? revokePremium(targetAccountId, adminAcc.email, Date.now())
+        : grantPremiumDays(existing, targetAccountId, days, adminAcc.email, Date.now());
+    setPremiumRecord(next);
+    appendAuditLog(
+      'admin_premium_update',
+      adminAcc.email,
+      `${action === 'revoke' ? 'Revoked' : `Granted ${Math.min(365, Math.max(1, Math.floor(days)))}d`} Premium for ${targetAccountId}`,
+      'info'
+    );
+    res.json({ ok: true, premium: next, active: isPremiumActive(next, Date.now()) });
+  });
+
+  // =========================================================================
+  // ADDITIVE TIBIA-STYLE PURCHASABLE HOUSES & PERSISTENT DECORATION MODE
+  // =========================================================================
+  router.get('/houses', (_req, res) => {
+    res.json({
+      definitions: HOUSE_DEFINITIONS,
+      records: listHouseRecords(),
+      furnitureCatalog: FURNITURE_CATALOG,
+      sellQuoteSample: computeMerchantSellPrice(100, 1),
+    });
+  });
+
+  router.post('/houses/:id/buy', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const houseId = req.params.id;
+    const def = HOUSE_DEFINITIONS.find((h) => h.id === houseId);
+    if (!def) {
+      res.status(404).json({ error: 'House not found.' });
+      return;
+    }
+    if (def.premiumRequired && !isPremiumActive(getPremiumRecord(acc.id), Date.now())) {
+      res.status(403).json({
+        error: 'An active 30-day Premium Membership is required to purchase Frozen Harbor Town homes.',
+      });
+      return;
+    }
+    const rec = getHouseRecord(houseId);
+    if (rec?.ownerAccountId) {
+      res.status(409).json({ error: `${def.name} is already owned.` });
+      return;
+    }
+    const charId =
+      typeof req.body?.characterId === 'string' && acc.characterIds.includes(req.body.characterId)
+        ? req.body.characterId
+        : acc.characterIds[0] || '';
+    const liveChar = charId ? deps.players.get(charId)?.char : undefined;
+    const savedChar = charId ? deps.savedSessions.get(charId) : undefined;
+    const buyer = liveChar || savedChar;
+    if (!buyer || (buyer.gold || 0) < def.priceGold) {
+      res.status(400).json({ error: `Requires ${def.priceGold} carried gold coins.` });
+      return;
+    }
+    if (liveChar) {
+      liveChar.gold -= def.priceGold;
+      const lp = deps.players.get(charId);
+      if (lp) lp.dirtySync = true;
+    }
+    if (savedChar && savedChar !== liveChar) {
+      savedChar.gold -= def.priceGold;
+    }
+    const nextRec = {
+      houseId: def.id,
+      ownerAccountId: acc.id,
+      ownerCharacterId: charId,
+      ownerName: buyer.name,
+      purchasedAtMs: Date.now(),
+      furniture: [],
+      visitorAccessMode: 'private' as const,
+      allowedVisitorNames: [],
+      updatedAtMs: Date.now(),
+    };
+    setHouseRecord(nextRec);
+    deps.flushWorldPersist();
+    res.json({ ok: true, house: nextRec, remainingGold: buyer.gold });
+  });
+
+  router.post('/houses/:id/sell', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const houseId = req.params.id;
+    const def = HOUSE_DEFINITIONS.find((h) => h.id === houseId);
+    const rec = getHouseRecord(houseId);
+    if (!def || !rec) {
+      res.status(404).json({ error: 'House not found.' });
+      return;
+    }
+    if (rec.ownerAccountId !== acc.id) {
+      res.status(403).json({ error: 'Only the house owner may sell this house.' });
+      return;
+    }
+    const refund = computeHouseSellRefund(def);
+    const charId = rec.ownerCharacterId || acc.characterIds[0] || '';
+    const live = charId ? deps.players.get(charId) : undefined;
+    const saved = charId ? deps.savedSessions.get(charId) : undefined;
+    if (live) {
+      live.char.gold += refund;
+      live.dirtySync = true;
+    }
+    if (saved && saved !== live?.char) {
+      saved.gold += refund;
+    }
+    const cleared = {
+      houseId: def.id,
+      ownerAccountId: null,
+      ownerCharacterId: null,
+      ownerName: null,
+      purchasedAtMs: 0,
+      furniture: [],
+      visitorAccessMode: 'private' as const,
+      allowedVisitorNames: [],
+      updatedAtMs: Date.now(),
+    };
+    setHouseRecord(cleared);
+    deps.flushWorldPersist();
+    res.json({ ok: true, refundGold: refund, house: cleared });
+  });
+
+  router.put('/houses/:id/furniture', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const houseId = req.params.id;
+    const def = HOUSE_DEFINITIONS.find((h) => h.id === houseId);
+    const rec = getHouseRecord(houseId);
+    if (!def || !rec) {
+      res.status(404).json({ error: 'House not found.' });
+      return;
+    }
+    if (rec.ownerAccountId !== acc.id) {
+      res.status(403).json({ error: 'Only the house owner may arrange furniture.' });
+      return;
+    }
+    const valid = validateHouseFurnitureList(def, req.body?.furniture);
+    if (!valid.ok) {
+      res.status(400).json({ error: valid.error });
+      return;
+    }
+
+    // Verify collectible Ice Continent furniture drops are unlocked (already placed OR carried/stored)
+    const ownedItemIds = new Set<string>();
+    for (const existingItem of rec.furniture) {
+      ownedItemIds.add(existingItem.itemId);
+    }
+    for (const cid of acc.characterIds) {
+      const ch = deps.players.get(cid)?.char || deps.savedSessions.get(cid);
+      if (!ch) continue;
+      for (const s of ch.backpack || []) ownedItemIds.add(s.itemId);
+      for (const s of ch.depot || []) ownedItemIds.add(s.itemId);
+    }
+    for (const placed of valid.items) {
+      const fdef = FURNITURE_CATALOG.find((c) => c.id === placed.itemId);
+      if (
+        fdef?.unlockedByItemId &&
+        !ownedItemIds.has(fdef.id) &&
+        !ownedItemIds.has(fdef.unlockedByItemId)
+      ) {
+        res.status(403).json({
+          error: `${fdef.name} requires looting its collectible relic from Ice Continent bosses first.`,
+        });
+        return;
+      }
+    }
+
+    const updated = { ...rec, furniture: valid.items, updatedAtMs: Date.now() };
+    setHouseRecord(updated);
+    res.json({ ok: true, house: updated });
+  });
+
+  router.put('/houses/:id/visitors', requireAuth, (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const houseId = req.params.id;
+    const def = HOUSE_DEFINITIONS.find((h) => h.id === houseId);
+    const rec = getHouseRecord(houseId);
+    if (!def || !rec) {
+      res.status(404).json({ error: 'House not found.' });
+      return;
+    }
+    if (rec.ownerAccountId !== acc.id) {
+      res.status(403).json({ error: 'Only the house owner may update visitor access.' });
+      return;
+    }
+    const modeRaw = req.body?.visitorAccessMode;
+    const visitorAccessMode =
+      modeRaw === 'public' || modeRaw === 'friends' || modeRaw === 'private'
+        ? modeRaw
+        : 'private';
+    const allowedVisitorNames = sanitizeAllowedVisitorNames(req.body?.allowedVisitorNames);
+    const updated = {
+      ...rec,
+      visitorAccessMode,
+      allowedVisitorNames,
+      updatedAtMs: Date.now(),
+    };
+    setHouseRecord(updated);
+    res.json({ ok: true, house: updated });
+  });
+
+  // =========================================================================
+  // ADDITIVE COMMERCIAL MILESTONE (Paymob, Manual InstaPay, Market, Bank, Arena)
+  // =========================================================================
+  attachCommercialRoutes(router, {
+    requireAuth,
+    requireAdmin,
+    getClientIp,
+    resolveCharacter,
+    markCharacterDirty: (charId) => {
+      const lp = deps.players.get(charId);
+      if (lp) lp.dirtySync = true;
+    },
+    flushWorldPersist: deps.flushWorldPersist,
+    getZoneAt: deps.getZoneAt,
   });
 
   return router;

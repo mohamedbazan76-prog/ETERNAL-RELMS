@@ -1243,6 +1243,8 @@ export class AmbientWorldLife {
   private caveMoteMat?: THREE.MeshBasicMaterial;
   private lastCaveMoteHex = -1;
   private caveMoteActors: AmbientActor[] = [];
+  private caveDrips?: THREE.InstancedMesh;
+  private caveDripActors: AmbientActor[] = [];
   private birds?: THREE.InstancedMesh;
   private birdActors: AmbientActor[] = [];
   private butterflies?: THREE.InstancedMesh;
@@ -1612,6 +1614,33 @@ export class AmbientWorldLife {
     }
     this.caveGroup.add(this.caveMotes);
 
+    // 11b. Underground Cave Dripping Water Droplets (1 instanced draw call, GC-free)
+    const dripCount = scaleCount(24);
+    const dripGeo = new THREE.ConeGeometry(0.032, 0.19, 5);
+    dripGeo.rotateX(Math.PI);
+    const dripMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    this.disposables.geo.push(dripGeo);
+    this.disposables.mat.push(dripMat);
+    this.caveDrips = new THREE.InstancedMesh(dripGeo, dripMat, dripCount);
+    this.caveDrips.frustumCulled = false;
+    for (let i = 0; i < dripCount; i++) {
+      this.caveDripActors.push({
+        ox: (r() - 0.5) * 30,
+        oy: r() * 6.5,
+        oz: (r() - 0.5) * 30,
+        speed: 3.4 + r() * 2.2,
+        phase: r() * Math.PI * 2,
+        radius: 0,
+        scale: 0.75 + r() * 0.55,
+      });
+    }
+    this.caveGroup.add(this.caveDrips);
+
     // 12. Part 6 Scenic Horizon Peaks, Sun Rays, Town Banners & Cave Crystal Shimmer
     this.scenicExpansion = new WorldScenicExpansion(quality);
     this.group.add(this.scenicExpansion.surfaceGroup);
@@ -1667,6 +1696,18 @@ export class AmbientWorldLife {
           this.caveMotes.setMatrixAt(i, _ambDummy.matrix);
         }
         this.caveMotes.instanceMatrix.needsUpdate = true;
+      }
+      if (showLife && this.caveDrips) {
+        for (let i = 0; i < this.caveDripActors.length; i++) {
+          const d = this.caveDripActors[i];
+          const fall = ((d.oy - elapsed * d.speed) % 6.8 + 6.8) % 6.8;
+          _ambDummy.position.set(focusX + d.ox, 0.12 + fall, focusZ + d.oz);
+          _ambDummy.rotation.set(0, 0, 0);
+          _ambDummy.scale.set(d.scale, d.scale * (fall < 0.35 ? 0.5 : 1.15), d.scale);
+          _ambDummy.updateMatrix();
+          this.caveDrips.setMatrixAt(i, _ambDummy.matrix);
+        }
+        this.caveDrips.instanceMatrix.needsUpdate = true;
       }
       return;
     }
@@ -1803,9 +1844,10 @@ export class AmbientWorldLife {
       }
     }
 
-    // Snow flurries in Frostpeak
+    // Snow flurries in Frostpeak & Ice Continent surface sub-zones
     if (this.snow && this.snowMat) {
-      const targetOp = showWeather && mood === 'frostpeak' ? 0.85 : 0.0;
+      const inIceBiome = mood === 'frostpeak' || focusX >= 680;
+      const targetOp = showWeather && inIceBiome ? 0.88 : 0.0;
       if (targetOp > 0 || this.snowMat.opacity > 0.005) {
         this.snowMat.opacity += (targetOp - this.snowMat.opacity) * weatherFade;
       } else {
@@ -1950,7 +1992,7 @@ export function getCaveDepthPalette(floorId: number): CaveDepthPalette {
     return {
       mushroomColors: [0xf59e0b, 0xfb7185, 0xc084fc],
       glowColor: 0xf59e0b,
-      glowOpacity: 0.32,
+      glowOpacity: 0.46,
       moteColor: 0xfb923c,
     };
   }
@@ -1958,14 +2000,14 @@ export function getCaveDepthPalette(floorId: number): CaveDepthPalette {
     return {
       mushroomColors: [0x2dd4bf, 0xa78bfa, 0x67e8f9],
       glowColor: 0x8b5cf6,
-      glowOpacity: 0.3,
+      glowOpacity: 0.44,
       moteColor: 0xc4b5fd,
     };
   }
   return {
     mushroomColors: [0x34d399, 0x38bdf8, 0x6ee7b7],
     glowColor: 0x38bdf8,
-    glowOpacity: 0.28,
+    glowOpacity: 0.42,
     moteColor: 0x7dd3fc,
   };
 }
@@ -2632,7 +2674,7 @@ export function populateCaveBeautification(opts: CaveBeautifyOptions): CaveBeaut
 
   // 5. Soft additive glow pools under crystals & torches (single InstancedMesh, zero real lights!)
   const poolCoords: { x: number; z: number; radius: number; color: number }[] = [];
-  const maxCrystalPools = quality === 'low' ? 28 : quality === 'medium' ? 60 : 104;
+  const maxCrystalPools = quality === 'low' ? 48 : quality === 'medium' ? 76 : 120;
   const cStride = bioCrystals.length > 0 ? Math.max(1, Math.floor(bioCrystals.length / maxCrystalPools)) : 1;
   for (let i = 0; i < bioCrystals.length && poolCoords.length < maxCrystalPools; i += cStride) {
     const bc = bioCrystals[i];
@@ -2640,11 +2682,11 @@ export function populateCaveBeautification(opts: CaveBeautifyOptions): CaveBeaut
     poolCoords.push({
       x: bc.x,
       z: bc.z,
-      radius: 2.8 + (i % 3) * 0.65,
+      radius: 3.4 + (i % 3) * 0.75,
       color: theme === 'egypt_tomb' ? 0xffb347 : getCaveThemePalette(theme).glowHex,
     });
   }
-  const maxTorchPools = Math.min(36, torchPositions.length);
+  const maxTorchPools = Math.min(64, torchPositions.length);
   let addedTorchPools = 0;
   for (let i = 0; i < torchPositions.length && addedTorchPools < maxTorchPools; i++) {
     const t = torchPositions[i];
@@ -2656,7 +2698,7 @@ export function populateCaveBeautification(opts: CaveBeautifyOptions): CaveBeaut
       }
     }
     if (overlaps) continue;
-    poolCoords.push({ x: t.x, z: t.z, radius: 4.5, color: 0xffa94d });
+    poolCoords.push({ x: t.x, z: t.z, radius: 6.0, color: 0xffb05c });
     addedTorchPools++;
   }
   if (poolCoords.length > 0) {

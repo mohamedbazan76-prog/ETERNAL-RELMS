@@ -132,7 +132,13 @@ service cloud.firestore {
           'darkwood_forest',
           'north_desert',
           'egypt',
-          'underworld_caves'
+          'underworld_caves',
+          'frozen_harbor',
+          'glacial_ridge',
+          'frostwood_forest',
+          'frozen_citadel_ruins',
+          'rimepeak_caverns',
+          'frost_sanctum'
         ]
         && data.get('level', 1) is number
         && data.get('level', 1) >= 1
@@ -309,6 +315,57 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderUid == request.auth.uid
           );
       }
+    }
+
+    // Purchasable Houses (Eldoria & Frozen Harbor Town): publicly readable by signed-in players, editable only by owner
+    match /houses/{houseId} {
+      allow get, list: if isSignedIn();
+      allow create, delete: if false;
+      allow update: if isSignedIn()
+        && existing().get('ownerAccountId', '') == request.auth.uid
+        && incoming().get('ownerAccountId', '') == existing().get('ownerAccountId', '')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['furniture', 'visitorAccessMode', 'allowedVisitorNames', 'updatedAtMs'])
+        && incoming().get('furniture', []) is list
+        && incoming().get('furniture', []).size() <= 34
+        && incoming().get('visitorAccessMode', 'private') in ['private', 'friends', 'public']
+        && incoming().get('allowedVisitorNames', []) is list
+        && incoming().get('allowedVisitorNames', []).size() <= 20;
+    }
+
+    // Server-authoritative Premium flags: readable only by owning user; client writes strictly denied
+    match /premium_accounts/{accountId} {
+      allow get: if isSignedIn() && accountId == request.auth.uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Payment orders & transactions: strictly server-written, readable only by owning user
+    match /payment_orders/{orderId} {
+      allow get: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow list: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /payment_transactions/{txId} {
+      allow get: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow list: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Market Board, Arena Ratings, Guild Banks: server-authoritative writes only
+    match /market_listings/{listingId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    match /arena_ratings/{accountId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    match /guild_banks/{guildId} {
+      allow get: if isSignedIn()
+        && exists(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid));
+      allow list, create, update, delete: if false;
     }
   }
 }

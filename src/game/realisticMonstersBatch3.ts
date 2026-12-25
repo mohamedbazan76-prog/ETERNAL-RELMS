@@ -95,6 +95,12 @@ export function applyRealisticMonsterBatch3Upgrade(
     eL.position.set(-0.11, 0.08, 0.24);
     const eR = new THREE.Mesh(eyeGeo, p.venomGlowMat);
     eR.position.set(0.11, 0.08, 0.24);
+    for (const s of [-1, 1]) {
+      const gill = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.22, 4), p.trollMossMat);
+      gill.position.set(s * 0.23, 0.03, 0.02);
+      gill.rotation.set(-0.3, 0, -s * 1.1);
+      head.add(gill);
+    }
     head.add(drool, eL, eR);
     if (refs.tail) {
       const ridge = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.22, 4), p.agedBoneMat);

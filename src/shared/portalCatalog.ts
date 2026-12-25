@@ -34,6 +34,11 @@ import {
   IRONFIST_TREASURE_CHESTS,
   IRONFIST_WORLD_BOUNDS,
 } from './ironfistCamp.ts';
+import {
+  ICE_MONSTERS,
+  ICE_QUESTS,
+  isIceContinentZone,
+} from './iceContinent.ts';
 import { isItemAllowedInNpcShop, isItemBlockedFromShop } from './shopPolicy.ts';
 import { WORLD_TREASURE_CHESTS } from './worldGrid.ts';
 
@@ -75,6 +80,7 @@ export function formatVocationsLabel(allowedVocations?: VocationId[]): string {
 
 export type PortalRegionFilterId =
   | 'all'
+  | 'ice_continent'
   | 'forgotten_cathedral'
   | 'ironfist_camp'
   | 'underworld_caves'
@@ -127,6 +133,15 @@ export function getMonsterRegionInfo(monsterId: string, zoneFallback?: ZoneId): 
   }
   const tpl = MONSTER_TEMPLATES[monsterId];
   const zone = tpl?.zone ?? zoneFallback ?? 'eldoria';
+  if (monsterId in ICE_MONSTERS || isIceContinentZone(zone)) {
+    return {
+      filterId: 'ice_continent',
+      label: ZONES[zone]?.name || 'Premium Ice Continent',
+      floorLabel: zone === 'rimepeak_caverns' ? 'Rimepeak Caverns (Floors -1 to -3 · Lv. 90–120)' : 'Premium Ice Continent (Lv. 8–150)',
+      isSurface: zone !== 'rimepeak_caverns',
+      locationPath: '/world',
+    };
+  }
 
   if (monsterId in EGYPT_CAVE_MONSTERS) {
     return {
@@ -403,6 +418,7 @@ export function getItemObtainability(itemId: string): ItemObtainabilityInfo {
   };
 }
 
+const ICE_QUEST_IDS = new Set(ICE_QUESTS.map((q) => q.id));
 export function getQuestRegionInfo(quest: QuestDef): {
   filterKey: PortalRegionFilterId;
   label: string;
@@ -420,6 +436,13 @@ export function getQuestRegionInfo(quest: QuestDef): {
       filterKey: 'ironfist_camp',
       label: 'The Ironfist Giant Camp',
       locationPath: '/locations/ironfist-camp',
+    };
+  }
+  if (ICE_QUEST_IDS.has(quest.id) || isIceContinentZone(quest.zone)) {
+    return {
+      filterKey: 'ice_continent',
+      label: ZONES[quest.zone]?.name || 'Premium Ice Continent',
+      locationPath: '/world',
     };
   }
   if (quest.zone === 'egypt' || quest.zone === 'north_desert') {

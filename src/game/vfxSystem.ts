@@ -670,6 +670,52 @@ interface LightSlot {
   followProjIdx: number;
 }
 
+interface DecalSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  elapsed: number;
+  duration: number;
+  baseOpacity: number;
+  targetScale: number;
+}
+
+interface WaveSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  originX: number;
+  originZ: number;
+  dirX: number;
+  dirZ: number;
+  groundY: number;
+  range: number;
+  elapsed: number;
+  duration: number;
+  baseScale: number;
+  baseOpacity: number;
+}
+
+interface LightningSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  elapsed: number;
+  duration: number;
+  baseOpacity: number;
+}
+
+interface SmokeSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  elapsed: number;
+  duration: number;
+  startScale: number;
+  shade: number;
+}
+
 const MAX_PARTICLES_PER_BUCKET_HIGH = 64;
 const MAX_PARTICLES_TOTAL_HIGH = 128;
 const MAX_PARTICLES_TOTAL_LOW = 36;
@@ -683,6 +729,14 @@ const MAX_BEAMS_HIGH = 36;
 const MAX_BEAMS_LOW = 14;
 const MAX_CAST_GLOWS_HIGH = 16;
 const MAX_CAST_GLOWS_LOW = 6;
+const MAX_DECALS_HIGH = 22;
+const MAX_DECALS_LOW = 8;
+const MAX_WAVES_HIGH = 10;
+const MAX_WAVES_LOW = 4;
+const MAX_LIGHTNING_HIGH = 6;
+const MAX_LIGHTNING_LOW = 3;
+const MAX_SMOKE_HIGH = 32;
+const MAX_SMOKE_LOW = 10;
 
 // Pre-allocated scratch helpers (zero per-frame allocations)
 const _dummyObj = new THREE.Object3D();
@@ -723,6 +777,84 @@ function createVfxAlphaTexture(size: number, draw: (ctx: CanvasRenderingContext2
   return tex;
 }
 
+function createLightningBoltGeo(): THREE.BufferGeometry {
+  // Single compact vertical jagged ribbon cross-pair (~36 tris) for crisp 3D lightning read from any angle
+  const segs = 7;
+  const height = 7.4;
+  const offsets: Array<[number, number]> = [
+    [0, 0],
+    [0.34, -0.18],
+    [-0.28, 0.22],
+    [0.42, 0.12],
+    [-0.24, -0.2],
+    [0.18, 0.15],
+    [-0.1, -0.06],
+    [0, 0],
+  ];
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const width = 0.22;
+  for (let i = 0; i < segs; i++) {
+    const y0 = (i / segs) * height;
+    const y1 = ((i + 1) / segs) * height;
+    const [x0, z0] = offsets[i];
+    const [x1, z1] = offsets[i + 1];
+    const w0 = width * (0.55 + (i / segs) * 0.55);
+    const w1 = width * (0.55 + ((i + 1) / segs) * 0.55);
+    // X-facing quad
+    positions.push(
+      x0 - w0, y0, z0, x0 + w0, y0, z0, x1 + w1, y1, z1,
+      x0 - w0, y0, z0, x1 + w1, y1, z1, x1 - w1, y1, z1
+    );
+    uvs.push(0, i / segs, 1, i / segs, 1, (i + 1) / segs, 0, i / segs, 1, (i + 1) / segs, 0, (i + 1) / segs);
+    // Z-facing quad
+    positions.push(
+      x0, y0, z0 - w0, x0, y0, z0 + w0, x1, y1, z1 + w1,
+      x0, y0, z0 - w0, x1, y1, z1 + w1, x1, y1, z1 - w1
+    );
+    uvs.push(0, i / segs, 1, i / segs, 1, (i + 1) / segs, 0, i / segs, 1, (i + 1) / segs, 0, (i + 1) / segs);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function resolveElementDecalColor(element: DamageElement): { hex: number; opacity: number; duration: number } {
+  switch (element) {
+    case 'fire':
+      return { hex: 0x261810, opacity: 0.78, duration: 3.2 };
+    case 'ice':
+      return { hex: 0xbae6fd, opacity: 0.58, duration: 2.8 };
+    case 'earth':
+      return { hex: 0x2f7a2d, opacity: 0.64, duration: 3.0 };
+    case 'death':
+      return { hex: 0x2e1042, opacity: 0.72, duration: 3.0 };
+    case 'energy':
+      return { hex: 0x1e3a5f, opacity: 0.66, duration: 2.2 };
+    case 'holy':
+      return { hex: 0xfde047, opacity: 0.52, duration: 2.4 };
+    default:
+      return { hex: 0x1f2937, opacity: 0.44, duration: 1.8 };
+  }
+}
+
+export function isWaveSpellId(spellId: string | undefined): boolean {
+  if (!spellId) return false;
+  return (
+    spellId === 'exevo_flam_hur' ||
+    spellId === 'exevo_frigo_hur' ||
+    spellId === 'exevo_tera_hur' ||
+    spellId === 'exevo_mas_flam' ||
+    spellId === 'exevo_mas_frigo' ||
+    spellId === 'exevo_mas_san' ||
+    spellId === 'exevo_vis_lux' ||
+    spellId === 'exevo_gran_mas_flam' ||
+    spellId === 'exevo_gran_mas_tera'
+  );
+}
+
 export class CombatVfxSystem {
   private scene: THREE.Scene;
   private quality: EffectsQuality = 'high';
@@ -736,6 +868,8 @@ export class CombatVfxSystem {
   private arcaneSigilTex: THREE.CanvasTexture;
   private slashArcTex: THREE.CanvasTexture;
   private pillarGlowTex: THREE.CanvasTexture;
+  private decalBlastTex: THREE.CanvasTexture;
+  private waveFrontTex: THREE.CanvasTexture;
 
   // Shared static geometries (zero runtime allocations, disposed in dispose())
   private orbGeo = new THREE.SphereGeometry(0.23, 8, 8);
@@ -748,6 +882,10 @@ export class CombatVfxSystem {
   private pillarGeo = new THREE.CylinderGeometry(0.26, 0.56, 1.0, 8, 1, true);
   private spikeGeo = new THREE.ConeGeometry(0.28, 1.45, 5);
   private domeGeo = new THREE.IcosahedronGeometry(1.16, 1);
+  private decalGeo = new THREE.PlaneGeometry(2.2, 2.2);
+  private waveConeGeo = new THREE.RingGeometry(0.55, 1.65, 18, 1, -Math.PI * 0.36, Math.PI * 0.72);
+  private lightningGeo = createLightningBoltGeo();
+  private smokeGeo = new THREE.IcosahedronGeometry(0.32, 0);
 
   private emberGeo = new THREE.OctahedronGeometry(0.15, 0);
   private crystalGeo = new THREE.TetrahedronGeometry(0.19, 0);
@@ -756,20 +894,26 @@ export class CombatVfxSystem {
   private emberMat: THREE.MeshBasicMaterial;
   private crystalMat: THREE.MeshBasicMaterial;
   private wispMat: THREE.MeshBasicMaterial;
+  private smokeMat: THREE.MeshBasicMaterial;
 
   private emberInstMesh: THREE.InstancedMesh;
   private shardInstMesh: THREE.InstancedMesh;
   private wispInstMesh: THREE.InstancedMesh;
+  private smokeInstMesh: THREE.InstancedMesh;
 
   // Fixed pre-allocated slots (no per-frame heap allocations)
   private emberSlots: ParticleSlot[] = [];
   private shardSlots: ParticleSlot[] = [];
   private wispSlots: ParticleSlot[] = [];
+  private smokeSlots: SmokeSlot[] = [];
 
   private projSlots: ProjectileSlot[] = [];
   private ringSlots: RingSlot[] = [];
   private castGlowSlots: CastGlowSlot[] = [];
   private beamSlots: BeamSlot[] = [];
+  private decalSlots: DecalSlot[] = [];
+  private waveSlots: WaveSlot[] = [];
+  private lightningSlots: LightningSlot[] = [];
   private lightSlots: LightSlot[] = [];
   private lightsDisabled: boolean;
 
@@ -864,6 +1008,38 @@ export class CombatVfxSystem {
       ctx.fillRect(s * 0.54, 0, s * 0.14, s);
     });
 
+    this.decalBlastTex = createVfxAlphaTexture(128, (ctx, s) => {
+      const c = s * 0.5;
+      const g = ctx.createRadialGradient(c, c, s * 0.04, c, c, s * 0.48);
+      g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.68)');
+      g.addColorStop(0.84, 'rgba(255,255,255,0.22)');
+      g.addColorStop(1.0, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+      // Irregular radial fissures for scorch / frost / acid crack readability
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2.2;
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.18;
+        ctx.beginPath();
+        ctx.moveTo(c + Math.cos(a) * s * 0.08, c + Math.sin(a) * s * 0.08);
+        ctx.lineTo(c + Math.cos(a + 0.12) * s * 0.28, c + Math.sin(a + 0.12) * s * 0.28);
+        ctx.lineTo(c + Math.cos(a - 0.06) * s * 0.44, c + Math.sin(a - 0.06) * s * 0.44);
+        ctx.stroke();
+      }
+    });
+
+    this.waveFrontTex = createVfxAlphaTexture(64, (ctx, s) => {
+      const g = ctx.createLinearGradient(0, 0, s, 0);
+      g.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+      g.addColorStop(0.35, 'rgba(255,255,255,0.42)');
+      g.addColorStop(0.75, 'rgba(255,255,255,0.96)');
+      g.addColorStop(1.0, 'rgba(255,255,255,0.18)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+    });
+
     const makeInstMat = () =>
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -877,12 +1053,20 @@ export class CombatVfxSystem {
     this.emberMat = makeInstMat();
     this.crystalMat = makeInstMat();
     this.wispMat = makeInstMat();
+    this.smokeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+    });
 
     this.emberInstMesh = new THREE.InstancedMesh(this.emberGeo, this.emberMat, MAX_PARTICLES_PER_BUCKET_HIGH);
     this.shardInstMesh = new THREE.InstancedMesh(this.crystalGeo, this.crystalMat, MAX_PARTICLES_PER_BUCKET_HIGH);
     this.wispInstMesh = new THREE.InstancedMesh(this.wispGeo, this.wispMat, MAX_PARTICLES_PER_BUCKET_HIGH);
+    this.smokeInstMesh = new THREE.InstancedMesh(this.smokeGeo, this.smokeMat, MAX_SMOKE_HIGH);
 
-    for (const im of [this.emberInstMesh, this.shardInstMesh, this.wispInstMesh]) {
+    for (const im of [this.emberInstMesh, this.shardInstMesh, this.wispInstMesh, this.smokeInstMesh]) {
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.setMatrixAt(0, _identityMat);
       im.setColorAt(0, _whiteColor);
@@ -1074,6 +1258,107 @@ export class CombatVfxSystem {
       });
     }
 
+    // Pre-warm pooled ground elemental decals (scorch / frost / acid / void / storm)
+    for (let i = 0; i < MAX_DECALS_HIGH; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x261810,
+        map: this.decalBlastTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const mesh = new THREE.Mesh(this.decalGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.decalSlots.push({
+        active: false,
+        mesh,
+        elapsed: 0,
+        duration: 2.8,
+        baseOpacity: 0.72,
+        targetScale: 1.0,
+      });
+    }
+
+    // Pre-warm directional wave cones (flame wave, ice wave, venom wave, holy wave)
+    for (let i = 0; i < MAX_WAVES_HIGH; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        map: this.waveFrontTex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.waveConeGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.waveSlots.push({
+        active: false,
+        mesh,
+        originX: 0,
+        originZ: 0,
+        dirX: 0,
+        dirZ: 1,
+        groundY: 0,
+        range: 4,
+        elapsed: 0,
+        duration: 0.44,
+        baseScale: 1.1,
+        baseOpacity: 0.85,
+      });
+    }
+
+    // Pre-warm vertical jagged 3D lightning bolts
+    for (let i = 0; i < MAX_LIGHTNING_HIGH; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xbae6fd,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.lightningGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.lightningSlots.push({
+        active: false,
+        mesh,
+        elapsed: 0,
+        duration: 0.24,
+        baseOpacity: 0.96,
+      });
+    }
+
+    // Pre-warm charcoal rising smoke slots (for fire/explosion contrast)
+    for (let i = 0; i < MAX_SMOKE_HIGH; i++) {
+      this.smokeSlots.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        elapsed: 0,
+        duration: 0.9,
+        startScale: 0.65,
+        shade: 0.22,
+      });
+    }
+
     // Pre-warm hard-capped dynamic FX PointLight (at most 1; skipped cleanly in software/weak/low mode so NUM_POINT_LIGHTS stays 0)
     if (!this.lightsDisabled && this.quality !== 'low') {
       for (let i = 0; i < MAX_LIGHTS_HIGH; i++) {
@@ -1206,6 +1491,20 @@ export class CombatVfxSystem {
       this.beamSlots[i].active = false;
       this.beamSlots[i].mesh.visible = false;
     }
+    for (let i = 0; i < this.decalSlots.length; i++) {
+      this.decalSlots[i].active = false;
+      this.decalSlots[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.waveSlots.length; i++) {
+      this.waveSlots[i].active = false;
+      this.waveSlots[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.lightningSlots.length; i++) {
+      this.lightningSlots[i].active = false;
+      this.lightningSlots[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.smokeSlots.length; i++) this.smokeSlots[i].active = false;
+    this.smokeInstMesh.count = 0;
     for (let i = 0; i < this.lightSlots.length; i++) {
       this.lightSlots[i].active = false;
       this.lightSlots[i].light.intensity = 0;
@@ -1823,6 +2122,155 @@ export class CombatVfxSystem {
     }
   }
 
+  /** Spawns a readable ground telegraph ring before AoE/wave impacts arrive. */
+  public spawnTelegraphRing(
+    x: number,
+    groundY: number,
+    z: number,
+    colorHex: number,
+    radius: number,
+    duration = 0.28
+  ) {
+    if (!this.enabled) return;
+    this.spawnRing(x, groundY + 0.12, z, colorHex, Math.max(1.2, radius * 0.92), duration, Math.max(1.1, radius * 0.88), 0.78);
+  }
+
+  /** Spawns a ground elemental decal (scorch mark, frost patch, acid puddle, void stain, storm burn). */
+  public spawnGroundDecal(
+    x: number,
+    groundY: number,
+    z: number,
+    element: DamageElement,
+    scale = 1.0
+  ) {
+    if (!this.enabled || element === 'heal' || element === 'physical') return;
+    const maxCap = this.quality === 'low' ? MAX_DECALS_LOW : MAX_DECALS_HIGH;
+    let slot: DecalSlot | null = null;
+    let oldestIdx = 0;
+    let oldestElapsed = -1;
+    let activeCount = 0;
+    for (let i = 0; i < this.decalSlots.length; i++) {
+      const d = this.decalSlots[i];
+      if (d.active) {
+        activeCount++;
+        if (d.elapsed > oldestElapsed) {
+          oldestElapsed = d.elapsed;
+          oldestIdx = i;
+        }
+      } else if (!slot) {
+        slot = d;
+      }
+    }
+    if (!slot || activeCount >= maxCap) {
+      slot = this.decalSlots[oldestIdx];
+    }
+    const spec = resolveElementDecalColor(element);
+    slot.active = true;
+    slot.elapsed = 0;
+    slot.duration = spec.duration;
+    slot.baseOpacity = spec.opacity;
+    slot.targetScale = Math.max(0.65, Math.min(2.6, scale));
+    slot.mesh.position.set(x, groundY + 0.05, z);
+    slot.mesh.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI * 2);
+    slot.mesh.scale.set(slot.targetScale * 0.75, slot.targetScale * 0.75, 1);
+    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+    mat.color.setHex(spec.hex);
+    mat.opacity = spec.opacity;
+    slot.mesh.visible = true;
+  }
+
+  /** Spawns a sweeping directional 3D elemental wave front along cast yaw. */
+  public spawnWaveFront(
+    fromX: number,
+    groundY: number,
+    fromZ: number,
+    aimYaw: number,
+    element: DamageElement,
+    range = 4.6
+  ) {
+    if (!this.enabled) return;
+    const maxCap = this.quality === 'low' ? MAX_WAVES_LOW : MAX_WAVES_HIGH;
+    let slot: WaveSlot | null = null;
+    let activeCount = 0;
+    for (let i = 0; i < this.waveSlots.length; i++) {
+      if (this.waveSlots[i].active) activeCount++;
+      else if (!slot) slot = this.waveSlots[i];
+    }
+    if (!slot || activeCount >= maxCap) return;
+    const look = resolveSpellVfxLook(undefined, element);
+    slot.active = true;
+    slot.originX = fromX;
+    slot.originZ = fromZ;
+    slot.dirX = Math.sin(aimYaw);
+    slot.dirZ = Math.cos(aimYaw);
+    slot.groundY = groundY;
+    slot.range = Math.max(2.6, Math.min(8.5, range));
+    slot.elapsed = 0;
+    slot.duration = 0.42;
+    slot.baseScale = Math.max(1.05, range * 0.42);
+    slot.baseOpacity = 0.88;
+    slot.mesh.position.set(fromX + slot.dirX * 0.5, groundY + 0.58, fromZ + slot.dirZ * 0.5);
+    // Align ring arc opening with cast direction in XZ plane
+    slot.mesh.rotation.set(-Math.PI / 2, 0, aimYaw - Math.PI * 0.5);
+    slot.mesh.scale.setScalar(slot.baseScale * 0.55);
+    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+    mat.color.setHex(look.primaryColor);
+    mat.opacity = slot.baseOpacity;
+    slot.mesh.visible = true;
+  }
+
+  /** Spawns a crisp vertical jagged 3D lightning bolt strike from above. */
+  public spawnLightningBolt(x: number, groundY: number, z: number, colorHex = 0xbae6fd) {
+    if (!this.enabled) return;
+    const maxCap = this.quality === 'low' ? MAX_LIGHTNING_LOW : MAX_LIGHTNING_HIGH;
+    let slot: LightningSlot | null = null;
+    let activeCount = 0;
+    for (let i = 0; i < this.lightningSlots.length; i++) {
+      if (this.lightningSlots[i].active) activeCount++;
+      else if (!slot) slot = this.lightningSlots[i];
+    }
+    if (!slot || activeCount >= maxCap) return;
+    slot.active = true;
+    slot.elapsed = 0;
+    slot.duration = 0.24;
+    slot.baseOpacity = 0.96;
+    slot.mesh.position.set(x, groundY + 0.05, z);
+    slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.14);
+    slot.mesh.scale.set(1 + Math.random() * 0.4, 1.0, 1 + Math.random() * 0.4);
+    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+    mat.color.setHex(colorHex);
+    mat.opacity = slot.baseOpacity;
+    slot.mesh.visible = true;
+  }
+
+  /** Emits dark rising charcoal smoke puffs for bold fire/explosion contrast. */
+  public spawnSmokePlume(x: number, groundY: number, z: number, count: number, scale = 0.72) {
+    if (!this.enabled) return;
+    const cap = this.quality === 'low' ? MAX_SMOKE_LOW : MAX_SMOKE_HIGH;
+    let activeNow = 0;
+    for (let i = 0; i < this.smokeSlots.length; i++) if (this.smokeSlots[i].active) activeNow++;
+    const toSpawn = Math.min(count, Math.max(0, cap - activeNow));
+    let spawned = 0;
+    for (let i = 0; i < this.smokeSlots.length && spawned < toSpawn; i++) {
+      const s = this.smokeSlots[i];
+      if (s.active) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.45 + Math.random() * 1.1;
+      s.active = true;
+      s.x = x + Math.cos(ang) * 0.28;
+      s.y = groundY + 0.35 + Math.random() * 0.3;
+      s.z = z + Math.sin(ang) * 0.28;
+      s.vx = Math.cos(ang) * spd;
+      s.vy = 1.15 + Math.random() * 1.25;
+      s.vz = Math.sin(ang) * spd;
+      s.elapsed = 0;
+      s.duration = 0.72 + Math.random() * 0.45;
+      s.startScale = scale * (0.75 + Math.random() * 0.5);
+      s.shade = 0.14 + Math.random() * 0.16;
+      spawned++;
+    }
+  }
+
   public spawnImpactBurst(fx: CombatEffectEvent, toGroundY: number, toY: number, aimYaw: number) {
     if (!this.enabled) return;
     const look = resolveSpellVfxLook(fx.spellId, fx.element);
@@ -1932,6 +2380,16 @@ export class CombatVfxSystem {
         radius > 5 ? 5.2 : 3.8,
         radius > 5 ? 1.15 : 0.95
       );
+      this.spawnGroundDecal(fx.toX, toGroundY, fx.toZ, fx.element, Math.max(1.15, radius * 0.42));
+      if (fx.element === 'fire' || fx.element === 'death') {
+        this.spawnSmokePlume(fx.toX, toGroundY, fx.toZ, this.quality === 'low' ? 3 : 7, radius > 5 ? 1.1 : 0.82);
+      }
+      if (fx.element === 'energy') {
+        this.spawnLightningBolt(fx.toX, toGroundY, fx.toZ, 0xe0f2fe);
+      }
+      if (isWaveSpellId(fx.spellId) || fx.element === 'fire' || fx.element === 'ice' || fx.element === 'earth') {
+        this.spawnWaveFront(fx.fromX, toGroundY, fx.fromZ, aimYaw, fx.element, Math.max(3.6, radius * 0.95));
+      }
       this.acquireLight(fx.toX, toGroundY + 1.8, fx.toZ, colorHex, look.lightIntensity, look.lightDistance, 0.48);
       return;
     }
@@ -2037,6 +2495,16 @@ export class CombatVfxSystem {
       critMult,
       aimYaw
     );
+
+    if (fx.element === 'fire' || fx.element === 'ice' || fx.element === 'earth' || fx.element === 'death' || fx.element === 'energy') {
+      this.spawnGroundDecal(fx.toX, toGroundY, fx.toZ, fx.element, fx.isCrit ? 1.15 : 0.78);
+    }
+    if (fx.element === 'fire') {
+      this.spawnSmokePlume(fx.toX, toGroundY, fx.toZ, this.quality === 'low' ? 2 : 4, fx.isCrit ? 0.85 : 0.62);
+    }
+    if (fx.element === 'energy' && (fx.spellId || fx.isCrit)) {
+      this.spawnLightningBolt(fx.toX, toGroundY, fx.toZ, fx.isCrit ? 0xfef08a : 0xbae6fd);
+    }
 
     if (fx.spellId || fx.isCrit || fx.element !== 'physical') {
       this.acquireLight(
@@ -2207,10 +2675,93 @@ export class CombatVfxSystem {
       }
     }
 
+    // 5b. Update Ground Elemental Decals
+    for (let i = 0; i < this.decalSlots.length; i++) {
+      const d = this.decalSlots[i];
+      if (!d.active) continue;
+      d.elapsed += dt;
+      const t = Math.min(1, d.elapsed / d.duration);
+      const grow = Math.min(1, t * 5.0);
+      const sc = d.targetScale * (0.75 + grow * 0.25);
+      d.mesh.scale.set(sc, sc, 1);
+      const fade = t > 0.45 ? 1 - (t - 0.45) / 0.55 : 1;
+      (d.mesh.material as THREE.MeshBasicMaterial).opacity = d.baseOpacity * fade;
+      if (t >= 1) {
+        d.active = false;
+        d.mesh.visible = false;
+      }
+    }
+
+    // 5c. Update Directional Wave Cones
+    for (let i = 0; i < this.waveSlots.length; i++) {
+      const w = this.waveSlots[i];
+      if (!w.active) continue;
+      w.elapsed += dt;
+      const t = Math.min(1, w.elapsed / w.duration);
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const dist = 0.5 + easeOut * w.range * 0.72;
+      w.mesh.position.set(w.originX + w.dirX * dist, w.groundY + 0.58 + easeOut * 0.14, w.originZ + w.dirZ * dist);
+      w.mesh.scale.setScalar(w.baseScale * (0.55 + easeOut * 0.95));
+      (w.mesh.material as THREE.MeshBasicMaterial).opacity = w.baseOpacity * (1 - t);
+      if (t >= 1) {
+        w.active = false;
+        w.mesh.visible = false;
+      }
+    }
+
+    // 5d. Update Jagged 3D Lightning Bolts
+    for (let i = 0; i < this.lightningSlots.length; i++) {
+      const l = this.lightningSlots[i];
+      if (!l.active) continue;
+      l.elapsed += dt;
+      const t = Math.min(1, l.elapsed / l.duration);
+      const flicker = Math.sin(l.elapsed * 95) > 0 ? 1.0 : 0.45;
+      (l.mesh.material as THREE.MeshBasicMaterial).opacity = l.baseOpacity * (1 - t) * flicker;
+      l.mesh.scale.x = 1.0 + t * 0.45;
+      l.mesh.scale.z = 1.0 + t * 0.45;
+      if (t >= 1) {
+        l.active = false;
+        l.mesh.visible = false;
+      }
+    }
+
     // 6. Update Instanced Particle Buckets (zero draw-call bloat, zero heap allocations)
     this.updateParticleBucket(this.emberSlots, this.emberInstMesh, dt);
     this.updateParticleBucket(this.shardSlots, this.shardInstMesh, dt);
     this.updateParticleBucket(this.wispSlots, this.wispInstMesh, dt);
+
+    // 6b. Update Charcoal Smoke Plumes
+    let smokeCount = 0;
+    for (let i = 0; i < this.smokeSlots.length; i++) {
+      const s = this.smokeSlots[i];
+      if (!s.active) continue;
+      s.elapsed += dt;
+      const t = s.elapsed / s.duration;
+      if (t >= 1) {
+        s.active = false;
+        continue;
+      }
+      s.vx *= Math.exp(-1.5 * dt);
+      s.vz *= Math.exp(-1.5 * dt);
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      const sc = s.startScale * (0.65 + t * 1.35) * (1 - t * 0.35);
+      _dummyObj.position.set(s.x, s.y, s.z);
+      _dummyObj.rotation.set(s.elapsed * 1.2, s.elapsed * 0.8, 0);
+      _dummyObj.scale.setScalar(Math.max(0.05, sc));
+      _dummyObj.updateMatrix();
+      this.smokeInstMesh.setMatrixAt(smokeCount, _dummyObj.matrix);
+      const lum = s.shade * (1 - t * 0.4);
+      _tmpColor.setRGB(lum, lum * 0.96, lum * 0.92);
+      this.smokeInstMesh.setColorAt(smokeCount, _tmpColor);
+      smokeCount++;
+    }
+    this.smokeInstMesh.count = smokeCount;
+    if (smokeCount > 0) {
+      this.smokeInstMesh.instanceMatrix.needsUpdate = true;
+      if (this.smokeInstMesh.instanceColor) this.smokeInstMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   private updateParticleBucket(slots: ParticleSlot[], instMesh: THREE.InstancedMesh, dt: number) {
@@ -2298,6 +2849,28 @@ export class CombatVfxSystem {
     }
     this.beamSlots.length = 0;
 
+    for (const ds of this.decalSlots) {
+      this.scene.remove(ds.mesh);
+      (ds.mesh.material as THREE.Material).dispose();
+    }
+    this.decalSlots.length = 0;
+
+    for (const ws of this.waveSlots) {
+      this.scene.remove(ws.mesh);
+      (ws.mesh.material as THREE.Material).dispose();
+    }
+    this.waveSlots.length = 0;
+
+    for (const ls of this.lightningSlots) {
+      this.scene.remove(ls.mesh);
+      (ls.mesh.material as THREE.Material).dispose();
+    }
+    this.lightningSlots.length = 0;
+
+    this.scene.remove(this.smokeInstMesh);
+    this.smokeInstMesh.dispose();
+    this.smokeMat.dispose();
+
     for (const ls of this.lightSlots) {
       this.scene.remove(ls.light);
       ls.light.dispose();
@@ -2314,6 +2887,10 @@ export class CombatVfxSystem {
     this.pillarGeo.dispose();
     this.spikeGeo.dispose();
     this.domeGeo.dispose();
+    this.decalGeo.dispose();
+    this.waveConeGeo.dispose();
+    this.lightningGeo.dispose();
+    this.smokeGeo.dispose();
     this.emberGeo.dispose();
     this.crystalGeo.dispose();
     this.wispGeo.dispose();
@@ -2322,5 +2899,7 @@ export class CombatVfxSystem {
     this.arcaneSigilTex.dispose();
     this.slashArcTex.dispose();
     this.pillarGlowTex.dispose();
+    this.decalBlastTex.dispose();
+    this.waveFrontTex.dispose();
   }
 }

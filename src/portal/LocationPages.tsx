@@ -1,5 +1,5 @@
-import React from 'react';
-import { ChevronRight, Compass, Lock, MapPin, Shield, Skull, Sparkles, Swords } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronRight, Compass, Expand, Lock, MapPin, Skull, Sparkles, Swords } from 'lucide-react';
 import { ITEMS, RARITY_COLORS } from '../shared/gameData';
 import {
   CATHEDRAL_FLOOR_STAGES,
@@ -11,19 +11,36 @@ import {
   getItemObtainability,
   getMonsterCombatProfile,
 } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import { ItemIcon } from '../components/ItemIcon';
 import { MonsterPortrait } from '../components/MonsterPortrait';
-import { PORTAL_MEDIA } from './mediaLibrary';
+import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
 import {
   ArtworkFrame,
   DungeonCrossSectionSvg,
   SurfaceCampMapPlateSvg,
 } from './PortalArtwork';
+import { MediaLightbox } from './MediaLightbox';
 
 interface LocationPageProps {
   onNavigate: (path: string) => void;
   onPlayNow: () => void;
 }
+
+const CATHEDRAL_LIGHTBOX_GALLERY: PortalMediaAsset[] = [
+  PORTAL_MEDIA.cathedralExterior,
+  PORTAL_MEDIA.cathedralSanctum,
+  PORTAL_MEDIA.archConfessorVespera,
+];
+
+const IRONFIST_LIGHTBOX_GALLERY: PortalMediaAsset[] = [
+  PORTAL_MEDIA.screenshotIronfistGate,
+  PORTAL_MEDIA.screenshotIronfistCentral,
+  PORTAL_MEDIA.screenshotIronfistForge,
+  PORTAL_MEDIA.screenshotIronfistStronghold,
+  PORTAL_MEDIA.ironfistPanorama,
+  PORTAL_MEDIA.ironfistWarlord,
+];
 
 export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
   onNavigate,
@@ -31,6 +48,13 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
 }) => {
   const { entry, seals, passages, chests, npcs, monsters, items, quests } =
     CATHEDRAL_SUMMARY_DATA;
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const breadcrumbs = getBreadcrumbTrail('/locations/forgotten-cathedral');
+
+  const openCathedralLightbox = (assetId: string) => {
+    const idx = CATHEDRAL_LIGHTBOX_GALLERY.findIndex((item) => item.id === assetId);
+    if (idx >= 0) setLightboxIndex(idx);
+  };
 
   return (
     <div>
@@ -48,11 +72,29 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
               imgClassName="object-cover object-center"
             />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-t from-[#090c12] via-[#090c12]/72 to-[#090c12]/30" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#090c12]/92 via-[#090c12]/50 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080b11] via-[#080b11]/72 to-[#080b11]/30" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#080b11]/92 via-[#080b11]/50 to-transparent" />
 
           <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
             <div className="max-w-2xl space-y-4">
+              <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+                {breadcrumbs.map((crumb, idx) => (
+                  <React.Fragment key={`${crumb.label}-${idx}`}>
+                    {idx > 0 && <ChevronRight className="h-3 w-3 text-slate-500" aria-hidden="true" />}
+                    {crumb.path ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(crumb.path!)}
+                        className="hover:text-[#f6d365] transition-colors"
+                      >
+                        {crumb.label}
+                      </button>
+                    ) : (
+                      <span className="text-[#f6d365] font-medium">{crumb.label}</span>
+                    )}
+                  </React.Fragment>
+                ))}
+              </nav>
               <p className="text-xs font-medium text-[#d6c299]">
                 Darkwood Forest Subterranean Dungeon · Floors 0 to -5 · Recommended Lv. 20–108
               </p>
@@ -88,7 +130,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
         </div>
 
         {/* Key Dungeon Metrics */}
-        <div className="bg-[#0d1118] border-t border-slate-800/80">
+        <div className="bg-[#0b0f17] border-t border-slate-800/80">
           <div className="mx-auto grid max-w-7xl grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 px-4 sm:px-6 lg:px-8">
             <div className="py-4 lg:pr-6">
               <div className="text-xs text-slate-400">Playable Subterranean Floors</div>
@@ -96,17 +138,17 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
             </div>
             <div className="py-4 pl-4 lg:px-6">
               <div className="text-xs text-slate-400">Surface Courtyard Entry</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">X:{entry.x} · Z:{entry.z}</div>
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">X:{entry.x} · Z:{entry.z}</div>
             </div>
             <div className="py-4 lg:px-6">
               <div className="text-xs text-slate-400">Ritual Seals &amp; Secret Walls</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {seals.length} Seals · {passages.length - seals.length} Walls
               </div>
             </div>
             <div className="py-4 pl-4 lg:pl-6">
               <div className="text-xs text-slate-400">Bestiary &amp; Coffers</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {monsters.length} Foes · {chests.length} Chests
               </div>
             </div>
@@ -117,7 +159,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
       <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 space-y-14">
         {/* Vertical Descent & Architecture */}
         <section className="space-y-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Vertical Architecture</p>
               <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
@@ -132,18 +174,28 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
           <div className="grid gap-8 lg:grid-cols-12 items-start">
             <div className="lg:col-span-6 space-y-4">
               <DungeonCrossSectionSvg />
-              <ArtworkFrame
-                src={PORTAL_MEDIA.cathedralSanctum.src}
-                alt={PORTAL_MEDIA.cathedralSanctum.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[16/9]"
-                className="rounded-xl border border-slate-800"
-              />
+              <button
+                type="button"
+                onClick={() => openCathedralLightbox('cathedralSanctum')}
+                aria-label="Inspect Corrupted Sanctuary artwork fullscreen"
+                className="group relative block w-full overflow-hidden rounded-xl border border-slate-800 text-left"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.cathedralSanctum.src}
+                  alt={PORTAL_MEDIA.cathedralSanctum.alt}
+                  mediaType="concept"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[16/9]"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
             </div>
 
-            <div className="lg:col-span-6 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#0e131d] px-5 py-2">
+            <div className="lg:col-span-6 divide-y divide-slate-800/80 rounded-xl er-surface px-5 py-2">
               {CATHEDRAL_FLOOR_STAGES.map((stage) => (
                 <div key={stage.floor} className="py-4 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
@@ -162,7 +214,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
 
         {/* Boss Spotlight & Seal Progression */}
         <section className="space-y-6">
-          <div className="border-b border-slate-800 pb-4">
+          <div className="er-rule pb-4">
             <p className="text-xs font-medium text-[#c5a059]">Ritual Seals &amp; Boss Encounter</p>
             <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
               Four Ancient Seals &amp; Arch-Confessor Vespera
@@ -170,19 +222,29 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
           </div>
 
           <div className="grid gap-8 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-5 overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]">
-              <ArtworkFrame
-                src={PORTAL_MEDIA.archConfessorVespera.src}
-                alt={PORTAL_MEDIA.archConfessorVespera.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[3/4] lg:aspect-auto lg:h-full"
-                imgClassName="object-cover object-top"
-              />
+            <div className="lg:col-span-5 overflow-hidden rounded-xl er-surface">
+              <button
+                type="button"
+                onClick={() => openCathedralLightbox('archConfessorVespera')}
+                aria-label="Inspect Arch-Confessor Vespera portrait fullscreen"
+                className="group relative block h-full w-full text-left"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.archConfessorVespera.src}
+                  alt={PORTAL_MEDIA.archConfessorVespera.alt}
+                  mediaType="concept"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[3/4] lg:aspect-auto lg:h-full"
+                  imgClassName="object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
             </div>
 
-            <div className="lg:col-span-7 flex flex-col justify-between gap-5 rounded-xl border border-slate-800 bg-[#0e131d] p-6">
+            <div className="lg:col-span-7 flex flex-col justify-between gap-5 rounded-xl er-surface p-6">
               <div className="space-y-4">
                 <div className="flex items-center gap-2 text-xs text-rose-300 font-medium">
                   <Skull className="h-4 w-4 shrink-0" />
@@ -223,7 +285,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
 
         {/* Cathedral Monsters */}
         <section className="space-y-6">
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Bestiary Roster ({monsters.length} Species)</p>
               <h2 className="mt-0.5 font-display text-2xl font-bold text-[#fff7e6]">
@@ -245,7 +307,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
               return (
                 <article
                   key={m.id}
-                  className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex items-start gap-3.5"
+                  className="rounded-xl er-surface p-4 flex items-start gap-3.5"
                 >
                   <MonsterPortrait monsterId={m.id} size={64} />
                   <div className="min-w-0 flex-1 space-y-1">
@@ -273,7 +335,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
 
         {/* Loot-Only Relics & Treasure Coffers */}
         <section className="space-y-6">
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Loot-Only Arsenal &amp; Vaults</p>
               <h2 className="mt-0.5 font-display text-2xl font-bold text-[#fff7e6]">
@@ -297,10 +359,10 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
               return (
                 <article
                   key={it.id}
-                  className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex flex-col justify-between gap-3"
+                  className="rounded-xl er-surface p-4 flex flex-col justify-between gap-3"
                 >
                   <div className="flex items-start gap-3">
-                    <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
+                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
                       <ItemIcon itemId={it.id} size={38} />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -350,7 +412,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
 
         {/* Cathedral Quests */}
         <section className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Expedition Dispatches</p>
               <h2 className="mt-0.5 font-display text-2xl font-bold text-[#fff7e6]">
@@ -370,7 +432,7 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
             {quests.map((q) => (
               <article
                 key={q.id}
-                className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-3"
+                className="rounded-xl er-surface p-5 space-y-3"
               >
                 <div className="text-xs text-[#c5a059] font-medium">
                   Lv.{q.minLevel}+ · Quest Giver: {q.giver}
@@ -390,6 +452,14 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
           </div>
         </section>
       </div>
+
+      <MediaLightbox
+        items={CATHEDRAL_LIGHTBOX_GALLERY}
+        activeIndex={lightboxIndex}
+        onChangeIndex={(idx) => setLightboxIndex(idx)}
+        onClose={() => setLightboxIndex(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };
@@ -410,12 +480,20 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
     quests,
   } = IRONFIST_SUMMARY_DATA;
 
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const breadcrumbs = getBreadcrumbTrail('/locations/ironfist-camp');
+
   const screenshots = [
     PORTAL_MEDIA.screenshotIronfistGate,
     PORTAL_MEDIA.screenshotIronfistCentral,
     PORTAL_MEDIA.screenshotIronfistForge,
     PORTAL_MEDIA.screenshotIronfistStronghold,
   ];
+
+  const openIronfistLightbox = (assetId: string) => {
+    const idx = IRONFIST_LIGHTBOX_GALLERY.findIndex((item) => item.id === assetId);
+    if (idx >= 0) setLightboxIndex(idx);
+  };
 
   return (
     <div>
@@ -433,11 +511,29 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
               imgClassName="object-cover object-center"
             />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-t from-[#090c12] via-[#090c12]/72 to-[#090c12]/25" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#090c12]/90 via-[#090c12]/48 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080b11] via-[#080b11]/72 to-[#080b11]/25" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#080b11]/90 via-[#080b11]/48 to-transparent" />
 
           <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
             <div className="max-w-2xl space-y-4">
+              <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+                {breadcrumbs.map((crumb, idx) => (
+                  <React.Fragment key={`${crumb.label}-${idx}`}>
+                    {idx > 0 && <ChevronRight className="h-3 w-3 text-slate-500" aria-hidden="true" />}
+                    {crumb.path ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(crumb.path!)}
+                        className="hover:text-[#f6d365] transition-colors"
+                      >
+                        {crumb.label}
+                      </button>
+                    ) : (
+                      <span className="text-[#f6d365] font-medium">{crumb.label}</span>
+                    )}
+                  </React.Fragment>
+                ))}
+              </nav>
               <p className="text-xs font-medium text-[#d6c299]">
                 100% Outdoor Surface Region · Floor 0 Highland Settlement · Lv. 20–40
               </p>
@@ -473,7 +569,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
         </div>
 
         {/* Metrics Strip */}
-        <div className="bg-[#0d1118] border-t border-slate-800/80">
+        <div className="bg-[#0b0f17] border-t border-slate-800/80">
           <div className="mx-auto grid max-w-7xl grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 px-4 sm:px-6 lg:px-8">
             <div className="py-4 lg:pr-6">
               <div className="text-xs text-slate-400">Elevation &amp; Biome</div>
@@ -483,17 +579,17 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
             </div>
             <div className="py-4 pl-4 lg:px-6">
               <div className="text-xs text-slate-400">Recommended Hunt Bracket</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">Lv. 20–40 (Boss Lv. 39)</div>
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">Lv. 20–40 (Boss Lv. 39)</div>
             </div>
             <div className="py-4 lg:px-6">
               <div className="text-xs text-slate-400">Camp Footprint &amp; Gate</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 X:{bounds.minX}–{bounds.maxX} · Entry {entry.x},{entry.z}
               </div>
             </div>
             <div className="py-4 pl-4 lg:pl-6">
               <div className="text-xs text-slate-400">Landmarks &amp; Rewards</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {landmarks.length} Waypoints · {chests.length} Chests
               </div>
             </div>
@@ -504,7 +600,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
       <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 space-y-14">
         {/* Authentic In-Game 3D Screenshots Showcase */}
         <section className="space-y-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Live 3D Engine Captures</p>
               <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
@@ -512,7 +608,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-400 max-w-md">
-              Captured directly inside the running Three.js world on Surface Floor 0—showing Quartermaster Bram&apos;s outpost, central bonfires, blazing giant forges, and the Warlord&apos;s ridge.
+              Captured directly inside the running Three.js world on Surface Floor 0. Click any frame to inspect full screen.
             </p>
           </div>
 
@@ -520,16 +616,27 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
             {screenshots.map((shot) => (
               <article
                 key={shot.id}
-                className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]"
+                className="overflow-hidden rounded-xl er-surface-interactive"
               >
-                <ArtworkFrame
-                  src={shot.src}
-                  alt={shot.alt}
-                  mediaType="screenshot"
-                  showMediaTag
-                  scrim
-                  aspectClass="aspect-[16/9]"
-                />
+                <button
+                  type="button"
+                  onClick={() => openIronfistLightbox(shot.id)}
+                  aria-label={`Inspect ${shot.title} fullscreen`}
+                  className="group relative block w-full text-left"
+                >
+                  <ArtworkFrame
+                    src={shot.src}
+                    alt={shot.alt}
+                    mediaType="screenshot"
+                    showMediaTag
+                    scrim
+                    aspectClass="aspect-[16/9]"
+                    imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                  <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                    <Expand className="h-3.5 w-3.5" />
+                  </span>
+                </button>
                 <div className="p-5 space-y-1.5">
                   <h3 className="font-display text-lg font-bold text-[#fff7e6]">{shot.title}</h3>
                   <p className="text-xs sm:text-sm text-[#b9b2a4] leading-relaxed">{shot.caption}</p>
@@ -541,7 +648,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
 
         {/* Tactical Map & Sub-zones */}
         <section className="space-y-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Surface Layout &amp; Routes</p>
               <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
@@ -567,7 +674,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-6 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#0e131d] px-5 py-2">
+            <div className="lg:col-span-6 divide-y divide-slate-800/80 rounded-xl er-surface px-5 py-2">
               {IRONFIST_SUBZONES.map((zone) => (
                 <div key={zone.id} className="py-4 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
@@ -584,7 +691,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
 
         {/* Warlord Boss Spotlight + Monsters */}
         <section className="space-y-6">
-          <div className="border-b border-slate-800 pb-4">
+          <div className="er-rule pb-4">
             <p className="text-xs font-medium text-[#c5a059]">Highland Threats &amp; Ridge Commander</p>
             <h2 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
               Ironfist Warlord &amp; Camp Bestiary ({monsters.length} Species)
@@ -592,16 +699,26 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
           </div>
 
           <div className="grid gap-8 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-5 overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]">
-              <ArtworkFrame
-                src={PORTAL_MEDIA.ironfistWarlord.src}
-                alt={PORTAL_MEDIA.ironfistWarlord.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[3/4] lg:aspect-auto lg:h-full"
-                imgClassName="object-cover object-top"
-              />
+            <div className="lg:col-span-5 overflow-hidden rounded-xl er-surface">
+              <button
+                type="button"
+                onClick={() => openIronfistLightbox('ironfistWarlord')}
+                aria-label="Inspect Ironfist Warlord portrait fullscreen"
+                className="group relative block h-full w-full text-left"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.ironfistWarlord.src}
+                  alt={PORTAL_MEDIA.ironfistWarlord.alt}
+                  mediaType="concept"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[3/4] lg:aspect-auto lg:h-full"
+                  imgClassName="object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
             </div>
 
             <div className="lg:col-span-7 grid gap-3.5 sm:grid-cols-2 content-start">
@@ -610,7 +727,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
                 return (
                   <article
                     key={m.id}
-                    className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex items-start gap-3"
+                    className="rounded-xl er-surface p-4 flex items-start gap-3"
                   >
                     <MonsterPortrait monsterId={m.id} size={58} />
                     <div className="min-w-0 flex-1 space-y-1">
@@ -638,7 +755,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
 
         {/* Loot-Only Gear & Outdoor Chests */}
         <section className="space-y-6">
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Forged Trophy Equipment</p>
               <h2 className="mt-0.5 font-display text-2xl font-bold text-[#fff7e6]">
@@ -662,10 +779,10 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
               return (
                 <article
                   key={it.id}
-                  className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex flex-col justify-between gap-3"
+                  className="rounded-xl er-surface p-4 flex flex-col justify-between gap-3"
                 >
                   <div className="flex items-start gap-3">
-                    <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
+                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
                       <ItemIcon itemId={it.id} size={38} />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -715,7 +832,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
 
         {/* Camp Landmarks & Quests */}
         <section className="space-y-6">
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-4">
             <div>
               <p className="text-xs font-medium text-[#c5a059]">Bram&apos;s Outpost Contracts</p>
               <h2 className="mt-0.5 font-display text-2xl font-bold text-[#fff7e6]">
@@ -735,7 +852,7 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
             {quests.map((q) => (
               <article
                 key={q.id}
-                className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 flex flex-col justify-between gap-3"
+                className="rounded-xl er-surface p-5 flex flex-col justify-between gap-3"
               >
                 <div className="space-y-2">
                   <div className="text-xs text-[#c5a059] font-medium">
@@ -774,6 +891,14 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
           </div>
         </section>
       </div>
+
+      <MediaLightbox
+        items={IRONFIST_LIGHTBOX_GALLERY}
+        activeIndex={lightboxIndex}
+        onChangeIndex={(idx) => setLightboxIndex(idx)}
+        onClose={() => setLightboxIndex(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

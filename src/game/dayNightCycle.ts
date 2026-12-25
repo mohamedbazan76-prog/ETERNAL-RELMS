@@ -329,6 +329,9 @@ export interface NightBrightnessProfile {
   caveSunIntensity: number;
   caveHemiIntensity: number;
   caveRimIntensity: number;
+  caveAmbientIntensity: number;
+  cavePlayerFillIntensity: number;
+  surfaceNightAmbientIntensity: number;
   /** Soft zero-PointLight player glow aura opacity (cave / night) */
   playerCaveGlowOpacity: number;
   playerNightGlowOpacity: number;
@@ -345,11 +348,14 @@ export const NIGHT_BRIGHTNESS_PROFILES: Record<NightBrightnessLevel, NightBright
     hemiGndTintLerp: 0.40,
     fogTintLerp: 0.56,
     skyTintLerp: 0.60,
-    caveSunIntensity: 0.52,
-    caveHemiIntensity: 0.78,
-    caveRimIntensity: 1.24,
-    playerCaveGlowOpacity: 0.22,
-    playerNightGlowOpacity: 0.08,
+    caveSunIntensity: 1.08,
+    caveHemiIntensity: 1.42,
+    caveRimIntensity: 1.38,
+    caveAmbientIntensity: 0.62,
+    cavePlayerFillIntensity: 2.45,
+    surfaceNightAmbientIntensity: 0.16,
+    playerCaveGlowOpacity: 0.36,
+    playerNightGlowOpacity: 0.10,
     rimNightMin: 0.74,
   },
   normal: {
@@ -360,11 +366,14 @@ export const NIGHT_BRIGHTNESS_PROFILES: Record<NightBrightnessLevel, NightBright
     hemiGndTintLerp: 0.28,
     fogTintLerp: 0.42,
     skyTintLerp: 0.48,
-    caveSunIntensity: 0.72,
-    caveHemiIntensity: 0.98,
-    caveRimIntensity: 1.38,
-    playerCaveGlowOpacity: 0.30,
-    playerNightGlowOpacity: 0.14,
+    caveSunIntensity: 1.24,
+    caveHemiIntensity: 1.62,
+    caveRimIntensity: 1.56,
+    caveAmbientIntensity: 0.78,
+    cavePlayerFillIntensity: 2.85,
+    surfaceNightAmbientIntensity: 0.22,
+    playerCaveGlowOpacity: 0.44,
+    playerNightGlowOpacity: 0.16,
     rimNightMin: 0.88,
   },
   bright: {
@@ -375,11 +384,14 @@ export const NIGHT_BRIGHTNESS_PROFILES: Record<NightBrightnessLevel, NightBright
     hemiGndTintLerp: 0.20,
     fogTintLerp: 0.32,
     skyTintLerp: 0.38,
-    caveSunIntensity: 0.88,
-    caveHemiIntensity: 1.18,
-    caveRimIntensity: 1.50,
-    playerCaveGlowOpacity: 0.38,
-    playerNightGlowOpacity: 0.18,
+    caveSunIntensity: 1.40,
+    caveHemiIntensity: 1.82,
+    caveRimIntensity: 1.74,
+    caveAmbientIntensity: 0.94,
+    cavePlayerFillIntensity: 3.25,
+    surfaceNightAmbientIntensity: 0.28,
+    playerCaveGlowOpacity: 0.52,
+    playerNightGlowOpacity: 0.22,
     rimNightMin: 1.0,
   },
 };

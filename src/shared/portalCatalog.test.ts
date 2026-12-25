@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ITEMS, MONSTER_TEMPLATES, QUESTS } from './gameData.ts';
 import { CATHEDRAL_ITEMS, CATHEDRAL_MONSTERS } from './forgottenCathedral.ts';
+import { ICE_ITEMS, ICE_MONSTERS } from './iceContinent.ts';
 import { IRONFIST_ITEMS, IRONFIST_MONSTERS } from './ironfistCamp.ts';
 import {
   formatVocationsLabel,
@@ -28,12 +29,13 @@ test('vocation display names present Knight, Mage, Druid, and Paladin consistent
   assert.equal(formatVocationsLabel(['knight', 'sorcerer', 'druid', 'paladin']), 'All Classes');
 });
 
-test('all 131 monsters map accurately to regions and combat profiles, distinguishing Cathedral vs Ironfist Surface', () => {
+test('all 161 monsters map accurately to regions and combat profiles, distinguishing Cathedral, Ironfist, and Ice Continent', () => {
   const monsters = Object.values(MONSTER_TEMPLATES);
-  assert.equal(monsters.length, 131);
+  assert.equal(monsters.length, 161);
 
   let cathedralCount = 0;
   let ironfistCount = 0;
+  let iceCount = 0;
 
   for (const m of monsters) {
     const region = getMonsterRegionInfo(m.id, m.zone);
@@ -53,15 +55,22 @@ test('all 131 monsters map accurately to regions and combat profiles, distinguis
       assert.equal(region.isSurface, true);
       assert.equal(region.locationPath, '/locations/ironfist-camp');
     }
+    if (m.id in ICE_MONSTERS) {
+      iceCount++;
+      assert.equal(region.filterId, 'ice_continent');
+      assert.equal(region.isSurface, m.zone !== 'rimepeak_caverns');
+      assert.equal(region.locationPath, '/world');
+    }
   }
 
   assert.equal(cathedralCount, 10);
   assert.equal(ironfistCount, 7);
+  assert.equal(iceCount, 30);
 });
 
-test('all 242 items derive accurate shop vs loot obtainability and drop/chest references', () => {
+test('all 269 items derive accurate shop vs loot obtainability and drop/chest references', () => {
   const allItems = Object.values(ITEMS);
-  assert.equal(allItems.length, 242);
+  assert.equal(allItems.length, 269);
 
   for (const id of Object.keys(CATHEDRAL_ITEMS)) {
     const obt = getItemObtainability(id);
@@ -75,13 +84,25 @@ test('all 242 items derive accurate shop vs loot obtainability and drop/chest re
     assert.equal(obt.isShopBlocked, true);
   }
 
+  for (const id of Object.keys(ICE_ITEMS)) {
+    const obt = getItemObtainability(id);
+    if (id === 'frost_shards_ammo') {
+      assert.equal(obt.canBuyInShop, true);
+      assert.equal(obt.isShopBlocked, false);
+    } else {
+      assert.equal(obt.canBuyInShop, false, `Ice item ${id} must not be NPC-shop buyable`);
+      assert.equal(obt.isShopBlocked, true);
+    }
+  }
+
   // Known world drops and chests resolve properly
   assert.ok(getItemDropSources('cathedral_vesper_staff').length > 0);
   assert.ok(getItemChestSources('ironfist_rivet_bow').length > 0);
+  assert.ok(getItemDropSources('sovereign_permafrost_greatsword').length > 0);
 });
 
 test('every quest maps to a valid region and location route', () => {
-  assert.equal(QUESTS.length, 22);
+  assert.equal(QUESTS.length, 25);
   for (const q of QUESTS) {
     const info = getQuestRegionInfo(q);
     assert.ok(info.label.length > 0);

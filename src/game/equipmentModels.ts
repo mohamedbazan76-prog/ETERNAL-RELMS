@@ -2851,7 +2851,8 @@ export function buildLootOrDroppedItemModel(
       color: ringColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: isPlayerCorpse || isRareItem ? 0.92 : 0.72,
+      opacity: isPlayerCorpse || isRareItem ? 0.96 : 0.84,
+      depthWrite: false,
     })
   );
   ring.rotation.x = -Math.PI / 2;

@@ -71,13 +71,17 @@ export interface SceneLightBudget {
   allowPmrem: boolean;
   /** Whether EffectComposer post-processing (Bloom / Vignette) is eligible. */
   allowPostProcessing: boolean;
+  /** Whether the player-following fill PointLight is enabled in caves & moonlit nights (always true). */
+  allowPlayerFillLight: boolean;
+  /** Pooled active placed cave PointLights nearest to player (4 on constrained/mobile, 5 on medium/high/ultra). */
+  maxCavePointLights: number;
 }
 
 /**
  * Pure light & shader-feature budget resolver.
- * Keeps shader NUM_POINT_LIGHTS at 0 on software GL / weak / mobile / low tiers,
- * and caps hardware GPUs to 1 torch PointLight + at most 1 dynamic VFX PointLight
- * (relying on lightweight emissive bulbs + ground glow pools for all night lamps & cave torches).
+ * Keeps legacy surface torch/VFX flags conservative on software GL / weak / mobile / low tiers,
+ * while guaranteeing 1 player-following fill PointLight + nearest 4-5 pooled cave PointLights
+ * (total active cave PointLights strictly capped at 5-6 for readable mobile 60 FPS caves).
  */
 export function resolveSceneLightBudget(opts: {
   quality: GraphicsQuality;
@@ -99,6 +103,8 @@ export function resolveSceneLightBudget(opts: {
       maxVfxPointLights: 0,
       allowPmrem: false,
       allowPostProcessing: false,
+      allowPlayerFillLight: true,
+      maxCavePointLights: 4,
     };
   }
 
@@ -107,6 +113,8 @@ export function resolveSceneLightBudget(opts: {
     maxVfxPointLights: opts.effectsQuality === 'low' ? 0 : 1,
     allowPmrem: opts.quality === 'high' || opts.quality === 'ultra',
     allowPostProcessing: opts.effectsQuality !== 'low',
+    allowPlayerFillLight: true,
+    maxCavePointLights: 5,
   };
 }
 

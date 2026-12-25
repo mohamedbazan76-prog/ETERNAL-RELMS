@@ -9,8 +9,14 @@ import archConfessorImg from '../assets/images/arch_confessor_vespera_1797940575
 import ironfistPanoramaImg from '../assets/images/ironfist_camp_panorama_1797940573264.jpg';
 import ironfistWarlordImg from '../assets/images/ironfist_warlord_boss_1797940574168.jpg';
 import undergroundCavernsImg from '../assets/images/underground_cavern_depths_1797940575585.jpg';
+import heroCitadelPhotoImg from '../assets/images/hero_citadel_photo_1798148688954.jpg';
+import egyptSandsPhotoImg from '../assets/images/egypt_sands_photo_1798148691550.jpg';
+import abyssVolcanicCavernImg from '../assets/images/abyss_volcanic_cavern_1798148690633.jpg';
+import deepCrystalGrottoImg from '../assets/images/deep_crystal_grotto_1798148692646.jpg';
+import portSolisHarborImg from '../assets/images/port_solis_harbor_1798148692804.jpg';
+import guildBattleCampImg from '../assets/images/guild_battle_camp_1798148692898.jpg';
 
-export type MediaKind = 'concept' | 'screenshot';
+export type MediaKind = 'concept' | 'screenshot' | 'photo';
 
 export interface PortalMediaAsset {
   id: string;
@@ -193,5 +199,65 @@ export const PORTAL_MEDIA: Record<string, PortalMediaAsset> = {
     mediaType: 'screenshot',
     aspectRatio: '16/9',
     locationPath: '/world',
+  },
+  heroCitadelPhoto: {
+    id: 'heroCitadelPhoto',
+    src: heroCitadelPhotoImg,
+    alt: 'Twilight photograph of a towering coastal stone citadel with torchlit ramparts, arched bridges, and harbor boats in sea mist',
+    title: 'Eldoria Coastal Citadel',
+    caption: 'Torchlit ramparts and arched viaducts rising above the misty western coast of Eldoria.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/world',
+  },
+  egyptSandsPhoto: {
+    id: 'egyptSandsPhoto',
+    src: egyptSandsPhotoImg,
+    alt: 'Golden-hour photograph of ancient sandstone pyramids, half-buried royal statues, oasis palms, and a river temple obelisk',
+    title: 'Great North Desert & City of Egypt',
+    caption: 'Sunlit pyramids, sunken desert tombs, Nile feluccas, and the Protection Zone temple oasis.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/world',
+  },
+  abyssVolcanicCavern: {
+    id: 'abyssVolcanicCavern',
+    src: abyssVolcanicCavernImg,
+    alt: 'Subterranean photograph of a volcanic basalt cavern with molten magma fissures, obsidian stone bridge, and carved monoliths',
+    title: 'The Molten Abyss (Floors -4 to -5)',
+    caption: 'Carved obsidian bridges arching over magma rivers inside the deepest chambers of Eternal Realms.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/locations/forgotten-cathedral',
+  },
+  deepCrystalGrotto: {
+    id: 'deepCrystalGrotto',
+    src: deepCrystalGrottoImg,
+    alt: 'Underground cave photograph of glowing teal and sapphire crystal formations beside a still lake and ruined stone arches',
+    title: 'Deep Crystal Grotto (Floors -2 to -3)',
+    caption: 'Flooded subterranean limestone vaults illuminated by natural mineral crystal clusters.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/world',
+  },
+  portSolisHarbor: {
+    id: 'portSolisHarbor',
+    src: portSolisHarborImg,
+    alt: 'Golden-hour harbor photograph of rigged wooden sailing galleons moored by limestone arches, lanterns, and coastal cliffs',
+    title: 'Port Solis & Maritime Trade',
+    caption: 'Lantern-lit limestone quays connecting Eldoria West Harbor to Aetherport and island voyages.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/world',
+  },
+  guildBattleCamp: {
+    id: 'guildBattleCamp',
+    src: guildBattleCampImg,
+    alt: 'Dusk cinema photograph of three armored medieval adventurers resting around a campfire inside mossy fortress ruins above a misty valley',
+    title: 'Adventurers of the Realm',
+    caption: 'Knights, rangers, and spellcasters rallying before a descent beyond the citadel walls.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/vocations',
   },
 };

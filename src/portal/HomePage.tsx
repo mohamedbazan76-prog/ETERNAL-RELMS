@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronRight, Compass, Lock, Shield, Trophy, Users } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Compass, Expand, Lock, Trophy, Users } from 'lucide-react';
 import {
   ITEMS,
   MONSTER_TEMPLATES,
@@ -16,6 +16,7 @@ import {
   getMonsterRegionInfo,
   getVocationDisplayName,
 } from '../shared/portalCatalog';
+import { computeVocationProfileBars } from '../shared/portalShowcase';
 import type {
   HighscoreEntry,
   PortalGuild,
@@ -26,8 +27,9 @@ import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
 import { MonsterPortrait } from '../components/MonsterPortrait';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import { PORTAL_MEDIA } from './mediaLibrary';
+import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
 import { ArtworkFrame, VocationIllustration } from './PortalArtwork';
+import { MediaLightbox } from './MediaLightbox';
 import { formatShortDate, VocationGlyph } from './portalHelpers';
 
 interface HomePageProps {
@@ -43,7 +45,7 @@ const FEATURED_MONSTER_IDS = [
   'pharaoh_akhenor',
   'elder_wyrm',
   'ironfist_forgehand',
-  'cathedral_blood_cleric',
+  'cathedral_abyss_knight',
 ];
 
 const FEATURED_ITEM_IDS = [
@@ -82,6 +84,21 @@ const REALM_SHOWCASE_ZONES = [
   },
 ];
 
+const HOME_LIGHTBOX_GALLERY: PortalMediaAsset[] = [
+  PORTAL_MEDIA.heroCitadelPhoto,
+  PORTAL_MEDIA.egyptSandsPhoto,
+  PORTAL_MEDIA.deepCrystalGrotto,
+  PORTAL_MEDIA.abyssVolcanicCavern,
+  PORTAL_MEDIA.portSolisHarbor,
+  PORTAL_MEDIA.guildBattleCamp,
+  PORTAL_MEDIA.cathedralExterior,
+  PORTAL_MEDIA.ironfistPanorama,
+  PORTAL_MEDIA.undergroundCaverns,
+  PORTAL_MEDIA.screenshotEldoriaPlaza,
+  PORTAL_MEDIA.screenshotIronfistForge,
+  PORTAL_MEDIA.screenshotWorldAtlas,
+];
+
 export const HomePage: React.FC<HomePageProps> = ({
   summary,
   account,
@@ -91,6 +108,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [selectedVoc, setSelectedVoc] = useState<VocationId>('knight');
   const [topPlayers, setTopPlayers] = useState<HighscoreEntry[]>([]);
   const [topGuilds, setTopGuilds] = useState<PortalGuild[]>([]);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -113,6 +131,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const activeVoc = VOCATIONS[selectedVoc];
   const activeVocName = getVocationDisplayName(selectedVoc);
+  const vocBars = computeVocationProfileBars(selectedVoc);
   const starterWeaponName = ITEMS[activeVoc.startingWeapon]?.name || activeVoc.startingWeapon;
   const starterArmorName = ITEMS[activeVoc.startingArmor]?.name || activeVoc.startingArmor;
   const itemCount = Object.keys(ITEMS).length;
@@ -120,33 +139,38 @@ export const HomePage: React.FC<HomePageProps> = ({
   const zoneCount = Object.keys(ZONES).length;
   const questCount = QUESTS.length;
 
+  const openGalleryById = (assetId: string) => {
+    const idx = HOME_LIGHTBOX_GALLERY.findIndex((item) => item.id === assetId);
+    if (idx >= 0) setLightboxIndex(idx);
+  };
+
   return (
     <div>
-      {/* Hero Banner */}
+      {/* Atmospheric Hero Banner */}
       <section className="relative overflow-hidden border-b border-slate-800/90">
-        <div className="relative min-h-[470px] sm:min-h-[540px] w-full flex items-end">
+        <div className="relative min-h-[500px] sm:min-h-[580px] w-full flex items-end">
           <div className="absolute inset-0">
             <ArtworkFrame
-              src={PORTAL_MEDIA.heroCitadel.src}
-              alt={PORTAL_MEDIA.heroCitadel.alt}
-              mediaType="concept"
+              src={PORTAL_MEDIA.heroCitadelPhoto.src}
+              alt={PORTAL_MEDIA.heroCitadelPhoto.alt}
+              mediaType="photo"
               priority
               aspectClass="h-full w-full"
-              imgClassName="object-cover object-center"
+              imgClassName="object-cover object-[72%_center] sm:object-center"
             />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-t from-[#090c12] via-[#090c12]/70 to-[#090c12]/30" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#090c12]/90 via-[#090c12]/45 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080b11] via-[#080b11]/62 to-[#080b11]/25" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#080b11]/92 via-[#080b11]/52 to-transparent" />
 
-          <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-12 sm:px-6 lg:px-8 sm:py-16">
+          <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-12 sm:px-6 lg:px-8 sm:py-16 lg:py-20">
             <div className="max-w-2xl space-y-5">
               <p className="text-xs sm:text-sm font-medium text-[#d6c299]">
                 {summary?.worldName || 'Eldoria'} Realm · {summary?.pvpMode || 'Open PvP'} ·{' '}
                 {summary?.xpRate ?? 1}x Experience · {FLOOR_IDS.length} World Floors
               </p>
               <h1
-                className="font-display font-bold leading-[1.08] tracking-tight text-[#fff7e6]"
-                style={{ fontSize: 'clamp(2.2rem, 4.5vw, 3.6rem)', textWrap: 'balance' }}
+                className="font-display font-bold leading-[1.06] tracking-tight text-[#fff7e6]"
+                style={{ fontSize: 'clamp(2.25rem, 4.6vw, 3.75rem)', textWrap: 'balance' }}
               >
                 Classic Risk. Living 3D Realm.
               </h1>
@@ -159,7 +183,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   type="button"
                   data-testid="website-play-btn"
                   onClick={() => onLaunchGame()}
-                  className="flex min-h-[46px] items-center gap-2 rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-6 py-2.5 font-display text-sm font-bold text-[#0b0e14] shadow-lg transition-all hover:from-[#f0cd7e] hover:to-[#c59a4a] whitespace-nowrap shrink-0"
+                  className="flex min-h-[46px] items-center gap-2 rounded-lg bg-gradient-to-b from-[#e6c16f] to-[#b4883b] px-6 py-2.5 font-display text-sm font-bold text-[#0b0e14] shadow-lg transition-all hover:from-[#f0cd7e] hover:to-[#c59a4a] whitespace-nowrap shrink-0"
                 >
                   <span>Play in Browser</span>
                   <ChevronRight className="h-4 w-4" />
@@ -169,7 +193,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('/account')}
-                    className="min-h-[44px] rounded-lg border border-[#c5a059]/45 bg-[#0e131e]/85 px-4 py-2 text-sm font-semibold text-[#f6d365] hover:bg-[#171f2e] whitespace-nowrap shrink-0"
+                    className="min-h-[44px] rounded-lg border border-[#c5a059]/45 bg-[#0e131e]/85 px-4 py-2 text-sm font-semibold text-[#f6d365] transition-colors hover:bg-[#171f2e] whitespace-nowrap shrink-0"
                   >
                     Account Management
                   </button>
@@ -177,7 +201,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('/register')}
-                    className="min-h-[44px] rounded-lg border border-[#c5a059]/45 bg-[#0e131e]/85 px-4 py-2 text-sm font-semibold text-[#f6d365] hover:bg-[#171f2e] whitespace-nowrap shrink-0"
+                    className="min-h-[44px] rounded-lg border border-[#c5a059]/45 bg-[#0e131e]/85 px-4 py-2 text-sm font-semibold text-[#f6d365] transition-colors hover:bg-[#171f2e] whitespace-nowrap shrink-0"
                   >
                     Create Account
                   </button>
@@ -189,8 +213,8 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         </div>
 
-        {/* Live Server Stats Strip */}
-        <div className="bg-[#0d1118] border-t border-slate-800/80">
+        {/* Live Realm Telemetry Strip */}
+        <div className="bg-[#0b0f17] border-t border-slate-800/80">
           <div className="mx-auto grid max-w-7xl grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 px-4 sm:px-6 lg:px-8">
             <div className="py-4 lg:pr-6">
               <div className="text-xs text-slate-400">Adventurers Online</div>
@@ -200,19 +224,19 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
             <div className="py-4 pl-4 lg:px-6">
               <div className="text-xs text-slate-400">Registered Heroes</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {summary ? summary.totalCharacters : '—'}
               </div>
             </div>
             <div className="py-4 lg:px-6">
               <div className="text-xs text-slate-400">Active World Spawns</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {summary ? summary.activeMonsters : '—'}
               </div>
             </div>
             <div className="py-4 pl-4 lg:pl-6">
               <div className="text-xs text-slate-400">Active Guilds</div>
-              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f0ece2]">
+              <div className="mt-1 font-mono-num text-xl font-semibold text-[#f3efe6]">
                 {summary ? summary.totalGuilds : '—'}
               </div>
             </div>
@@ -220,9 +244,9 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* Featured World Expansions */}
-      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 space-y-8">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-4">
+      {/* Asymmetric World Expansions & Interactive Gallery */}
+      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 space-y-8">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 er-rule pb-4">
           <div>
             <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
               World Expansions
@@ -241,17 +265,29 @@ export const HomePage: React.FC<HomePageProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <article className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] flex flex-col justify-between">
+        {/* 7/5 Asymmetric Showcase Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <article className="lg:col-span-7 overflow-hidden rounded-xl er-surface-interactive flex flex-col justify-between">
             <div>
-              <ArtworkFrame
-                src={PORTAL_MEDIA.cathedralExterior.src}
-                alt={PORTAL_MEDIA.cathedralExterior.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[16/9]"
-              />
+              <button
+                type="button"
+                onClick={() => openGalleryById('cathedralExterior')}
+                aria-label="Inspect Forgotten Cathedral artwork fullscreen"
+                className="group relative block w-full text-left focus:outline-none"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.cathedralExterior.src}
+                  alt={PORTAL_MEDIA.cathedralExterior.alt}
+                  mediaType="concept"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[16/9]"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
               <div className="p-6 space-y-2.5">
                 <div className="text-xs font-medium text-[#c5a059]">
                   Subterranean Dungeon · Floors -1 to -5 · Lv. 20–108
@@ -264,7 +300,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </p>
               </div>
             </div>
-            <div className="px-6 pb-6 pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80">
+            <div className="px-6 pb-6 pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80">
               <span className="font-mono-num text-xs text-slate-400">
                 10 Monsters · 7 Chests · 4 Seals · 6 Relics
               </span>
@@ -279,16 +315,27 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
           </article>
 
-          <article className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] flex flex-col justify-between">
+          <article className="lg:col-span-5 overflow-hidden rounded-xl er-surface-interactive flex flex-col justify-between">
             <div>
-              <ArtworkFrame
-                src={PORTAL_MEDIA.ironfistPanorama.src}
-                alt={PORTAL_MEDIA.ironfistPanorama.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[16/9]"
-              />
+              <button
+                type="button"
+                onClick={() => openGalleryById('ironfistPanorama')}
+                aria-label="Inspect Ironfist Giant Camp artwork fullscreen"
+                className="group relative block w-full text-left focus:outline-none"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.ironfistPanorama.src}
+                  alt={PORTAL_MEDIA.ironfistPanorama.alt}
+                  mediaType="concept"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[16/10] lg:aspect-[16/11]"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
               <div className="p-6 space-y-2.5">
                 <div className="text-xs font-medium text-emerald-300">
                   100% Outdoor Surface Region · Floor 0 · Lv. 20–40
@@ -301,7 +348,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </p>
               </div>
             </div>
-            <div className="px-6 pb-6 pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80">
+            <div className="px-6 pb-6 pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80">
               <span className="font-mono-num text-xs text-slate-400">
                 7 Monsters · 4 Outdoor Chests · 3 Contracts
               </span>
@@ -317,43 +364,150 @@ export const HomePage: React.FC<HomePageProps> = ({
           </article>
         </div>
 
-        {/* Live 3D Client Gallery + Expanded Underground Caverns */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-          {[
-            PORTAL_MEDIA.undergroundCaverns,
-            PORTAL_MEDIA.screenshotEldoriaPlaza,
-            PORTAL_MEDIA.screenshotIronfistForge,
-            PORTAL_MEDIA.screenshotWorldAtlas,
-          ].map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigate(item.locationPath || '/world')}
-              className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
-            >
-              <ArtworkFrame
-                src={item.src}
-                alt={item.alt}
-                mediaType={item.mediaType}
-                showMediaTag
-                scrim
-                aspectClass="aspect-[16/9]"
-                imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
-              />
-              <div className="p-3.5 space-y-1">
-                <div className="font-display text-sm font-bold text-[#fff7e6] group-hover:text-[#f6d365]">
-                  {item.title}
+        {/* Photorealistic World Photography Showcase */}
+        <div className="space-y-4 pt-4">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
+                Featured Realms
+              </p>
+              <h3 className="font-display text-xl sm:text-2xl font-bold text-[#fff7e6]">
+                From Sunlit Dunes to the Deep Abyss
+              </h3>
+            </div>
+            <span className="text-xs text-slate-400">Click any photo to inspect fullscreen</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              PORTAL_MEDIA.egyptSandsPhoto,
+              PORTAL_MEDIA.deepCrystalGrotto,
+              PORTAL_MEDIA.abyssVolcanicCavern,
+            ].map((item) => (
+              <article
+                key={item.id}
+                className="group overflow-hidden rounded-xl er-surface-interactive flex flex-col justify-between"
+              >
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => openGalleryById(item.id)}
+                    aria-label={`Inspect ${item.title} fullscreen`}
+                    className="relative block w-full text-left focus:outline-none"
+                  >
+                    <ArtworkFrame
+                      src={item.src}
+                      alt={item.alt}
+                      mediaType={item.mediaType}
+                      showMediaTag
+                      scrim
+                      aspectClass="aspect-[16/9]"
+                      imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                    <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                      <Expand className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                  <div className="p-4 space-y-1">
+                    <h4 className="font-display text-base font-bold text-[#fff7e6]">
+                      {item.title}
+                    </h4>
+                    <p className="text-xs text-slate-300 leading-relaxed">{item.caption}</p>
+                  </div>
                 </div>
-                <p className="text-xs text-slate-400 line-clamp-2">{item.caption}</p>
-              </div>
-            </button>
-          ))}
+                <div className="px-4 pb-3.5 pt-1 flex items-center justify-between text-[11px] text-[#c5a059]">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.locationPath || '/world')}
+                    className="inline-flex items-center gap-1 font-semibold hover:text-[#f6d365] hover:underline"
+                  >
+                    <span>Explore Region</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openGalleryById(item.id)}
+                    className="text-slate-400 hover:text-[#f3efe6]"
+                  >
+                    Zoom
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+
+        {/* 4-Up Interactive World & 3D Engine Captures */}
+        <div className="space-y-4 pt-2">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <h3 className="font-display text-lg font-bold text-[#f3efe6]">
+              Live 3D Engine Captures &amp; Underground Atlas
+            </h3>
+            <span className="text-xs text-slate-400">Real WebGL gameplay views</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              PORTAL_MEDIA.undergroundCaverns,
+              PORTAL_MEDIA.screenshotEldoriaPlaza,
+              PORTAL_MEDIA.screenshotIronfistForge,
+              PORTAL_MEDIA.screenshotWorldAtlas,
+            ].map((item) => (
+              <article
+                key={item.id}
+                className="group overflow-hidden rounded-xl er-surface-interactive flex flex-col justify-between"
+              >
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => openGalleryById(item.id)}
+                    aria-label={`Inspect ${item.title} fullscreen`}
+                    className="relative block w-full text-left focus:outline-none"
+                  >
+                    <ArtworkFrame
+                      src={item.src}
+                      alt={item.alt}
+                      mediaType={item.mediaType}
+                      showMediaTag
+                      scrim
+                      aspectClass="aspect-[16/9]"
+                      imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                    <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                      <Expand className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                  <div className="p-3.5 space-y-1">
+                    <h4 className="font-display text-sm font-bold text-[#fff7e6]">
+                      {item.title}
+                    </h4>
+                    <p className="text-xs text-slate-400 line-clamp-2">{item.caption}</p>
+                  </div>
+                </div>
+                <div className="px-3.5 pb-3 pt-1 flex items-center justify-between text-[11px] text-[#c5a059]">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.locationPath || '/world')}
+                    className="inline-flex items-center gap-1 font-semibold hover:text-[#f6d365] hover:underline"
+                  >
+                    <span>Region Guide</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openGalleryById(item.id)}
+                    className="text-slate-400 hover:text-[#f3efe6]"
+                  >
+                    Zoom
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
       {/* Main Portal Editorial Grid: News + Live Leaderboards + Guilds */}
       <section className="border-t border-slate-800/80 bg-[#0b0f17]">
-        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
           {summary?.motd && (
             <div className="mb-10 rounded-xl border border-[#c5a059]/35 bg-[#101622] px-5 py-3.5 text-sm text-[#e5dcc9]">
               <span className="font-semibold text-[#f6d365] mr-2">Realm Dispatch:</span>
@@ -364,7 +518,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Latest News Column */}
             <div className="lg:col-span-7 space-y-5">
-              <div className="flex items-end justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-end justify-between er-rule pb-3">
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
                     Chronicles
@@ -382,11 +536,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </button>
               </div>
 
-              <div className="divide-y divide-slate-800/90 rounded-xl border border-slate-800 bg-[#0e131d]">
+              <div className="divide-y divide-slate-800/90 rounded-xl er-surface">
                 {(summary?.recentNews ?? []).map((post) => (
-                  <article key={post.id} className="p-5 sm:p-6 space-y-2">
+                  <article key={post.id} className="p-5 sm:p-6 space-y-2 transition-colors hover:bg-[#121824]/60">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                      <span>{formatShortDate(post.publishedAt)}</span>
+                      <span className="font-mono-num">{formatShortDate(post.publishedAt)}</span>
                       <span aria-hidden="true">·</span>
                       <span className="text-[#c5a059] font-medium">{post.category}</span>
                       {post.pinned && (
@@ -396,19 +550,47 @@ export const HomePage: React.FC<HomePageProps> = ({
                         </>
                       )}
                     </div>
-                    <h3 className="font-display text-lg font-bold text-[#f0ece2]">{post.title}</h3>
-                    <p className="text-sm leading-relaxed text-[#b9b2a4]">{post.summary}</p>
+                    <h3 className="font-display text-lg font-bold text-[#f3efe6]">{post.title}</h3>
+                    <p className="text-sm leading-relaxed text-[#b7afa0]">{post.summary}</p>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/news')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#f6d365] hover:underline"
+                      >
+                        <span>Read Dispatch</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </article>
                 ))}
                 {(!summary || !Array.isArray(summary.recentNews) || summary.recentNews.length === 0) && (
-                  <article className="p-6 space-y-2">
-                    <div className="text-xs text-[#c5a059] font-medium">World Chronicle · Expansion Live</div>
-                    <h3 className="font-display text-lg font-bold text-[#f0ece2]">
+                  <article className="p-6 space-y-3">
+                    <div className="text-xs text-[#c5a059] font-medium">
+                      World Chronicle · Expansion Live
+                    </div>
+                    <h3 className="font-display text-lg font-bold text-[#f3efe6]">
                       Ironfist Giant Camp &amp; The Forgotten Cathedral Now Open
                     </h3>
-                    <p className="text-sm leading-relaxed text-[#b9b2a4]">
+                    <p className="text-sm leading-relaxed text-[#b7afa0]">
                       Explore the outdoor Ironfist highlands east of Darkwood Forest (Lv. 20–40) or descend five floors beneath the Ruined Cathedral Gate to challenge Arch-Confessor Vespera.
                     </p>
+                    <div className="flex flex-wrap items-center gap-4 pt-1 text-xs font-semibold text-[#f6d365]">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/locations/ironfist-camp')}
+                        className="hover:underline"
+                      >
+                        Ironfist Guide
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/locations/forgotten-cathedral')}
+                        className="hover:underline"
+                      >
+                        Cathedral Guide
+                      </button>
+                    </div>
                   </article>
                 )}
               </div>
@@ -416,8 +598,8 @@ export const HomePage: React.FC<HomePageProps> = ({
 
             {/* Right Sidebar: Top Highscores & Guilds Snapshot */}
             <div className="lg:col-span-5 space-y-6">
-              <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="rounded-xl er-surface p-5 space-y-4">
+                <div className="flex items-center justify-between er-rule pb-3">
                   <div className="flex items-center gap-2">
                     <Trophy className="h-4 w-4 text-[#f6d365]" />
                     <h2 className="font-display text-lg font-bold text-[#fff7e6]">Top Adventurers</h2>
@@ -450,7 +632,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigate(`/characters/${encodeURIComponent(entry.name)}`)}
-                            className="truncate font-semibold text-[#f0ece2] hover:text-[#f6d365] hover:underline text-left"
+                            className="truncate font-semibold text-[#f3efe6] hover:text-[#f6d365] hover:underline text-left"
                           >
                             {entry.name}
                           </button>
@@ -469,8 +651,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="rounded-xl er-surface p-5 space-y-4">
+                <div className="flex items-center justify-between er-rule pb-3">
                   <div className="flex items-center gap-2">
                     <Users className="h-4 w-4 text-[#c5a059]" />
                     <h2 className="font-display text-lg font-bold text-[#fff7e6]">Active Guilds</h2>
@@ -498,7 +680,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         className="flex w-full items-center justify-between gap-3 py-2.5 text-left text-xs hover:text-[#f6d365]"
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-semibold text-[#f0ece2]">
+                          <div className="truncate font-semibold text-[#f3efe6]">
                             [{g.tag}] {g.name}
                           </div>
                           <div className="truncate text-[11px] text-slate-400">
@@ -518,10 +700,10 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* Four Playable Classes Showcase */}
-      <section className="border-t border-slate-800/80 bg-[#0c1018]">
-        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-6">
+      {/* Four Playable Classes Interactive Tactician */}
+      <section className="border-t border-slate-800/80 bg-[#080b11]">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 er-rule pb-6">
             <div>
               <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
                 Choose Your Calling
@@ -531,7 +713,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#111722] p-1 border border-slate-800 self-start">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#0e131b] p-1 border border-slate-800 self-start">
               {PLAYABLE_VOCATION_ORDER.map((vid) => {
                 const active = selectedVoc === vid;
                 return (
@@ -553,7 +735,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
 
           <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            <div className="lg:col-span-6 overflow-hidden rounded-xl border border-slate-800 bg-[#111722]">
+            <div className="lg:col-span-6 overflow-hidden rounded-xl er-surface">
               <ArtworkFrame
                 src={PORTAL_MEDIA.vocationsHall.src}
                 alt={PORTAL_MEDIA.vocationsHall.alt}
@@ -564,8 +746,8 @@ export const HomePage: React.FC<HomePageProps> = ({
               />
             </div>
 
-            <div className="lg:col-span-6 flex flex-col justify-between rounded-xl border border-slate-800 bg-[#111722] p-6 sm:p-8 space-y-6">
-              <div className="space-y-4">
+            <div className="lg:col-span-6 flex flex-col justify-between rounded-xl er-surface p-6 sm:p-8 space-y-6">
+              <div className="space-y-5">
                 <div className="flex items-center gap-4">
                   <VocationIllustration vocationId={selectedVoc} className="h-16 w-16 shrink-0" />
                   <div>
@@ -579,25 +761,24 @@ export const HomePage: React.FC<HomePageProps> = ({
                   {activeVoc.description}
                 </p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 border-y border-slate-800 py-4 font-mono-num">
-                  <div>
-                    <div className="text-xs text-slate-400">Base HP</div>
-                    <div className="mt-0.5 text-base font-semibold text-[#f0ece2]">{activeVoc.baseHp}</div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-slate-400">Base Mana</div>
-                    <div className="mt-0.5 text-base font-semibold text-[#f0ece2]">{activeVoc.baseMp}</div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-slate-400">Carry Cap</div>
-                    <div className="mt-0.5 text-base font-semibold text-[#f0ece2]">{activeVoc.baseCap} oz</div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-slate-400">Attack Range</div>
-                    <div className="mt-0.5 text-base font-semibold text-[#f0ece2]">
-                      {activeVoc.attackRange.toFixed(1)} m
+                {/* Comparative Stat Profile Bars derived from live VOCATIONS data */}
+                <div className="space-y-3 border-y border-slate-800/90 py-4">
+                  {vocBars.map((bar) => (
+                    <div key={bar.id} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400">{bar.label}</span>
+                        <span className="font-mono-num font-semibold text-[#f3efe6]">
+                          {bar.valueLabel}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/90">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#b8914c] to-[#f6d365] transition-all duration-300"
+                          style={{ width: `${Math.max(8, bar.pct)}%` }}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  ))}
                 </div>
 
                 <div className="space-y-2 text-xs text-slate-300">
@@ -652,10 +833,10 @@ export const HomePage: React.FC<HomePageProps> = ({
       </section>
 
       {/* Featured Bosses & Loot-Only Relics */}
-      <section className="border-t border-slate-800/80 bg-[#090c12]">
-        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 space-y-12">
+      <section className="border-t border-slate-800/80 bg-[#0b0f17]">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 space-y-12">
           <div className="space-y-5">
-            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-3">
               <div>
                 <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
                   Notable Adversaries
@@ -683,7 +864,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     key={m.id}
                     type="button"
                     onClick={() => onNavigate(region.locationPath || '/creatures')}
-                    className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex items-center gap-3.5 text-left hover:border-[#c5a059]/60 transition-colors"
+                    className="rounded-xl er-surface-interactive p-4 flex items-center gap-3.5 text-left"
                   >
                     <MonsterPortrait monsterId={m.id} size={58} />
                     <div className="min-w-0 flex-1">
@@ -709,7 +890,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
 
           <div className="space-y-5">
-            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-end justify-between gap-4 er-rule pb-3">
               <div>
                 <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
                   Armory Highlights
@@ -736,10 +917,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <button
                     key={it.id}
                     type="button"
-                    onClick={() => onNavigate('/items')}
-                    className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex items-start gap-3 text-left hover:border-[#c5a059]/60 transition-colors"
+                    onClick={() => onNavigate(`/items?q=${encodeURIComponent(it.name)}`)}
+                    className="rounded-xl er-surface-interactive p-4 flex items-start gap-3 text-left"
                   >
-                    <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
+                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
                       <ItemIcon itemId={it.id} size={36} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
@@ -763,8 +944,8 @@ export const HomePage: React.FC<HomePageProps> = ({
       </section>
 
       {/* Aetherport & Vertical Continents */}
-      <section className="border-t border-slate-800/80 bg-[#0c1018]">
-        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 space-y-10">
+      <section className="border-t border-slate-800/80 bg-[#080b11]">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 space-y-10">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div className="max-w-2xl">
               <p className="text-xs font-medium uppercase tracking-wider text-[#c5a059]">
@@ -777,32 +958,43 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/world')}
-              className="self-start rounded-lg border border-[#c5a059]/45 px-4 py-2 text-xs font-semibold text-[#f6d365] hover:bg-[#141a26]"
+              className="self-start rounded-lg border border-[#c5a059]/45 px-4 py-2 text-xs font-semibold text-[#f6d365] hover:bg-[#131924]"
             >
               Open Interactive World Map
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <article className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]">
-              <ArtworkFrame
-                src={PORTAL_MEDIA.aetherportHarbor.src}
-                alt={PORTAL_MEDIA.aetherportHarbor.alt}
-                mediaType="concept"
-                showMediaTag
-                scrim
-                aspectClass="aspect-[16/9]"
-              />
+            <article className="overflow-hidden rounded-xl er-surface group">
+              <button
+                type="button"
+                onClick={() => openGalleryById('portSolisHarbor')}
+                aria-label="Inspect Port Solis Harbor photograph fullscreen"
+                className="relative block w-full text-left focus:outline-none"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.portSolisHarbor.src}
+                  alt={PORTAL_MEDIA.portSolisHarbor.alt}
+                  mediaType="photo"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[16/9]"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
               <div className="p-5 sm:p-6 space-y-2">
-                <div className="text-xs font-medium text-[#38bdf8]">Maritime Safe Haven · X: +400m</div>
-                <h3 className="font-display text-xl font-bold text-[#fff7e6]">Aetherport Showcase City</h3>
+                <div className="text-xs font-medium text-[#38bdf8]">Maritime Safe Havens · Port Solis &amp; Aetherport</div>
+                <h3 className="font-display text-xl font-bold text-[#fff7e6]">Port Solis &amp; Aetherport Harbors</h3>
                 <p className="text-sm leading-relaxed text-[#cbbda4]">
-                  Marble battlements, timber dock cranes, rigged sailing frigates, lantern-lit avenues, Cathedral of Aether, and merchant bazaar stalls overlooking the eastern sea.
+                  Lantern-lit limestone piers, moored wooden galleons, timber dock cranes, Cathedral of Aether, and coastal voyages linking Eldoria to Coral Shores and the eastern frontier.
                 </p>
               </div>
             </article>
 
-            <article className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d]">
+            <article className="overflow-hidden rounded-xl er-surface">
               <ArtworkFrame
                 src={PORTAL_MEDIA.darkwoodFrontier.src}
                 alt={PORTAL_MEDIA.darkwoodFrontier.alt}
@@ -824,7 +1016,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            <div className="lg:col-span-6 overflow-hidden rounded-xl border border-slate-800 bg-[#111722]">
+            <div className="lg:col-span-6 overflow-hidden rounded-xl er-surface">
               <ArtworkFrame
                 src={PORTAL_MEDIA.dungeonLoot.src}
                 alt={PORTAL_MEDIA.dungeonLoot.alt}
@@ -835,7 +1027,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               />
             </div>
 
-            <div className="lg:col-span-6 flex flex-col justify-between divide-y divide-slate-800 rounded-xl border border-slate-800 bg-[#111722] px-6 py-2">
+            <div className="lg:col-span-6 flex flex-col justify-between divide-y divide-slate-800 rounded-xl er-surface px-6 py-2">
               {REALM_SHOWCASE_ZONES.map((z) => {
                 const info = ZONES[z.id];
                 return (
@@ -854,7 +1046,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/world')}
-              className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 text-left hover:border-[#c5a059]/60 transition-colors"
+              className="rounded-xl er-surface-interactive p-5 text-left"
             >
               <div className="text-xs text-slate-400">Mapped Regions</div>
               <div className="mt-1 font-mono-num text-2xl font-bold text-[#f6d365]">{zoneCount}</div>
@@ -865,7 +1057,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/creatures')}
-              className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 text-left hover:border-[#c5a059]/60 transition-colors"
+              className="rounded-xl er-surface-interactive p-5 text-left"
             >
               <div className="text-xs text-slate-400">Bestiary Species</div>
               <div className="mt-1 font-mono-num text-2xl font-bold text-[#fff7e6]">{monsterCount}</div>
@@ -874,7 +1066,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/items')}
-              className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 text-left hover:border-[#c5a059]/60 transition-colors"
+              className="rounded-xl er-surface-interactive p-5 text-left"
             >
               <div className="text-xs text-slate-400">Equipment &amp; Items</div>
               <div className="mt-1 font-mono-num text-2xl font-bold text-[#fff7e6]">{itemCount}</div>
@@ -883,7 +1075,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/quests')}
-              className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 text-left hover:border-[#c5a059]/60 transition-colors"
+              className="rounded-xl er-surface-interactive p-5 text-left"
             >
               <div className="text-xs text-slate-400">Chronicle Quests</div>
               <div className="mt-1 font-mono-num text-2xl font-bold text-[#fff7e6]">{questCount}</div>
@@ -892,6 +1084,59 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Final Call-to-Action Band */}
+      <section className="relative overflow-hidden border-t border-slate-800/80 bg-[#0b0f17]">
+        <div className="absolute inset-0">
+          <ArtworkFrame
+            src={PORTAL_MEDIA.guildBattleCamp.src}
+            alt={PORTAL_MEDIA.guildBattleCamp.alt}
+            mediaType="photo"
+            aspectClass="h-full w-full"
+            imgClassName="object-cover object-center opacity-75"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#080b11]/92 via-[#080b11]/68 to-[#080b11]/38" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080b11]/85 via-transparent to-[#080b11]/45" />
+        </div>
+        <div className="relative z-10 mx-auto flex max-w-7xl flex-col md:flex-row md:items-center justify-between gap-6 px-4 py-16 sm:py-20 sm:px-6 lg:px-8">
+          <div className="max-w-xl space-y-2.5">
+            <p className="text-xs font-medium uppercase tracking-wider text-[#f6d365]">
+              Step Into Eldoria
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
+              Ready to Forge Your Legend?
+            </h2>
+            <p className="text-sm leading-relaxed text-[#dfd6c6]">
+              Enter directly in WebGL 3D from your browser—zero downloads required, persistent cloud save progression, and shared open-world guilds.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => onLaunchGame()}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-lg bg-gradient-to-b from-[#e6c16f] to-[#b4883b] px-6 py-2.5 font-display text-sm font-bold text-[#0b0e14] shadow-lg hover:from-[#f0cd7e] hover:to-[#c59a4a] whitespace-nowrap"
+            >
+              <span>Enter the Realm</span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/support')}
+              className="min-h-[46px] rounded-lg border border-slate-500/70 bg-[#080b11]/70 px-4 py-2 text-xs font-semibold text-[#f3efe6] hover:border-[#c5a059] whitespace-nowrap"
+            >
+              Spellbook &amp; Controls
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <MediaLightbox
+        items={HOME_LIGHTBOX_GALLERY}
+        activeIndex={lightboxIndex}
+        onChangeIndex={(idx) => setLightboxIndex(idx)}
+        onClose={() => setLightboxIndex(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

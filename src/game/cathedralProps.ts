@@ -8,9 +8,11 @@
 import * as THREE from 'three';
 import type { FloorId } from '../shared/worldGrid';
 import { CATHEDRAL_SEAL_MECHANISMS } from '../shared/forgottenCathedral';
+import type { CaveLightNode } from '../shared/caveDecorationPlan';
 
 export interface CathedralPropBundle {
   group: THREE.Group;
+  lightNodes: CaveLightNode[];
   disposableGeos: THREE.BufferGeometry[];
   disposableMats: THREE.Material[];
   disposableTexs: THREE.Texture[];
@@ -335,6 +337,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
   const disposableTexs: THREE.Texture[] = [];
+  const lightNodes: CaveLightNode[] = [];
 
   const stoneMat = new THREE.MeshStandardMaterial({
     color: floorId <= -4 ? 0x3b3348 : 0x625d69,
@@ -459,6 +462,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
       [448, -62], [454, -62],
     ] as const) {
       addCandleBrazier(group, bx, 0, bz, ironMat, amberFlameMat, amberGlowMat, disposableGeos);
+      lightNodes.push({ x: bx, y: 2.35, z: bz, colorHex: 0xffa64d, intensity: 4.1, distance: 21, kind: 'brazier' });
     }
   } else if (floorId === -2) {
     // ── Floor -2: Forgotten Halls ──
@@ -489,6 +493,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
       [392, -32], [392, 12],
     ] as const) {
       addCandleBrazier(group, bx, 0, bz, ironMat, violetFlameMat, violetGlowMat, disposableGeos);
+      lightNodes.push({ x: bx, y: 2.35, z: bz, colorHex: 0x38bdf8, intensity: 4.2, distance: 22, kind: 'brazier' });
     }
   } else if (floorId === -3) {
     // ── Floor -3: Corrupted Sanctuary ──
@@ -521,6 +526,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
       [401, 20], [401, 30],
     ] as const) {
       addCandleBrazier(group, bx, 0, bz, ironMat, crimsonFlameMat, crimsonGlowMat, disposableGeos);
+      lightNodes.push({ x: bx, y: 2.35, z: bz, colorHex: 0xfb7185, intensity: 4.3, distance: 22, kind: 'brazier' });
     }
   } else if (floorId === -4) {
     // ── Floor -4: Ancient Catacombs ──
@@ -535,6 +541,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
       [496, 60], [386, -34],
     ] as const) {
       addCandleBrazier(group, bx, 0, bz, ironMat, violetFlameMat, violetGlowMat, disposableGeos);
+      lightNodes.push({ x: bx, y: 2.35, z: bz, colorHex: 0xc084fc, intensity: 4.2, distance: 22, kind: 'brazier' });
     }
   } else if (floorId === -5) {
     // ── Floor -5: The Sealed Abyss (Boss Floor!) ──
@@ -567,6 +574,7 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
       [441, 46],
     ] as const) {
       addCandleBrazier(group, bx, 0, bz, ironMat, crimsonFlameMat, crimsonGlowMat, disposableGeos);
+      lightNodes.push({ x: bx, y: 2.35, z: bz, colorHex: 0xf43f5e, intensity: 4.4, distance: 23, kind: 'brazier' });
     }
     // Glowing sanctum ring directly around Vespera's dais
     const daisRingGeo = new THREE.TorusGeometry(13.5, 0.14, 6, 48);
@@ -591,9 +599,18 @@ export function buildCathedralFloorProps(floorId: FloorId): CathedralPropBundle 
         violetGlowMat,
         disposableGeos
       );
+      lightNodes.push({
+        x: seal.x,
+        y: 3.1,
+        z: seal.z,
+        colorHex: 0xc084fc,
+        intensity: 4.4,
+        distance: 23,
+        kind: 'obelisk',
+      });
     }
   }
 
   if (group.children.length === 0) return null;
-  return { group, disposableGeos, disposableMats, disposableTexs };
+  return { group, lightNodes, disposableGeos, disposableMats, disposableTexs };
 }

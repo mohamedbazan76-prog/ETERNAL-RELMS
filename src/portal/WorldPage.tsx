@@ -14,6 +14,7 @@ import {
   Skull,
 } from 'lucide-react';
 import { MONSTER_TEMPLATES, ZONES, type ZoneId } from '../shared/gameData';
+import { isIceContinentZone } from '../shared/iceContinent';
 import {
   FLOOR_IDS,
   GRID_HEIGHT,
@@ -38,6 +39,7 @@ import {
   type LabelPlacementItem,
 } from '../game/atlasRenderer';
 import { portalApi } from '../services/portalApi';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { RealmSummary } from '../shared/portalTypes';
 import { PORTAL_MEDIA } from './mediaLibrary';
 import { ArtworkFrame } from './PortalArtwork';
@@ -69,6 +71,7 @@ const UNDERGROUND_ZONES = new Set<ZoneId>([
   'infernal_abyss',
   'solis_abyss',
   'underworld_caves',
+  'rimepeak_caverns',
 ]);
 
 function parseMinZoneLevel(rec: string): number {
@@ -593,6 +596,8 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
         kicker="Atlas & Lore"
         title="World Information"
         subtitle={`Explore the ${GRID_WIDTH}×${GRID_HEIGHT} tile (${totalMetersW}m × ${totalMetersH}m) continent of Eternal Realms across ${FLOOR_IDS.length} vertical floors (Surface 0 down to Abyss -5), safe harbor cities, and high-level hunting grounds.`}
+        breadcrumbs={getBreadcrumbTrail('/world')}
+        onNavigate={onNavigate}
         rightSlot={
           <button
             type="button"
@@ -634,7 +639,7 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
         </section>
 
         {/* Featured Regional Expansion Guides */}
-        <section className="grid gap-4 md:grid-cols-3">
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <button
             type="button"
             onClick={() => onNavigate('/locations/forgotten-cathedral')}
@@ -652,8 +657,8 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
             <div className="p-4 flex items-center justify-between gap-2">
               <div>
                 <div className="text-[11px] text-[#c5a059]">Subterranean · Floors 0 to -5</div>
-                <div className="font-display text-base font-bold text-[#fff7e6]">
-                  The Forgotten Cathedral Guide
+                <div className="font-display text-sm font-bold text-[#fff7e6]">
+                  The Forgotten Cathedral
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
@@ -676,9 +681,9 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
             />
             <div className="p-4 flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] text-emerald-300">Outdoor Surface · Floor 0 · Lv. 20–40</div>
-                <div className="font-display text-base font-bold text-[#fff7e6]">
-                  Ironfist Giant Camp Guide
+                <div className="text-[11px] text-emerald-300">Outdoor Surface · Floor 0</div>
+                <div className="font-display text-sm font-bold text-[#fff7e6]">
+                  Ironfist Giant Camp
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
@@ -691,9 +696,9 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
             className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
           >
             <ArtworkFrame
-              src={PORTAL_MEDIA.undergroundCaverns.src}
-              alt={PORTAL_MEDIA.undergroundCaverns.alt}
-              mediaType="concept"
+              src={PORTAL_MEDIA.egyptSandsPhoto.src}
+              alt={PORTAL_MEDIA.egyptSandsPhoto.alt}
+              mediaType="photo"
               showMediaTag
               scrim
               aspectClass="aspect-[16/9]"
@@ -701,9 +706,34 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
             />
             <div className="p-4 flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] text-sky-300">Cavern Network · Floors -1 to -3</div>
-                <div className="font-display text-base font-bold text-[#fff7e6]">
-                  Underground Bestiary &amp; Drops
+                <div className="text-[11px] text-amber-300">North Desert · Lv. 50–100</div>
+                <div className="font-display text-sm font-bold text-[#fff7e6]">
+                  City of Egypt &amp; Tombs
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/creatures')}
+            className="group overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] text-left hover:border-[#c5a059]/60 transition-colors"
+          >
+            <ArtworkFrame
+              src={PORTAL_MEDIA.deepCrystalGrotto.src}
+              alt={PORTAL_MEDIA.deepCrystalGrotto.alt}
+              mediaType="photo"
+              showMediaTag
+              scrim
+              aspectClass="aspect-[16/9]"
+              imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+            <div className="p-4 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-sky-300">Deep Caves · Floors -1 to -5</div>
+                <div className="font-display text-sm font-bold text-[#fff7e6]">
+                  Underground Bestiary
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#f6d365] shrink-0" />
@@ -976,7 +1006,14 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-display text-lg font-bold text-[#fff7e6]">{z.name}</h3>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="font-display text-lg font-bold text-[#fff7e6] truncate">{z.name}</h3>
+                      {isIceContinentZone(z.id) && (
+                        <span className="shrink-0 rounded border border-sky-400/50 bg-sky-950/70 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                          30d Premium
+                        </span>
+                      )}
+                    </div>
                     <span className="inline-flex items-center gap-1.5 text-xs font-mono-num text-[#cbbda4] shrink-0">
                       {z.safeZone ? (
                         <>

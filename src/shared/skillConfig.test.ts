@@ -122,8 +122,8 @@ test('safe non-lossy migration preserves all existing saved character skills and
   assert.deepEqual(migrated.club, { level: 10, progress: 0 });
 });
 
-test('all 4 city practice dummies exist in WORLD_NPCS on walkable safe-zone tiles', () => {
-  assert.equal(PRACTICE_DUMMIES.length, 4);
+test('all 5 city practice dummies exist in WORLD_NPCS on walkable safe-zone tiles', () => {
+  assert.equal(PRACTICE_DUMMIES.length, 5);
   for (const d of PRACTICE_DUMMIES) {
     assert.ok(isPracticeDummyId(d.id));
     assert.ok(isWalkableWorld(d.x, d.z, d.floor), `${d.id} must be on a walkable tile`);

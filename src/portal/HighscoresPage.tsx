@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Search, Trophy } from 'lucide-react';
 import { getVocationDisplayName } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { HighscoreCategory, HighscoreEntry } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { PageBannerHeader, VocationGlyph } from './portalHelpers';
@@ -77,6 +78,8 @@ export const HighscoresPage: React.FC<HighscoresPageProps> = ({ onNavigate }) =>
         kicker={`World Rankings · ${worldName}`}
         title="Highscores"
         subtitle="Live authoritative standings ranked from actual player progression across Eldoria."
+        breadcrumbs={getBreadcrumbTrail('/highscores')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8 space-y-6">

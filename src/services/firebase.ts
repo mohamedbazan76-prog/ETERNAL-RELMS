@@ -992,3 +992,33 @@ export async function leaveGuild(guildId: string, uid: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function updateGuildMemberRank(
+  guildId: string,
+  memberUid: string,
+  rank: 'officer' | 'member'
+): Promise<void> {
+  const path = `guilds/${guildId}/members/${memberUid}`;
+  try {
+    await updateDoc(doc(db, 'guilds', guildId, 'members', memberUid), {
+      rank,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function kickGuildMember(guildId: string, memberUid: string): Promise<void> {
+  const path = `guilds/${guildId}/members/${memberUid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'guilds', guildId, 'members', memberUid));
+    batch.update(doc(db, 'guilds', guildId), {
+      memberCount: increment(-1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

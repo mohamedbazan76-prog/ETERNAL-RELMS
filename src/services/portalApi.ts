@@ -12,6 +12,17 @@ import type {
   SupportTicket,
   WorldServerConfig,
 } from '../shared/portalTypes';
+import type {
+  ActiveWorldEvent,
+  ExpansionQuestDef,
+  RepeatableTaskDef,
+} from '../shared/expansionQuestsEvents';
+import type {
+  FurnitureCatalogDef,
+  HouseDefinition,
+  HouseOwnershipRecord,
+  PlacedFurnitureItem,
+} from '../shared/housingPremium';
 
 let inMemoryAuthToken: string | null = null;
 
@@ -431,4 +442,235 @@ export const portalApi = {
     }),
   getAdminAuditLogs: (limit = 120) =>
     apiRequest<{ logs: AuditLogEntry[] }>(`/api/admin/audit-logs?limit=${limit}`),
+
+  // Expansion Quests, Daily/Weekly Tasks & World Events
+  getExpansionOverview: () =>
+    apiRequest<{
+      quests: ExpansionQuestDef[];
+      dailyTasks: RepeatableTaskDef[];
+      weeklyTasks: RepeatableTaskDef[];
+      worldEvents: ActiveWorldEvent[];
+    }>('/api/expansion/overview'),
+  getExpansionProgress: () =>
+    apiRequest<{
+      progress: {
+        dayKey: string;
+        weekKey: string;
+        quests: Record<string, { kills: number; claimed: boolean }>;
+        daily: Record<string, { kills: number; claimed: boolean }>;
+        weekly: Record<string, { kills: number; claimed: boolean }>;
+      };
+      worldEvents: ActiveWorldEvent[];
+    }>('/api/expansion/progress'),
+  claimExpansionTask: (payload: { kind: 'quest' | 'daily' | 'weekly'; taskId: string; characterId?: string }) =>
+    apiRequest<{
+      ok: boolean;
+      rewardGold: number;
+      rewardXp: number;
+      rewardItemId: string | null;
+      rewardItemQty: number;
+      progress: {
+        dayKey: string;
+        weekKey: string;
+        quests: Record<string, { kills: number; claimed: boolean }>;
+        daily: Record<string, { kills: number; claimed: boolean }>;
+        weekly: Record<string, { kills: number; claimed: boolean }>;
+      };
+    }>('/api/expansion/claim', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // Premium Membership & Sanctum Gate
+  getPremiumStatus: () =>
+    apiRequest<{
+      active: boolean;
+      expiresAtMs: number;
+      daysRemaining: number;
+      sanctumGate: {
+        id: string;
+        name: string;
+        floor: number;
+        x: number;
+        z: number;
+        minLevel: number;
+        description: string;
+      };
+    }>('/api/premium/status'),
+  enterPremiumSanctum: () =>
+    apiRequest<{ allowed: boolean; sanctum: { id: string; name: string; floor: number; x: number; z: number } }>(
+      '/api/premium/enter-sanctum',
+      { method: 'POST' }
+    ),
+  adminUpdatePremium: (payload: { accountId: string; action: 'grant' | 'revoke'; days?: number }) =>
+    apiRequest<{ ok: boolean; active: boolean; premium: { expiresAtMs: number } }>('/api/admin/premium', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Purchasable Eldoria & Frozen Harbor Houses + Decoration Mode
+  listHouses: () =>
+    apiRequest<{
+      definitions: HouseDefinition[];
+      records: HouseOwnershipRecord[];
+      furnitureCatalog: FurnitureCatalogDef[];
+    }>('/api/houses'),
+  buyHouse: (houseId: string, characterId?: string) =>
+    apiRequest<{ ok: boolean; house: HouseOwnershipRecord; remainingGold: number }>(
+      `/api/houses/${encodeURIComponent(houseId)}/buy`,
+      { method: 'POST', body: JSON.stringify({ characterId }) }
+    ),
+  sellHouse: (houseId: string) =>
+    apiRequest<{ ok: boolean; refundGold: number; house: HouseOwnershipRecord }>(
+      `/api/houses/${encodeURIComponent(houseId)}/sell`,
+      { method: 'POST' }
+    ),
+  saveHouseFurniture: (houseId: string, furniture: PlacedFurnitureItem[]) =>
+    apiRequest<{ ok: boolean; house: HouseOwnershipRecord }>(
+      `/api/houses/${encodeURIComponent(houseId)}/furniture`,
+      { method: 'PUT', body: JSON.stringify({ furniture }) }
+    ),
+  saveHouseVisitors: (
+    houseId: string,
+    visitorAccessMode: 'private' | 'friends' | 'public',
+    allowedVisitorNames: string[]
+  ) =>
+    apiRequest<{ ok: boolean; house: HouseOwnershipRecord }>(
+      `/api/houses/${encodeURIComponent(houseId)}/visitors`,
+      { method: 'PUT', body: JSON.stringify({ visitorAccessMode, allowedVisitorNames }) }
+    ),
+
+  // =========================================================================
+  // COMMERCIAL MILESTONE APIs (Payments, Orders, Market, Guild Bank, Arena)
+  // =========================================================================
+  getStoreConfig: () =>
+    apiRequest<{
+      productId: string;
+      productName: string;
+      durationDays: number;
+      priceEgp: number;
+      currency: 'EGP';
+      paymobConfigured: boolean;
+      paymobWebhookConfigured: boolean;
+      manualInstaPayConfigured: boolean;
+      instaPayHandle: string | null;
+      benefits: { id: string; title: string; description: string }[];
+      cosmetics: { id: string; name: string; category: string; priceGold: number; previewBadge: string; description: string }[];
+    }>('/api/payments/config'),
+  createPaymobCheckout: (characterId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      configured: boolean;
+      fallbackAvailable?: boolean;
+      checkoutUrl?: string;
+      message?: string;
+      error?: string;
+    }>('/api/payments/paymob/create', {
+      method: 'POST',
+      body: JSON.stringify({ characterId }),
+    }),
+  submitManualInstaPay: (payload: {
+    referenceNumber: string;
+    proofUrl?: string;
+    proofNote?: string;
+    characterId?: string;
+  }) =>
+    apiRequest<{ ok: boolean; order: import('../shared/commercialSystems').PaymentOrder }>(
+      '/api/payments/instapay/manual',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getPaymentHistory: () =>
+    apiRequest<{
+      premium: { active: boolean; expiresAtMs: number; daysRemaining: number };
+      orders: import('../shared/commercialSystems').PaymentOrder[];
+      transactions: import('../shared/commercialSystems').PaymentTransaction[];
+    }>('/api/payments/history'),
+  getAdminOrders: (status?: string) =>
+    apiRequest<{ orders: import('../shared/commercialSystems').PaymentOrder[] }>(
+      `/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+  decideAdminOrder: (orderId: string, decision: 'approve' | 'reject', adminNote?: string) =>
+    apiRequest<{ ok: boolean; order: import('../shared/commercialSystems').PaymentOrder }>(
+      `/api/admin/orders/${encodeURIComponent(orderId)}/decide`,
+      { method: 'POST', body: JSON.stringify({ decision, adminNote }) }
+    ),
+  getMarketListings: () =>
+    apiRequest<{ listings: import('../shared/commercialSystems').MarketListing[] }>('/api/market/listings'),
+  createMarketListing: (payload: { itemId: string; qty: number; priceGold: number; characterId?: string }) =>
+    apiRequest<{ ok: boolean; listing: import('../shared/commercialSystems').MarketListing }>(
+      '/api/market/listings',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  buyMarketListing: (listingId: string, characterId?: string) =>
+    apiRequest<{ ok: boolean; listing: import('../shared/commercialSystems').MarketListing; remainingGold: number; feeSinkGold: number }>(
+      `/api/market/listings/${encodeURIComponent(listingId)}/buy`,
+      { method: 'POST', body: JSON.stringify({ characterId }) }
+    ),
+  cancelMarketListing: (listingId: string) =>
+    apiRequest<{ ok: boolean; listing: import('../shared/commercialSystems').MarketListing }>(
+      `/api/market/listings/${encodeURIComponent(listingId)}/cancel`,
+      { method: 'POST' }
+    ),
+  getGuildBank: (guildId: string) =>
+    apiRequest<{
+      bank: import('../shared/commercialSystems').GuildBankRecord;
+      scrims: import('../shared/commercialSystems').GuildScrimSchedule[];
+    }>(`/api/guilds/${encodeURIComponent(guildId)}/bank`),
+  depositGuildBank: (guildId: string, payload: { gold?: number; itemId?: string; qty?: number }) =>
+    apiRequest<{ ok: boolean; bank: import('../shared/commercialSystems').GuildBankRecord }>(
+      `/api/guilds/${encodeURIComponent(guildId)}/bank/deposit`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  withdrawGuildBank: (guildId: string, payload: { gold?: number; itemId?: string; qty?: number }) =>
+    apiRequest<{ ok: boolean; bank: import('../shared/commercialSystems').GuildBankRecord }>(
+      `/api/guilds/${encodeURIComponent(guildId)}/bank/withdraw`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  scheduleGuildScrim: (
+    guildId: string,
+    payload: { opponentGuildName: string; scheduledForIso: string; mode: '5v5' | '10v10' | 'open'; notes?: string }
+  ) =>
+    apiRequest<{ ok: boolean; scrim: import('../shared/commercialSystems').GuildScrimSchedule }>(
+      `/api/guilds/${encodeURIComponent(guildId)}/scrims`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getArenaLeaderboard: () =>
+    apiRequest<{
+      leaderboard: import('../shared/commercialSystems').ArenaRatingRecord[];
+      recentMatches: import('../shared/commercialSystems').ArenaMatchRecord[];
+    }>('/api/arena/leaderboard'),
+  getRetentionStatus: () =>
+    apiRequest<{
+      loginReward: {
+        canClaim: boolean;
+        streak: number;
+        reward: import('../shared/commercialSystems').LoginRewardDef;
+        lastClaimDayKey: string;
+      };
+      activeEvents: ActiveWorldEvent[];
+      bossTimers: (import('../shared/commercialSystems').BossTimerMeta & {
+        status: 'alive' | 'respawning';
+        remainingSeconds: number;
+        respawnAtMs: number;
+      })[];
+      unlockedCosmetics: string[];
+    }>('/api/retention/status'),
+  claimLoginReward: (characterId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      reward: import('../shared/commercialSystems').LoginRewardDef;
+      streak: number;
+      newGold: number;
+    }>('/api/retention/login-claim', { method: 'POST', body: JSON.stringify({ characterId }) }),
+  purchaseCosmetic: (cosmeticId: string, characterId?: string) =>
+    apiRequest<{ ok: boolean; unlockedCosmetics: string[]; remainingGold: number }>(
+      '/api/cosmetics/purchase',
+      { method: 'POST', body: JSON.stringify({ cosmeticId, characterId }) }
+    ),
+  getHouseChest: (houseId: string) =>
+    apiRequest<{ chest: import('../shared/commercialSystems').HouseChestRecord; maxSlots: number }>(
+      `/api/houses/${encodeURIComponent(houseId)}/chest`
+    ),
+  updateHouseChest: (houseId: string, payload: { action: 'deposit' | 'withdraw'; itemId: string; qty: number; characterId?: string }) =>
+    apiRequest<{ ok: boolean; chest: import('../shared/commercialSystems').HouseChestRecord }>(
+      `/api/houses/${encodeURIComponent(houseId)}/chest`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
 };

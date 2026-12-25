@@ -1142,6 +1142,14 @@ export function buildRemainingRedesignedMonster(
     innerSkull.position.set(-0.08, -0.06, -0.08);
     torsoG.add(dome, baseRim, innerCore, innerSkull);
 
+    // Sculpted wet dorsal ridge & suspended toxic bubbles for clearer silhouette read
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + 0.4;
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.065 + (i % 2) * 0.025, 6, 5), coreMat);
+      orb.position.set(Math.cos(a) * 0.42, -0.1 + (i % 3) * 0.14, Math.sin(a) * 0.42);
+      torsoG.add(orb);
+    }
+
     const headG = new THREE.Group();
     headG.position.set(0, 0.14, 0.52);
     for (const s of [-1, 1]) {
@@ -1151,7 +1159,10 @@ export function buildRemainingRedesignedMonster(
       pupil.position.set(s * 0.21, 0.06, 0.105);
       const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.1, 6, 5), coreMat);
       bubble.position.set(s * 0.36, 0.38, -0.32);
-      headG.add(eye, pupil, bubble);
+      const tendril = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.28, 5), gelHit);
+      tendril.position.set(s * 0.32, -0.22, -0.04);
+      tendril.rotation.set(0.35, 0, -s * 0.55);
+      headG.add(eye, pupil, bubble, tendril);
     }
     torsoG.add(headG);
 
@@ -1358,14 +1369,16 @@ export function buildRemainingRedesignedMonster(
     // darker underside belly, cream carapace lip, articulated upper/lower crusher claws,
     // tall stalked eyes with glossy dark pupils & golden sclera, and splayed dark-tipped legs.
     const shellHit = px.crabShell.clone();
-    shellHit.roughness = 0.36;
-    shellHit.metalness = 0.14;
+    shellHit.roughness = 0.28;
+    shellHit.metalness = 0.16;
     const hitMaterials = [shellHit];
     const bellyMat = new THREE.MeshStandardMaterial({ color: 0x451414, roughness: 0.72, metalness: 0.06 });
-    const creamLipMat = new THREE.MeshStandardMaterial({ color: 0xfbe3c4, roughness: 0.44, metalness: 0.06 });
-    const clawTipMat = new THREE.MeshStandardMaterial({ color: 0x2a1414, roughness: 0.28, metalness: 0.22 });
-    const eyeScleraMat = makeEyeGlowMat(0xfef08a, 0xeab308, 1.5);
-    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.08, metalness: 0.1 });
+    const creamLipMat = new THREE.MeshStandardMaterial({ color: 0xfbe3c4, roughness: 0.42, metalness: 0.08 });
+    const clawTipMat = new THREE.MeshStandardMaterial({ color: 0x2a1414, roughness: 0.24, metalness: 0.26 });
+    const eyeScleraMat = makeEyeGlowMat(0xfef08a, 0xeab308, 1.65);
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.06, metalness: 0.12 });
+    const barnacleMat = new THREE.MeshStandardMaterial({ color: 0xd9cbb8, roughness: 0.78, metalness: 0.04 });
+    const aquaPoreMat = makeEyeGlowMat(0x67e8f9, 0x0891b2, 1.15);
 
     const torsoG = new THREE.Group();
     torsoG.position.y = 0.38;
@@ -1391,6 +1404,36 @@ export function buildRemainingRedesignedMonster(
     lip.scale.set(1.27, 0.92, 0.85);
     lip.position.y = -0.02;
     torsoG.add(lip);
+
+    // Layered carapace ridge plate + subtle asymmetric barnacle clusters + reef-glow pores
+    const dorsalPlateGeo = new THREE.BoxGeometry(0.46, 0.08, 0.16);
+    for (let pi = 0; pi < 2; pi++) {
+      const plate = new THREE.Mesh(dorsalPlateGeo, creamLipMat);
+      plate.position.set(0, 0.42 - pi * 0.08, -0.04 - pi * 0.22);
+      plate.scale.set(1 - pi * 0.22, 1, 1);
+      plate.rotation.x = -0.2 - pi * 0.25;
+      torsoG.add(plate);
+    }
+    const barnacleGeo = new THREE.CylinderGeometry(0.036, 0.064, 0.085, 6);
+    const barnacleCoords: Array<[number, number, number, number]> = [
+      [-0.56, 0.24, -0.24, 1.0],
+      [-0.44, 0.31, -0.34, 0.72],
+      [0.48, 0.26, -0.18, 0.88],
+      [0.62, 0.18, -0.28, 0.65],
+    ];
+    for (const [bx, by, bz, bs] of barnacleCoords) {
+      const b = new THREE.Mesh(barnacleGeo, barnacleMat);
+      b.position.set(bx, by, bz);
+      b.scale.setScalar(bs);
+      b.rotation.set(-0.22, bx * 2, bx > 0 ? -0.34 : 0.34);
+      torsoG.add(b);
+    }
+    const poreGeo = new THREE.SphereGeometry(0.03, 5, 4);
+    for (const s of [-1, 1]) {
+      const pore = new THREE.Mesh(poreGeo, aquaPoreMat);
+      pore.position.set(s * 0.58, 0.22, 0.24);
+      torsoG.add(pore);
+    }
 
     // Bold symmetrical lateral shell horns (distinct silhouette from top-down)
     for (const s of [-1, 1]) {

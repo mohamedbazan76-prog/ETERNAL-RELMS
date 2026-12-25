@@ -53,6 +53,7 @@ import {
   SKILL_LABELS,
   SPELLS,
   VOCATIONS,
+  ZONES,
   applySkillDeathLoss,
   applySkillTries,
   canEquipItem,
@@ -93,6 +94,14 @@ import {
   CATHEDRAL_SEAL_MECHANISMS,
 } from './src/shared/forgottenCathedral.ts';
 import { buildIronfistSpawns } from './src/shared/ironfistCamp.ts';
+import {
+  FROZEN_HARBOR_SPAWN,
+  FROZEN_HARBOR_TEMPLE,
+  buildIceContinentSpawns,
+  isIceContinentZone,
+  isInsideIceContinentWorld,
+} from './src/shared/iceContinent.ts';
+import { isPremiumActive } from './src/shared/housingPremium.ts';
 import { getShopRejectionReason } from './src/shared/shopPolicy.ts';
 import {
   SKILL_RATE_LIMITS,
@@ -135,13 +144,20 @@ import {
 import {
   PLAYER_COLLISION_RADIUS,
   canStepPastEntities,
+  computeGentleSeparation,
   createEntityObstaclePredicate,
   findNearestFreeEntitySpot,
   getMonsterCollisionRadius,
+  isReasonablePvpDamage,
   isSpotFreeOfEntities,
   resolveEntityStep,
+  resolveSmoothPlayerStep,
   type BlockingEntity,
 } from './src/shared/entityCollision.ts';
+import { computeActiveEventMultipliers } from './src/shared/expansionQuestsEvents.ts';
+import { rollClassBalancedBonusLoot } from './src/shared/lootBalance.ts';
+import { getPremiumRecord, recordExpansionMonsterKill } from './src/server/expansionStore.ts';
+import { recordBossKillTimestamp } from './src/server/commercialStore.ts';
 import {
   appendAuditLog,
   attachCharacterToAccount,
@@ -192,7 +208,33 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT || 3000);
+function resolveServerPort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port' && args[i + 1] && Number.isFinite(Number(args[i + 1]))) {
+      return Number(args[i + 1]);
+    }
+    if (arg.startsWith('--port=')) {
+      const val = Number(arg.slice('--port='.length));
+      if (Number.isFinite(val)) return val;
+    }
+  }
+  const envPort = process.env.PORT;
+  const nginxPort = process.env.NGINX_PORT;
+  if (envPort && envPort !== nginxPort && Number.isFinite(Number(envPort))) {
+    return Number(envPort);
+  }
+  if (process.env.npm_config_port && Number.isFinite(Number(process.env.npm_config_port))) {
+    return Number(process.env.npm_config_port);
+  }
+  if (process.env.DEFAULT_APP_PORT && Number.isFinite(Number(process.env.DEFAULT_APP_PORT))) {
+    return Number(process.env.DEFAULT_APP_PORT);
+  }
+  return 3000;
+}
+
+const PORT = resolveServerPort();
 const IS_PROD = process.env.NODE_ENV === 'production';
 let serverTickAvgMs = 0;
 let serverTickMaxMs = 0;
@@ -494,14 +536,12 @@ function scheduleWorldPersist() {
 }
 
 function loadWorldStateSync() {
-  const verifiedSnapshot = findLatestVerifiedBackupFile('world-state.json');
-  const candidates = [WORLD_STATE_FILE, WORLD_BACKUP_FILE, ...(verifiedSnapshot ? [verifiedSnapshot] : [])];
   let primaryCorrupted = false;
-  for (const filePath of candidates) {
+  const tryLoadWorldFile = (filePath: string): boolean => {
     try {
-      if (!fs.existsSync(filePath)) continue;
+      if (!fs.existsSync(filePath)) return false;
       const raw = fs.readFileSync(filePath, 'utf8');
-      if (!raw || !raw.trim()) continue;
+      if (!raw || !raw.trim()) return false;
       const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid world snapshot structure');
@@ -557,13 +597,20 @@ function loadWorldStateSync() {
         console.warn(`Recovered world state from backup snapshot: ${filePath}`);
         flushWorldStateSync(true);
       }
-      return;
+      return true;
     } catch (err) {
       if (filePath === WORLD_STATE_FILE) primaryCorrupted = true;
       recordPersistenceEvent('corruptedSnapshotsRejected', `Unreadable world snapshot: ${path.basename(filePath)}`);
       console.error(`Failed to load persisted world state from ${filePath}:`, err);
+      return false;
     }
-  }
+  };
+
+  if (tryLoadWorldFile(WORLD_STATE_FILE)) return;
+  if (tryLoadWorldFile(WORLD_BACKUP_FILE)) return;
+  const verifiedSnapshot = findLatestVerifiedBackupFile('world-state.json');
+  if (verifiedSnapshot && tryLoadWorldFile(verifiedSnapshot)) return;
+
   if (primaryCorrupted) {
     const quarantinePath = `${WORLD_STATE_FILE}.corrupt.${Date.now()}`;
     try {
@@ -1309,6 +1356,18 @@ function collectBlockingEntitiesNear(
   return blockers;
 }
 
+interface KillFeedEntry {
+  id: string;
+  attackerName: string;
+  victimName: string;
+  zone: string;
+  floor: FloorId;
+  justified: boolean;
+  timestamp: number;
+}
+const recentKillFeed: KillFeedEntry[] = [];
+const MAX_KILL_FEED = 20;
+
 function resolveActorStep(
   actorId: string,
   actorRadius: number,
@@ -1319,7 +1378,7 @@ function resolveActorStep(
   floor: FloorId
 ): { x: number; z: number; blocked: boolean; blockedByEntity: boolean } {
   const blockers = collectBlockingEntitiesNear(floor, fromX, fromZ, 6.5, actorId);
-  return resolveEntityStep(
+  return resolveSmoothPlayerStep(
     fromX,
     fromZ,
     toX,
@@ -1381,11 +1440,17 @@ const IRONFIST_SPAWNS: BaseSpawnDef[] = buildIronfistSpawns({
   isWalkable: isWalkableWorld,
   existingSpawns: [...EXPANDED_BASE_SPAWNS, ...UNDERGROUND_OVERHAUL_SPAWNS, ...CATHEDRAL_SPAWNS],
 });
+const ICE_SPAWNS: BaseSpawnDef[] = buildIceContinentSpawns({
+  templates: MONSTER_TEMPLATES,
+  isWalkable: isWalkableWorld,
+  existingSpawns: [...EXPANDED_BASE_SPAWNS, ...UNDERGROUND_OVERHAUL_SPAWNS, ...CATHEDRAL_SPAWNS, ...IRONFIST_SPAWNS],
+});
 const EXPANDED_SPAWN_DEFINITIONS: BaseSpawnDef[] = [
   ...EXPANDED_BASE_SPAWNS,
   ...UNDERGROUND_OVERHAUL_SPAWNS,
   ...CATHEDRAL_SPAWNS,
   ...IRONFIST_SPAWNS,
+  ...ICE_SPAWNS,
 ];
 
 function initMonsters() {
@@ -2257,10 +2322,32 @@ function handleNpcInteract(p: ServerPlayer, rawNpcId: string): boolean {
   return progressed;
 }
 
+function isPlayerIceContinentPremium(p: ServerPlayer, now = Date.now()): boolean {
+  const metaAccId = getOrInitCharacterMeta(p.id).accountId;
+  if (metaAccId && isPremiumActive(getPremiumRecord(metaAccId), now)) return true;
+  const ownerId = p.char.ownerUid;
+  if (ownerId && isPremiumActive(getPremiumRecord(ownerId), now)) return true;
+  return false;
+}
+
+function sendPremiumGateBlocked(p: ServerPlayer, message?: string) {
+  sendJson(p.ws, {
+    type: 'premium_gate_blocked',
+    reason: 'premium_required',
+    message:
+      message ||
+      'The Ice Continent (Lv 8–150) requires an active 30-day Premium Membership.',
+  });
+}
+
 function tryTriggerStairs(p: ServerPlayer, now = Date.now()): boolean {
   if (now - p.lastStairAt < 900) return false;
   const portal = findStairPortalNear(p.x, p.z, p.floor, 1.9);
   if (!portal) return false;
+  if (isInsideIceContinentWorld(portal.toX, portal.toZ) && !isPlayerIceContinentPremium(p, now)) {
+    sendPremiumGateBlocked(p);
+    return false;
+  }
   p.lastStairAt = now;
   p.floor = portal.toFloor;
   const landing = snapToWalkable(
@@ -2380,9 +2467,18 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   m.respawnAt =
     Date.now() + computeMonsterRespawnDelayMs(tpl, respawnRate, { floor: m.floor });
   recordCharacterMonsterKill(killer.id);
+  const evtMult = computeActiveEventMultipliers(getZoneAt(m.x, m.z, m.floor), m.floor);
+  const expansionKey = (killer.char as { ownerUid?: string }).ownerUid || killer.id;
+  recordExpansionMonsterKill(expansionKey, m.templateId);
+  if (m.templateId) {
+    recordBossKillTimestamp(m.templateId);
+  }
 
   // Generate authoritative Loot Bag in 3D world with real instance UIDs
-  const gold = Math.max(1, Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate));
+  const gold = Math.max(
+    1,
+    Math.round(randInt(tpl.goldMin, tpl.goldMax) * cfgRate.lootRate * evtMult.goldMult)
+  );
   const droppedItems: WorldLootItem[] = [];
   const eligibleLoot = tpl.lootTable.filter((entry) => {
     const def = ITEMS[entry.itemId];
@@ -2432,6 +2528,13 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
       !droppedItems.some((it) => it.itemId === step.targetItemId)
     ) {
       droppedItems.push({ uid: nextId('inst'), itemId: step.targetItemId, qty: 1 });
+    }
+  }
+  // Additive vocation- & level-balanced bonus loot (never removes existing drops)
+  const classBonusDrops = rollClassBalancedBonusLoot(tpl.level, killer.char.vocation, Boolean(tpl.isBoss));
+  for (const bDrop of classBonusDrops) {
+    if (ITEMS[bDrop.itemId]) {
+      droppedItems.push({ uid: nextId('inst'), itemId: bDrop.itemId, qty: bDrop.qty });
     }
   }
   const hasRare = droppedItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity));
@@ -2516,7 +2619,7 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   }
 
   const partyBonus = recipients.length > 1 ? 1.25 : 1.0;
-  const xpEach = Math.max(1, Math.round((tpl.xpReward * partyBonus * getWorldConfig().xpRate) / recipients.length));
+  const xpEach = Math.max(1, Math.round((tpl.xpReward * partyBonus * getWorldConfig().xpRate * evtMult.xpMult) / recipients.length));
   for (const rec of recipients) {
     grantXp(rec, xpEach);
     const maxSoul = rec.char.maxSoul || 100;
@@ -2743,17 +2846,22 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
     victim.char.blessings = 0;
   }
 
-  // Respawn inside Temple of the Sun (Egypt/North Desert), Cathedral of Aether, Port Solis Sanctuary, or Eldoria Temple
+  // Respawn inside Temple of the Aurora (Ice Continent), Temple of the Sun (Egypt/North Desert), Cathedral of Aether, Port Solis Sanctuary, or Eldoria Temple
+  const respawnAtFrozen =
+    isInsideIceContinentWorld(deathX, deathZ) || isIceContinentZone(victim.char.zone);
   const respawnAtEgypt =
-    deathZ <= -114 ||
-    victim.char.zone === 'egypt' ||
-    victim.char.zone === 'north_desert';
+    !respawnAtFrozen &&
+    (deathZ <= -114 ||
+      victim.char.zone === 'egypt' ||
+      victim.char.zone === 'north_desert');
   const respawnAtAetherport =
+    !respawnAtFrozen &&
     !respawnAtEgypt &&
     (deathX >= 320 ||
       victim.char.zone === 'aetherport' ||
       victim.char.zone === 'darkwood_forest');
   const respawnAtSolis =
+    !respawnAtFrozen &&
     !respawnAtEgypt &&
     !respawnAtAetherport &&
     (deathX >= 134 ||
@@ -2761,20 +2869,24 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
       victim.char.zone === 'solis_shores' ||
       victim.char.zone === 'solis_cove' ||
       victim.char.zone === 'solis_abyss');
-  const spawnAnchor = respawnAtEgypt
-    ? { x: 81, z: -481 }
-    : respawnAtAetherport
-      ? { x: 383, z: -31 }
-      : respawnAtSolis
-        ? { x: 163, z: -21 }
-        : { x: -15, z: -13 };
-  const templeName = respawnAtEgypt
-    ? 'Temple of the Sun'
-    : respawnAtAetherport
-      ? 'Cathedral of Aether'
-      : respawnAtSolis
-        ? 'Port Solis Sanctuary'
-        : 'Eldoria Temple';
+  const spawnAnchor = respawnAtFrozen
+    ? { x: FROZEN_HARBOR_TEMPLE.x, z: FROZEN_HARBOR_TEMPLE.z }
+    : respawnAtEgypt
+      ? { x: 81, z: -481 }
+      : respawnAtAetherport
+        ? { x: 383, z: -31 }
+        : respawnAtSolis
+          ? { x: 163, z: -21 }
+          : { x: -15, z: -13 };
+  const templeName = respawnAtFrozen
+    ? 'Temple of the Aurora'
+    : respawnAtEgypt
+      ? 'Temple of the Sun'
+      : respawnAtAetherport
+        ? 'Cathedral of Aether'
+        : respawnAtSolis
+          ? 'Port Solis Sanctuary'
+          : 'Eldoria Temple';
   const spawn = snapToWalkable(spawnAnchor.x, spawnAnchor.z, 0);
   victim.floor = 0;
   victim.char.floor = 0;
@@ -2841,6 +2953,22 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
       'combat'
     );
   }
+  if (isPvpDeath && resolvedKiller) {
+    const kfEntry: KillFeedEntry = {
+      id: nextId('kf'),
+      attackerName: resolvedKiller.char.name,
+      victimName: victim.char.name,
+      zone: ZONES[getZoneAt(deathX, deathZ, deathFloor)]?.name || 'Eldoria',
+      floor: deathFloor,
+      justified: Boolean(victim.skull !== 'none' || victim.attackedPlayers.has(resolvedKiller.id)),
+      timestamp: now,
+    };
+    recentKillFeed.push(kfEntry);
+    if (recentKillFeed.length > MAX_KILL_FEED) {
+      recentKillFeed.shift();
+    }
+    broadcast({ type: 'kill_feed', entry: kfEntry });
+  }
   victim.char.posX = round2(victim.x);
   victim.char.posZ = round2(victim.z);
   victim.char.zone = getZoneAt(victim.x, victim.z, 0);
@@ -2874,6 +3002,10 @@ function applyDamageToPlayer(
     const check = canAttackPlayer(meta.attackerPlayer, victim, now);
     if (!check.ok) {
       if (check.reason) sendSystemMessage(meta.attackerPlayer, check.reason, 'combat');
+      return;
+    }
+    // Sanity check blocking impossible raw PvP damage values
+    if (!isReasonablePvpDamage(rawDmg, meta.attackerPlayer.char.level)) {
       return;
     }
     registerPvpAggression(meta.attackerPlayer, victim, now);
@@ -3585,7 +3717,7 @@ function executeCastSpell(p: ServerPlayer, spellId: string) {
           const frac = (stopDist * (i / steps)) / d;
           const nx = originX + dx * frac;
           const nz = originZ + dz * frac;
-          if (canStepTransition(p.x, p.z, nx, nz, p.floor)) {
+          if (canStepActor(p.id, PLAYER_COLLISION_RADIUS, p.x, p.z, nx, nz, p.floor)) {
             p.x = nx;
             p.z = nz;
           } else {
@@ -5186,16 +5318,6 @@ async function startServer() {
     // Cloud Run only exposes port 3000 over HTTPS; disable Vite HMR WebSocket (port 24678)
     // so @vite/client never triggers "WebSocket closed without opened" in preview/dev iframes.
     process.env.DISABLE_HMR = 'true';
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: null,
-      },
-      appType: 'spa',
-    });
 
     // Vite 8 still injects /@vite/client in middlewareMode even with hmr:false & ws:false,
     // which otherwise opens a failing WebSocket to port 24678 behind Cloud Run HTTPS.
@@ -5247,7 +5369,49 @@ export class ErrorOverlay {}
 `);
     });
 
-    app.use(vite.middlewares);
+    // Initialize Vite dev server asynchronously so port 3000 binds immediately
+    // without blocking readiness checks during Vite/Tailwind plugin startup.
+    let viteServer: Awaited<ReturnType<(typeof import('vite'))['createServer']>> | null = null;
+    let viteInitError: Error | null = null;
+    const viteReadyPromise = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: false,
+            ws: false,
+            watch: null,
+          },
+          appType: 'spa',
+        })
+      )
+      .then((instance) => {
+        viteServer = instance;
+        return instance;
+      })
+      .catch((err) => {
+        viteInitError = err instanceof Error ? err : new Error(String(err));
+        console.error('Failed to initialize Vite dev middleware:', viteInitError);
+        return null;
+      });
+
+    app.use((req, res, next) => {
+      if (viteServer) {
+        viteServer.middlewares(req, res, next);
+        return;
+      }
+      if (viteInitError) {
+        res.status(503).type('text/plain').send(`Vite initialization error: ${viteInitError.message}`);
+        return;
+      }
+      void viteReadyPromise.then((instance) => {
+        if (instance) {
+          instance.middlewares(req, res, next);
+        } else {
+          res.status(503).type('text/plain').send(`Vite initialization error: ${viteInitError?.message || 'Unknown error'}`);
+        }
+      });
+    });
   }
 
   const wss = new WebSocketServer({
@@ -5400,7 +5564,7 @@ export class ErrorOverlay {}
 
     ensureNormalizedQuests(mergedChar);
 
-    const startFloor = normalizeFloor(mergedChar.floor);
+    let startFloor = normalizeFloor(mergedChar.floor);
     const rawStartX =
       typeof mergedChar.posX === 'number' &&
       mergedChar.posX >= WORLD_MIN_X + 2 &&
@@ -5413,7 +5577,17 @@ export class ErrorOverlay {}
       mergedChar.posZ <= WORLD_MAX_Z - 2
         ? mergedChar.posZ
         : 5;
-    const safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
+    let safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
+    const joinHasPremium = Boolean(
+      (authAccount && isPremiumActive(getPremiumRecord(authAccount.id))) ||
+        (mergedChar.ownerUid && isPremiumActive(getPremiumRecord(mergedChar.ownerUid)))
+    );
+    let blockedIceLogin = false;
+    if ((isInsideIceContinentWorld(safeStart.x, safeStart.z) || isIceContinentZone(mergedChar.zone)) && !joinHasPremium) {
+      startFloor = 0;
+      safeStart = snapToWalkable(-15, -13, 0);
+      blockedIceLogin = true;
+    }
     mergedChar.posX = safeStart.x;
     mergedChar.posZ = safeStart.z;
     mergedChar.floor = startFloor;
@@ -5639,6 +5813,9 @@ export class ErrorOverlay {}
       openSecretPassages: getOpenSecretPassageIds(),
     });
 
+    if (blockedIceLogin) {
+      sendPremiumGateBlocked(sp, 'Your Premium Membership expired — returned safely to Eldoria Temple.');
+    }
     if (pendingRuneNotice) {
       sendSystemMessage(sp, formatRuneCompensationMessage(pendingRuneNotice), 'system');
     }
@@ -5728,13 +5905,33 @@ export class ErrorOverlay {}
             }
             candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, candX));
             candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, candZ));
+            if (isInsideIceContinentWorld(candX, candZ) && !isPlayerIceContinentPremium(p, now)) {
+              candX = Math.min(705, candX);
+              sendPremiumGateBlocked(p);
+            }
 
             const prevX = p.x;
             const prevZ = p.z;
-            // Server-authoritative grid + physical entity collision (applies inside AND outside PZ) with smooth axis-sliding
+            // Server-authoritative grid + physical entity collision (applies inside AND outside PZ) with smooth tangent-sliding
             const movedRes = resolveActorStep(p.id, PLAYER_COLLISION_RADIUS, p.x, p.z, candX, candZ, p.floor);
             p.x = movedRes.x;
             p.z = movedRes.z;
+            // Gentle server-side separation pass guarantees zero permanent player stacking on lag/reconnect
+            const nearbyPlayers = collectBlockingEntitiesNear(p.floor, p.x, p.z, 3.2, p.id);
+            const sep = computeGentleSeparation(
+              p.id,
+              p.x,
+              p.z,
+              PLAYER_COLLISION_RADIUS,
+              p.floor,
+              nearbyPlayers,
+              (fx, fz, tx2, tz2) => canStepTransition(fx, fz, tx2, tz2, p.floor),
+              0.12
+            );
+            if (sep.separated) {
+              p.x = sep.x;
+              p.z = sep.z;
+            }
             const movedDist = Math.hypot(p.x - prevX, p.z - prevZ);
             const spentSec = allowedRate > 0 ? movedDist / allowedRate : 0;
             p.moveCreditSec = Math.max(0, p.moveCreditSec - spentSec);
@@ -5819,6 +6016,11 @@ export class ErrorOverlay {}
           // 2. Strict walkability validation on destination tile on active floor
           if (!isWalkableWorld(tx, tz, p.floor)) {
             sendPreview({ path: p.clickPath, rejected: 'blocked_tile' });
+            return;
+          }
+          if (isInsideIceContinentWorld(tx, tz) && !isPlayerIceContinentPremium(p, now)) {
+            sendPremiumGateBlocked(p);
+            sendPreview({ path: [], rejected: 'premium_required' });
             return;
           }
 
@@ -6001,13 +6203,15 @@ export class ErrorOverlay {}
           const eldoriaCap = resolveNpcById('npc-captain-eldoria');
           const solisCap = resolveNpcById('npc-captain-solis');
           const aetherCap = resolveNpcById('npc-captain-aetherport');
+          const frozenCap = resolveNpcById('npc-captain-frozen');
           const nearEldoriaCap = eldoriaCap && Math.hypot(eldoriaCap.x - p.x, eldoriaCap.z - p.z) <= 7.5;
           const nearSolisCap = solisCap && Math.hypot(solisCap.x - p.x, solisCap.z - p.z) <= 7.5;
           const nearAetherCap = aetherCap && Math.hypot(aetherCap.x - p.x, aetherCap.z - p.z) <= 7.5;
-          if (!nearEldoriaCap && !nearSolisCap && !nearAetherCap) {
+          const nearFrozenCap = frozenCap && Math.hypot(frozenCap.x - p.x, frozenCap.z - p.z) <= 7.5;
+          if (!nearEldoriaCap && !nearSolisCap && !nearAetherCap && !nearFrozenCap) {
             sendSystemMessage(
               p,
-              'Speak with Captain Aldemar (Eldoria), Captain Mirella (Port Solis), or Admiral Vane (Aetherport) to board a galleon.',
+              'Speak with Captain Aldemar (Eldoria), Captain Mirella (Port Solis), Admiral Vane (Aetherport), or Captain Sigurd (Frozen Harbor) to board a galleon.',
               'system'
             );
             return;
@@ -6017,23 +6221,34 @@ export class ErrorOverlay {}
             sendSystemMessage(p, `Cannot board ship while in combat! Wait ${rem}s.`, 'combat');
             return;
           }
-          const fee = Math.max(0, Math.round(getWorldConfig().shipTravelFee ?? 100));
-          if (p.char.gold < fee) {
-            sendSystemMessage(p, `Not enough carried gold for passage (need ${fee} gp).`, 'system');
-            return;
-          }
           const requestedDest = typeof msg.destination === 'string' ? msg.destination : '';
           const defaultDest = nearEldoriaCap
             ? 'port_solis'
             : nearSolisCap
             ? 'eldoria_harbor'
+            : nearFrozenCap
+            ? 'eldoria_harbor'
             : 'port_solis';
           const resolvedDest =
-            requestedDest === 'eldoria_harbor' || requestedDest === 'port_solis' || requestedDest === 'aetherport'
+            requestedDest === 'eldoria_harbor' ||
+            requestedDest === 'port_solis' ||
+            requestedDest === 'aetherport' ||
+            requestedDest === 'frozen_harbor'
               ? requestedDest
               : defaultDest;
+          if (resolvedDest === 'frozen_harbor' && !isPlayerIceContinentPremium(p, nowShip)) {
+            sendPremiumGateBlocked(p);
+            return;
+          }
+          const fee = Math.max(0, Math.round(getWorldConfig().shipTravelFee ?? 100));
+          if (p.char.gold < fee) {
+            sendSystemMessage(p, `Not enough carried gold for passage (need ${fee} gp).`, 'system');
+            return;
+          }
           const destAnchor =
-            resolvedDest === 'aetherport'
+            resolvedDest === 'frozen_harbor'
+              ? { x: FROZEN_HARBOR_SPAWN.x, z: FROZEN_HARBOR_SPAWN.z, destName: 'Frozen Harbor Town' }
+              : resolvedDest === 'aetherport'
               ? { x: 344, z: 1, destName: 'Aetherport Grand Harbor' }
               : resolvedDest === 'port_solis'
               ? { x: 147, z: 1, destName: 'Port Solis Harbor' }
@@ -6966,7 +7181,8 @@ export class ErrorOverlay {}
             npc.id === 'npc-egypt-quest' ||
             npc.id === 'npc-nile-anubis' ||
             npc.id === 'npc-nile-isis' ||
-            npc.id === 'npc-road-healer'
+            npc.id === 'npc-road-healer' ||
+            npc.id === 'npc-frozen-quest'
           ) {
             keywords = npc.id === 'npc-road-healer' ? ['hi', 'heal', 'road', 'bye'] : ['hi', 'quests', 'heal', 'blessings', 'bye'];
             if (kw.includes('heal') || kw.includes('cure')) {
@@ -6987,6 +7203,8 @@ export class ErrorOverlay {}
                   ? `Radiant Aether restores your spirit, ${p.char.name}. Your wounds are mended and curses lifted.`
                   : npc.id === 'npc-solis-quest'
                   ? `Tides of Solis restore your vigor, ${p.char.name}. Your wounds are mended and ailments washed clean.`
+                  : npc.id === 'npc-frozen-quest'
+                  ? `Aurora's northern light mends your frostbite, ${p.char.name}. Your vitality is restored and chills purged.`
                   : `Light of Eldoria mend you, ${p.char.name}. Your wounds are healed and ailments cleansed.`;
             } else if (npc.id === 'npc-road-healer' && kw.includes('road')) {
               reply = 'Egypt lies northwest beyond the Scorpion Ravagers (Lv.60). Beware Khepri-Tar, Caravan Crusher, prowling just west of this oasis!';
@@ -7010,6 +7228,8 @@ export class ErrorOverlay {}
                   ? 'May the Aether Beacon light your road beyond Darkwood.'
                   : npc.id === 'npc-solis-quest'
                   ? 'Fair winds and calm seas guide your blades, traveler.'
+                  : npc.id === 'npc-frozen-quest'
+                  ? 'May the Aurora keep the Rimepeak chill from your soul.'
                   : 'May steel and light keep watch over your travels, adventurer.';
             } else if (kw.includes('quest') || kw.includes('mission')) {
               reply =
@@ -7025,6 +7245,8 @@ export class ErrorOverlay {}
                   ? 'Beyond Aetherport\'s eastern gate lies Darkwood Forest, Stalker Shadow Wolves, Undead Knights at Oathbreaker Bastion, and the Ironcrown Warlord!'
                   : npc.id === 'npc-solis-quest'
                   ? 'Port Solis needs brave hunters against the Sand Crabs, Corsairs, and the Kraken of Solis Abyss. Check your Quest Log!'
+                  : npc.id === 'npc-frozen-quest'
+                  ? 'Frozen Harbor faces Glacial Ridge beasts, Rimepeak Liches, and the Frost Sovereign! Check your Quest Log for "Frozen Harbor Vanguard", "Rimepeak Delver", and "Fall of the Frost Sovereign"!'
                   : 'Check your Quest Log for active Eldoria assignments. Speak with me whenever a step directs you to Eldoria Temple.';
             } else {
               reply =
@@ -7040,6 +7262,8 @@ export class ErrorOverlay {}
                   ? `Welcome to Aetherport Grand Cathedral, ${p.char.name}. I am Archon Lyraen. Ask about Darkwood, healing, or sacred blessings.`
                   : npc.id === 'npc-solis-quest'
                   ? `Welcome to Port Solis Sanctuary, ${p.char.name}! I am Harbormaster Cassian. Ask about quests, healing, or sacred blessings.`
+                  : npc.id === 'npc-frozen-quest'
+                  ? `Walk warmly beneath the Aurora, ${p.char.name}. I am High Priestess Freya of Frozen Harbor Temple. Ask about quests, healing, or sacred blessings.`
                   : `Greetings, ${p.char.name}! I tend Eldoria Temple. Ask me about quests, healing, or blessings to shield your soul from death.`;
             }
           } else if (
@@ -7050,7 +7274,8 @@ export class ErrorOverlay {}
             npc.id === 'npc-egypt-magic' ||
             npc.id === 'npc-egypt-food' ||
             npc.id === 'npc-nile-bazaar' ||
-            npc.id === 'npc-road-trader'
+            npc.id === 'npc-road-trader' ||
+            npc.id === 'npc-frozen-merchant'
           ) {
             keywords = ['hi', 'trade', 'fishing', 'quests', 'bye'];
             if (kw.includes('trade') || kw.includes('buy') || kw.includes('sell') || kw.includes('shop')) {
@@ -7064,6 +7289,8 @@ export class ErrorOverlay {}
                   ? 'Finest Aetherport armaments, supplies, and rare Darkwood wares! Opening the Grand Market stall.'
                   : npc.id === 'npc-solis-merchant'
                   ? 'Fine coastal staves, hunter bows, potions, and sea supplies! Opening Solis Bazaar wares for you.'
+                  : npc.id === 'npc-frozen-merchant'
+                  ? 'Fur-lined cloaks, Frost Shards, expedition potions, and Rimepeak gear! Opening Frostbind Armory.'
                   : 'Finest blades, potions, and fishing rods in Eldoria! Opening Armory wares for you.';
             } else if (kw.includes('fish')) {
               reply =
@@ -7075,6 +7302,8 @@ export class ErrorOverlay {}
                   ? 'Aetherport\'s grand harbor piers and Grand Canal bridge teem with coastal catch — bring your Willow Fishing Rod!'
                   : npc.id === 'npc-solis-merchant'
                   ? 'Cast a Willow Fishing Rod off Port Solis Pier into the Azure Sea for Golden Fish and fresh trout!'
+                  : npc.id === 'npc-frozen-merchant'
+                  ? 'Ice anglers along Frozen Harbor Pier haul crisp cold-water trout from beneath the pack ice!'
                   : 'Take a Willow Fishing Rod to the Central Fountain, Bastion Moat, or Ember River! Fresh trout restore HP and Mana.';
             } else if (kw === 'bye') {
               reply = 'Coin well spent saves lives on the hunt!';
@@ -7094,13 +7323,16 @@ export class ErrorOverlay {}
                   ? `Welcome to Aetherport Grand Market, ${p.char.name}! Say trade to browse gear and potions before venturing into Darkwood.`
                   : npc.id === 'npc-solis-merchant'
                   ? `Welcome to Port Solis Bazaar, ${p.char.name}! Want to trade gear, ask about fishing, or check port supplies?`
+                  : npc.id === 'npc-frozen-merchant'
+                  ? `Welcome to Frostbind Armory, ${p.char.name}! I am Outfitter Bjorn — say trade for potions, Frost Shards, and northern gear.`
                   : `Welcome to Eldoria Armory, ${p.char.name}. Want to trade gear, ask about fishing, or turn in a delivery?`;
             }
           } else if (
             npc.id === 'npc-banker' ||
             npc.id === 'npc-solis-banker' ||
             npc.id === 'npc-aether-banker' ||
-            npc.id === 'npc-egypt-banker'
+            npc.id === 'npc-egypt-banker' ||
+            npc.id === 'npc-frozen-banker'
           ) {
             keywords = ['hi', 'bank', 'balance', 'deposit', 'withdraw', 'bye'];
             if (kw.includes('bank') || kw.includes('deposit') || kw.includes('withdraw')) {
@@ -7117,12 +7349,13 @@ export class ErrorOverlay {}
             npc.id === 'npc-depot' ||
             npc.id === 'npc-solis-depot' ||
             npc.id === 'npc-aether-depot' ||
-            npc.id === 'npc-egypt-depot'
+            npc.id === 'npc-egypt-depot' ||
+            npc.id === 'npc-frozen-depot'
           ) {
             keywords = ['hi', 'depot', 'vault', 'capacity', 'bye'];
             if (kw.includes('depot') || kw.includes('vault')) {
               actionHint = 'open_depot';
-              reply = `Your personal Vault Locker currently stores ${p.char.depot?.length || 0}/40 stacks (linked across Eldoria, Port Solis, Aetherport & Egypt).`;
+              reply = `Your personal Vault Locker currently stores ${p.char.depot?.length || 0}/40 stacks (linked across Eldoria, Port Solis, Aetherport, Egypt & Frozen Harbor).`;
             } else if (kw.includes('cap')) {
               const used = computeCarriedWeight(p.char);
               const maxCap = getMaxCapacity(p.char.vocation, p.char.level);
@@ -7190,24 +7423,38 @@ export class ErrorOverlay {}
           } else if (
             npc.id === 'npc-captain-eldoria' ||
             npc.id === 'npc-captain-solis' ||
-            npc.id === 'npc-captain-aetherport'
+            npc.id === 'npc-captain-aetherport' ||
+            npc.id === 'npc-captain-frozen'
           ) {
             isShipCaptain = true;
+            const hasIcePremium = isPlayerIceContinentPremium(p);
             const allPorts: {
-              id: 'eldoria_harbor' | 'port_solis' | 'aetherport';
+              id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor';
               name: string;
               subtitle: string;
               fee: number;
+              premiumRequired?: boolean;
+              locked?: boolean;
             }[] = [
               { id: 'eldoria_harbor', name: 'Eldoria West Harbor', subtitle: 'Citadel Capital · Lv 1+', fee: shipFee },
               { id: 'port_solis', name: 'Port Solis Harbor', subtitle: 'Coral Shores & Kraken · Lv 18+', fee: shipFee },
               { id: 'aetherport', name: 'Aetherport Grand Harbor', subtitle: 'Darkwood Forest · Lv 50+', fee: shipFee },
+              {
+                id: 'frozen_harbor',
+                name: 'Frozen Harbor Town',
+                subtitle: 'Ice Continent · Lv 8–150 (30d Premium)',
+                fee: shipFee,
+                premiumRequired: true,
+                locked: !hasIcePremium,
+              },
             ];
             const currentPort =
               npc.id === 'npc-captain-eldoria'
                 ? 'eldoria_harbor'
                 : npc.id === 'npc-captain-solis'
                 ? 'port_solis'
+                : npc.id === 'npc-captain-frozen'
+                ? 'frozen_harbor'
                 : 'aetherport';
             const filteredPorts = allPorts.filter((pt) => pt.id !== currentPort);
             shipDestinations = filteredPorts;
@@ -7223,13 +7470,41 @@ export class ErrorOverlay {}
             } else if (kw === 'bye') {
               reply = 'Step onto the gangplank whenever you are ready to set sail!';
             } else {
-              reply = `Ahoy, ${p.char.name}! Our flagship is rigged for ${filteredPorts
+              reply = `Ahoy, ${p.char.name}! Our flagship sails between ${filteredPorts
                 .map((d) => d.name)
-                .join(' or ')}. Passage is ${shipFee > 0 ? `${shipFee} gp` : 'Free'}. Pick a destination to embark!`;
+                .join(', ')}. Passage is ${shipFee > 0 ? `${shipFee} gp` : 'Free'}${
+                !hasIcePremium && currentPort !== 'frozen_harbor' ? ' (Frozen Harbor requires 30-day Premium)' : ''
+              }. Pick a destination to embark!`;
             }
-          } else if (npc.id === 'npc-solis-trainer' || npc.id === 'npc-aether-trainer') {
-            keywords = ['hi', 'training', 'vocations', npc.id === 'npc-aether-trainer' ? 'warlord' : 'kraken', 'bye'];
-            if (npc.id === 'npc-aether-trainer' && (kw.includes('warlord') || kw.includes('darkwood'))) {
+          } else if (npc.id === 'npc-frozen-innkeeper') {
+            keywords = ['hi', 'inn', 'houses', 'heal', 'bye'];
+            if (kw.includes('heal') || kw.includes('rest')) {
+              p.char.hp = p.char.maxHp;
+              p.char.mp = p.char.maxMp;
+              p.char.feedSeconds = Math.max(p.char.feedSeconds || 0, 900);
+              clearHarmfulConditions(p);
+              p.dirtySync = true;
+              reply = `Steaming spiced stew and a crackling hearth restore your warmth, ${p.char.name}! HP, Mana, and Fed status replenished.`;
+            } else if (kw.includes('house') || kw.includes('home')) {
+              reply =
+                'Five timber-and-ice residences stand along Frozen Harbor Town! Open Social → Houses & Decor to claim a deed and decorate with Glacier furniture or boss relics.';
+            } else if (kw === 'bye') {
+              reply = 'Come back inside whenever the blizzard bites too hard!';
+            } else {
+              reply = `Welcome inside Glacier Hearth Inn, ${p.char.name}! I am Innkeeper Astrid — ask me to rest & heal, or about Frozen Harbor houses.`;
+            }
+          } else if (npc.id === 'npc-solis-trainer' || npc.id === 'npc-aether-trainer' || npc.id === 'npc-frozen-trainer') {
+            keywords = [
+              'hi',
+              'training',
+              'vocations',
+              npc.id === 'npc-aether-trainer' ? 'warlord' : npc.id === 'npc-frozen-trainer' ? 'sovereign' : 'kraken',
+              'bye',
+            ];
+            if (npc.id === 'npc-frozen-trainer' && (kw.includes('sovereign') || kw.includes('rimepeak') || kw.includes('ice'))) {
+              reply =
+                'Frost Sovereign Kaelith (Lv 150) rules the Sanctum beyond Rimepeak Caverns (-1 to -3). Prepare Frostward Potions, party allies, and heavy elemental gear!';
+            } else if (npc.id === 'npc-aether-trainer' && (kw.includes('warlord') || kw.includes('darkwood'))) {
               reply =
                 'Ironcrown Warlord commands his bastion in southeastern Darkwood Forest (Lv 50+). Watch for Shadow Wolves in the northern glade and Undead Knights inside Oathbreaker Bastion!';
             } else if (kw.includes('kraken') || kw.includes('abyss')) {
@@ -7242,7 +7517,9 @@ export class ErrorOverlay {}
               reply = 'Keep your stance sharp and your backpack stocked!';
             } else {
               reply =
-                npc.id === 'npc-aether-trainer'
+                npc.id === 'npc-frozen-trainer'
+                  ? `Hail, ${p.char.name}! I am Jarl Halvar of the Northern Vanguard. Ask about training, vocations, or the Frost Sovereign.`
+                  : npc.id === 'npc-aether-trainer'
                   ? `Hail, ${p.char.name}! I am Marshal Vaelen of the Aetherport Vanguard. Ask about training, vocations, or the Darkwood warlord.`
                   : `Hail, ${p.char.name}! I am Drillmaster Korr of Port Solis Training Yard. Ask about training, vocations, or the Kraken.`;
             }
@@ -7293,17 +7570,19 @@ export class ErrorOverlay {}
           const egyptTemple = resolveNpcById('npc-egypt-quest');
           const isisTemple = resolveNpcById('npc-nile-isis');
           const anubisTemple = resolveNpcById('npc-nile-anubis');
+          const frozenTemple = resolveNpcById('npc-frozen-quest');
           const nearTemple =
             (eldTemple && eldTemple.floor === p.floor && Math.hypot(eldTemple.x - p.x, eldTemple.z - p.z) <= 7.2) ||
             (solisSanctuary && solisSanctuary.floor === p.floor && Math.hypot(solisSanctuary.x - p.x, solisSanctuary.z - p.z) <= 7.2) ||
             (aetherCathedral && aetherCathedral.floor === p.floor && Math.hypot(aetherCathedral.x - p.x, aetherCathedral.z - p.z) <= 7.2) ||
             (egyptTemple && egyptTemple.floor === p.floor && Math.hypot(egyptTemple.x - p.x, egyptTemple.z - p.z) <= 7.2) ||
             (isisTemple && isisTemple.floor === p.floor && Math.hypot(isisTemple.x - p.x, isisTemple.z - p.z) <= 7.2) ||
-            (anubisTemple && anubisTemple.floor === p.floor && Math.hypot(anubisTemple.x - p.x, anubisTemple.z - p.z) <= 7.2);
+            (anubisTemple && anubisTemple.floor === p.floor && Math.hypot(anubisTemple.x - p.x, anubisTemple.z - p.z) <= 7.2) ||
+            (frozenTemple && frozenTemple.floor === p.floor && Math.hypot(frozenTemple.x - p.x, frozenTemple.z - p.z) <= 7.2);
           if (!nearTemple) {
             sendSystemMessage(
               p,
-              'Speak with Master Aldric (Eldoria), Harbormaster Cassian (Port Solis), Archon Lyraen (Aetherport), or High Priest Amenhotep (Egypt) to acquire a Blessing.',
+              'Speak with Master Aldric (Eldoria), Harbormaster Cassian (Port Solis), Archon Lyraen (Aetherport), High Priest Amenhotep (Egypt), or High Priestess Astrida (Frozen Harbor) to acquire a Blessing.',
               'system'
             );
             return;
@@ -7348,13 +7627,15 @@ export class ErrorOverlay {}
           const solisBanker = resolveNpcById('npc-solis-banker');
           const aetherBanker = resolveNpcById('npc-aether-banker');
           const egyptBanker = resolveNpcById('npc-egypt-banker');
+          const frozenBanker = resolveNpcById('npc-frozen-banker');
           const nearBanker =
             (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
             (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
-            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5);
+            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5) ||
+            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5);
           if (!nearBanker) {
-            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, or Egypt) to deposit gold.', 'system');
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to deposit gold.', 'system');
             return;
           }
           const amt = Math.floor(Number(msg.amount) || 0);
@@ -7376,13 +7657,15 @@ export class ErrorOverlay {}
           const solisBanker = resolveNpcById('npc-solis-banker');
           const aetherBanker = resolveNpcById('npc-aether-banker');
           const egyptBanker = resolveNpcById('npc-egypt-banker');
+          const frozenBanker = resolveNpcById('npc-frozen-banker');
           const nearBanker =
             (banker && banker.floor === p.floor && Math.hypot(banker.x - p.x, banker.z - p.z) <= 7.5) ||
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
             (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
-            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5);
+            (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5) ||
+            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5);
           if (!nearBanker) {
-            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, or Egypt) to withdraw gold.', 'system');
+            sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to withdraw gold.', 'system');
             return;
           }
           const amt = Math.floor(Number(msg.amount) || 0);
@@ -7405,13 +7688,15 @@ export class ErrorOverlay {}
           const solisKeeper = resolveNpcById('npc-solis-depot');
           const aetherKeeper = resolveNpcById('npc-aether-depot');
           const egyptKeeper = resolveNpcById('npc-egypt-depot');
+          const frozenKeeper = resolveNpcById('npc-frozen-depot');
           const nearKeeper =
             (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
             (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
-            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5);
+            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
           if (!nearKeeper) {
-            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, or Egypt) to store items.', 'system');
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to store items.', 'system');
             return;
           }
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
@@ -7443,13 +7728,15 @@ export class ErrorOverlay {}
           const solisKeeper = resolveNpcById('npc-solis-depot');
           const aetherKeeper = resolveNpcById('npc-aether-depot');
           const egyptKeeper = resolveNpcById('npc-egypt-depot');
+          const frozenKeeper = resolveNpcById('npc-frozen-depot');
           const nearKeeper =
             (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
             (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
-            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5);
+            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
           if (!nearKeeper) {
-            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, or Egypt) to withdraw items.', 'system');
+            sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to withdraw items.', 'system');
             return;
           }
           if (!Array.isArray(p.char.depot)) p.char.depot = [];
@@ -8283,8 +8570,6 @@ export class ErrorOverlay {}
     }
     void cloudBackupService.flushPendingUploads();
   };
-  createAutomatedBackupSnapshot('startup', 'frequent');
-  ensureTieredBackups();
   const backupInterval = setInterval(() => {
     createAutomatedBackupSnapshot('periodic', 'frequent');
     ensureTieredBackups();
@@ -8316,6 +8601,10 @@ export class ErrorOverlay {}
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Eternal Realms authoritative server listening on http://0.0.0.0:${PORT}`);
+    setImmediate(() => {
+      createAutomatedBackupSnapshot('startup', 'frequent');
+      ensureTieredBackups();
+    });
   });
 }
 

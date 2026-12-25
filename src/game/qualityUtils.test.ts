@@ -59,6 +59,8 @@ test('resolveSceneLightBudget keeps 0 PointLights on software GL, weak/mobile, l
   assert.equal(swBudget.maxVfxPointLights, 0);
   assert.equal(swBudget.allowPmrem, false);
   assert.equal(swBudget.allowPostProcessing, false);
+  assert.equal(swBudget.allowPlayerFillLight, true);
+  assert.equal(swBudget.maxCavePointLights, 4);
 
   const lowBudget = resolveSceneLightBudget({
     quality: 'low',
@@ -70,6 +72,8 @@ test('resolveSceneLightBudget keeps 0 PointLights on software GL, weak/mobile, l
   });
   assert.equal(lowBudget.allowTorchPointLight, false);
   assert.equal(lowBudget.maxVfxPointLights, 0);
+  assert.equal(lowBudget.allowPlayerFillLight, true);
+  assert.equal(lowBudget.maxCavePointLights, 4);
 
   const hwUltraBudget = resolveSceneLightBudget({
     quality: 'ultra',
@@ -83,7 +87,13 @@ test('resolveSceneLightBudget keeps 0 PointLights on software GL, weak/mobile, l
   assert.equal(hwUltraBudget.maxVfxPointLights, 1);
   assert.equal(hwUltraBudget.allowPmrem, true);
   assert.equal(hwUltraBudget.allowPostProcessing, true);
+  assert.equal(hwUltraBudget.allowPlayerFillLight, true);
+  assert.equal(hwUltraBudget.maxCavePointLights, 5);
 
   const hwTotalPointLights = (hwUltraBudget.allowTorchPointLight ? 1 : 0) + hwUltraBudget.maxVfxPointLights;
   assert.ok(hwTotalPointLights <= 2, `Hardware scene PointLights must stay capped <= 2, got ${hwTotalPointLights}`);
+  assert.ok(
+    hwUltraBudget.maxCavePointLights >= 4 && hwUltraBudget.maxCavePointLights <= 6,
+    `Cave PointLight pool must stay capped within 4-6, got ${hwUltraBudget.maxCavePointLights}`
+  );
 });

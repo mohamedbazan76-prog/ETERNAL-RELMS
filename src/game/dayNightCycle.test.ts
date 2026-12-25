@@ -110,8 +110,12 @@ test('night brightness profiles default to bright and monotonically brighten nig
   assert.ok(low.minSunFloor < normal.minSunFloor && normal.minSunFloor < bright.minSunFloor);
   assert.ok(low.hemiRetain < normal.hemiRetain && normal.hemiRetain < bright.hemiRetain);
   assert.ok(low.caveHemiIntensity < normal.caveHemiIntensity && normal.caveHemiIntensity < bright.caveHemiIntensity);
+  assert.ok(low.caveAmbientIntensity < normal.caveAmbientIntensity && normal.caveAmbientIntensity < bright.caveAmbientIntensity);
+  assert.ok(low.cavePlayerFillIntensity < normal.cavePlayerFillIntensity && normal.cavePlayerFillIntensity < bright.cavePlayerFillIntensity);
   assert.ok(low.playerCaveGlowOpacity < normal.playerCaveGlowOpacity && normal.playerCaveGlowOpacity < bright.playerCaveGlowOpacity);
   assert.ok(bright.hemiRetain >= 0.9);
   assert.ok(bright.minSunFloor >= 0.58);
+  assert.ok(low.caveAmbientIntensity >= 0.55);
+  assert.ok(bright.cavePlayerFillIntensity >= 3.0);
 });
 

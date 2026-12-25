@@ -402,7 +402,7 @@ export const HudWindow: React.FC<HudWindowProps> = ({
         height: minimized ? undefined : layout.h ?? 440,
         zIndex: selected ? Math.max(layout.zIndex, 78) : layout.zIndex,
       }}
-      className={`pointer-events-auto flex flex-col overflow-hidden rounded-xl border bg-[#0f1520]/96 text-[#f0ece2] shadow-[0_18px_46px_rgba(0,0,0,0.78)] ${
+      className={`er-hud-panel pointer-events-auto flex flex-col overflow-hidden rounded-xl border bg-[#0f1520]/96 text-[#f0ece2] shadow-[0_18px_46px_rgba(0,0,0,0.78)] ${
         editMode && selected
           ? 'border-[#f6d365] ring-2 ring-[#f6d365]/60'
           : 'border-[#b8914c]/55'

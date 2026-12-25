@@ -6,6 +6,10 @@ import {
   createSculptedRockGeo,
   createTaperedTubeGeo,
 } from './sculptGeo';
+import {
+  applyVisualVisionSurfaceToMat,
+  type VisualVisionSurfaceId,
+} from './visualVisionTextures';
 
 export type ResculptArchetype =
   | 'canine'
@@ -2063,5 +2067,156 @@ export function buildResculptedMonsterRig(spec: MonsterResculptSpec, body: THREE
       break;
   }
   rig.extraAnimated = attachCleanResculptExtras(spec, body, rig);
+  applyVisualVisionSculptPass(spec, rig);
   return rig;
+}
+
+// Shared cached sculpted shoulder pauldron (beveled ExtrudeGeometry) & curved dorsal horn/spine (TubeGeometry)
+let _vvPauldronGeo: THREE.BufferGeometry | null = null;
+let _vvCurvedSpineGeo: THREE.BufferGeometry | null = null;
+
+function getSharedVvPauldronGeo(): THREE.BufferGeometry {
+  if (_vvPauldronGeo) return _vvPauldronGeo;
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.16, -0.09);
+  shape.quadraticCurveTo(-0.18, 0.14, 0, 0.18);
+  shape.quadraticCurveTo(0.18, 0.14, 0.16, -0.09);
+  shape.quadraticCurveTo(0, -0.13, -0.16, -0.09);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.055,
+    bevelEnabled: true,
+    bevelThickness: 0.022,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -0.027);
+  geo.computeVertexNormals();
+  _vvPauldronGeo = geo;
+  return geo;
+}
+
+function getSharedVvCurvedSpineGeo(): THREE.BufferGeometry {
+  if (_vvCurvedSpineGeo) return _vvCurvedSpineGeo;
+  _vvCurvedSpineGeo = createTaperedTubeGeo(
+    [
+      [0, 0, 0],
+      [0, 0.14, -0.06],
+      [0, 0.28, -0.18],
+      [0, 0.34, -0.31],
+    ],
+    0.048,
+    0.008,
+    8,
+    6
+  );
+  return _vvCurvedSpineGeo;
+}
+
+function hashIdSeed(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+function resolveVisualVisionSurface(spec: MonsterResculptSpec): VisualVisionSurfaceId {
+  const id = spec.id.toLowerCase();
+  if (/ice|frost|glaci|rime|snow|yeti|boreal|winter|tundra|blizzard/.test(id)) return 'ice_frost';
+  if (/fire|pyre|magma|infernal|ember|lava|flame|hell|brimstone|demon/.test(id)) return 'magma_vein';
+  if (/skeleton|lich|bone|skull|mummy|wraith|ghoul|ossuary|undead|vampire/.test(id)) return 'bone_carved';
+  if (/egypt|pharaoh|anubis|sobek|sphinx|vizier|scarab|hieroglyph|sun_king|scales_bearer/.test(id)) return 'hieroglyph';
+  if (spec.archetype === 'golem' || /golem|construct|sentinel|stone|obsidian|granite/.test(id)) return 'stone_rune';
+  if (spec.archetype === 'dragon' || spec.archetype === 'reptile' || spec.archetype === 'arachnid' || spec.archetype === 'kraken') {
+    return 'scale';
+  }
+  return 'fabric_weave';
+}
+
+/**
+ * Additive Visual Vision sculpting pass:
+ * - Applies procedural PBR bumpMap + roughnessMap per creature material family.
+ * - Adds deterministic subtle proportion & silhouette asymmetry per species ID.
+ * - Adds beveled armor pauldrons (ExtrudeGeometry) and curved dorsal spine crests (TubeGeometry) on armored/boss creatures.
+ */
+function applyVisualVisionSculptPass(spec: MonsterResculptSpec, rig: ResculptedRigParts): void {
+  const surface = resolveVisualVisionSurface(spec);
+  const bumpStrength =
+    surface === 'stone_rune' || surface === 'hieroglyph'
+      ? 0.055
+      : surface === 'scale' || surface === 'magma_vein'
+      ? 0.048
+      : surface === 'ice_frost'
+      ? 0.036
+      : 0.028;
+
+  for (let i = 0; i < rig.hitMaterials.length; i++) {
+    const m = rig.hitMaterials[i];
+    if (m.emissiveIntensity < 0.8) {
+      applyVisualVisionSurfaceToMat(m, surface, bumpStrength);
+    }
+  }
+
+  // Deterministic subtle species asymmetry so adjacent creature archetypes never read identically
+  const seed = hashIdSeed(spec.id);
+  const asymTilt = (seed - 0.5) * 0.075;
+  const asymScale = 0.96 + seed * 0.08;
+  rig.head.rotation.z += asymTilt * 0.65;
+  rig.torso.scale.set(
+    rig.torso.scale.x * (0.98 + ((seed * 3.7) % 1) * 0.06),
+    rig.torso.scale.y * asymScale,
+    rig.torso.scale.z
+  );
+
+  // Add beveled shoulder pauldrons to armored humanoids/brutes/golems
+  if (
+    (spec.archetype === 'humanoid' || spec.archetype === 'brute' || spec.archetype === 'golem') &&
+    (spec.armor !== undefined || spec.isBoss)
+  ) {
+    const pMat = makeMat(
+      spec.armor ?? spec.secondary,
+      Math.max(0.22, spec.armorRoughness ?? 0.38),
+      Math.min(0.92, spec.armorMetalness ?? 0.68)
+    );
+    applyVisualVisionSurfaceToMat(pMat, surface === 'ice_frost' ? 'ice_frost' : 'stone_rune', 0.035);
+    const pGeo = getSharedVvPauldronGeo();
+    const sx = spec.scaleX ?? 1;
+    const sy = spec.scaleY ?? 1;
+    for (const side of [-1, 1]) {
+      const p = new THREE.Mesh(pGeo, pMat);
+      p.name = 'vvShoulderPauldron';
+      p.position.set(side * 0.42 * sx, 0.54 * sy, 0.02);
+      p.rotation.y = side * 0.48;
+      p.rotation.z = side * -0.26 + asymTilt * 0.5;
+      p.scale.setScalar((spec.isBoss ? 1.18 : 0.88) * (side === 1 ? 1.04 : 0.96));
+      p.castShadow = true;
+      rig.torso.add(p);
+    }
+  }
+
+  // Add curved TubeGeometry dorsal crest spines on bosses, dragons, and reptiles
+  if (spec.isBoss || spec.backSpikes || spec.archetype === 'dragon' || spec.archetype === 'reptile') {
+    const spGeo = getSharedVvCurvedSpineGeo();
+    const spMat = makeMat(spec.accent, 0.42, 0.35, {
+      emissive: spec.accent,
+      emissiveIntensity: spec.isBoss ? 0.42 : 0.16,
+    });
+    const sy = spec.scaleY ?? 1;
+    const sz = spec.scaleZ ?? 1;
+    const count = spec.isBoss ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const sp = new THREE.Mesh(spGeo, spMat);
+      sp.name = 'vvDorsalSpine';
+      const frac = i / (count - 1);
+      sp.position.set(
+        (i === 1 ? 0.02 : -0.015) * (spec.isBoss ? 1 : 0.4),
+        (0.56 - frac * 0.22) * sy,
+        (-0.18 - frac * 0.18) * sz
+      );
+      sp.scale.setScalar((spec.isBoss ? 1.12 : 0.78) * (1 - frac * 0.18));
+      rig.torso.add(sp);
+    }
+  }
 }

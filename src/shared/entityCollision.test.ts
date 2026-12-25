@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   PLAYER_COLLISION_RADIUS,
   canStepPastEntities,
+  computeGentleSeparation,
   createEntityObstaclePredicate,
   findBlockingEntityAt,
   findNearestFreeEntitySpot,
   getMonsterCollisionRadius,
+  isReasonablePvpDamage,
   isSpotFreeOfEntities,
   resolveEntityStep,
+  resolveSmoothPlayerStep,
   type BlockingEntity,
 } from './entityCollision';
 import { findPathWorld } from './worldGrid';
@@ -158,3 +161,44 @@ test('click-to-move A* routes around a blocking player in open ground', () => {
     );
   }
 });
+
+test('resolveSmoothPlayerStep slides around another player smoothly without overlapping', () => {
+  const blocker = makePlayer('p_other', 5, 5, 0, true);
+  // Approaching with an off-center flank offset brushes past along tangent
+  const res = resolveSmoothPlayerStep(
+    4.0,
+    4.35,
+    4.65,
+    4.35,
+    PLAYER_COLLISION_RADIUS,
+    0,
+    () => true,
+    [blocker],
+    'p_self'
+  );
+  assert.equal(res.blocked, false, 'Off-center flank brush should slide smoothly instead of dead-stopping');
+  const distAfter = Math.hypot(res.x - blocker.x, res.z - blocker.z);
+  assert.ok(
+    distAfter >= PLAYER_COLLISION_RADIUS + blocker.radius - 0.01,
+    `Slide must maintain solid radius (dist=${distAfter.toFixed(3)})`
+  );
+});
+
+test('computeGentleSeparation pushes overlapping players smoothly apart on opposite sides', () => {
+  const pA = makePlayer('alpha', 10, 10, 0, true);
+  const pB = makePlayer('beta', 10, 10, 0, true);
+  const sepA = computeGentleSeparation('alpha', pA.x, pA.z, PLAYER_COLLISION_RADIUS, 0, [pB], () => true, 0.14);
+  const sepB = computeGentleSeparation('beta', pB.x, pB.z, PLAYER_COLLISION_RADIUS, 0, [pA], () => true, 0.14);
+  assert.equal(sepA.separated, true);
+  assert.equal(sepB.separated, true);
+  assert.ok(Math.hypot(sepA.x - sepB.x, sepA.z - sepB.z) > 0.2, 'Identical spot overlap must push apart deterministically');
+});
+
+test('isReasonablePvpDamage rejects impossible exploit values and accepts normal combat hits', () => {
+  assert.equal(isReasonablePvpDamage(45, 10), true);
+  assert.equal(isReasonablePvpDamage(220, 40), true);
+  assert.equal(isReasonablePvpDamage(999999, 10), false);
+  assert.equal(isReasonablePvpDamage(-50, 10), false);
+  assert.equal(isReasonablePvpDamage(Number.NaN, 10), false);
+});
+

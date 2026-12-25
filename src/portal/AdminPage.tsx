@@ -294,6 +294,24 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  const handleUpdatePremium = async (accId: string, action: 'grant' | 'revoke') => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await portalApi.adminUpdatePremium({ accountId: accId, action, days: 30 });
+      await loadAdminData();
+      setFeedback(
+        action === 'revoke'
+          ? `Revoked Premium access for account ${accId}.`
+          : `Granted 30 days Premium (active until ${formatShortDate(res.premium.expiresAtMs)}).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Premium update failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCharacterAction = async (
     charId: string,
     payload: { teleportTemple?: boolean; banHours?: number }
@@ -420,6 +438,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <span>{t.label}</span>
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/orders')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-950/35 px-3.5 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/40 whitespace-nowrap"
+          >
+            <span>Payment Orders</span>
+          </button>
         </div>
 
         {/* TAB: OVERVIEW */}
@@ -514,6 +539,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleUpdatePremium(a.id, 'grant')}
+                              className="text-amber-300 hover:underline"
+                            >
+                              +30d Prem
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleUpdatePremium(a.id, 'revoke')}
+                              className="text-slate-400 hover:underline"
+                            >
+                              Revoke Prem
+                            </button>
                             {a.id !== account.id && (
                               <>
                                 <button

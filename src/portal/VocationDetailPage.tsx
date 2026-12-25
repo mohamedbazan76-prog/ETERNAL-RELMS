@@ -20,6 +20,7 @@ import {
   getItemObtainability,
   getVocationDisplayName,
 } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import { ItemIcon } from '../components/ItemIcon';
 import { VocationIllustration } from './PortalArtwork';
 import { PageBannerHeader } from './portalHelpers';
@@ -126,6 +127,8 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
         kicker="Class Codex"
         title={displayName}
         subtitle={voc.title}
+        breadcrumbs={getBreadcrumbTrail(`/vocations/${vocationId}`)}
+        onNavigate={onNavigate}
       />
 
       {/* Tab Bar */}

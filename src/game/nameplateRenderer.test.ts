@@ -5,6 +5,7 @@ import {
   computeLabelScale,
   drawNameplateOverlay,
   resolveEntityNameColor,
+  resolveFloaterStacks,
   resolveHealthBarPalette,
   sanitizeNameplateSettings,
   shouldIncludeNameplate,
@@ -214,3 +215,61 @@ test('crowd overlap solver & canvas renderer benchmark: 150 creatures on desktop
     );
   }
 });
+
+test('resolveFloaterStacks lifts combat numbers above nameplates and stacks multiple hits vertically', () => {
+  const plate: NameplateItem = {
+    id: 'self',
+    kind: 'self',
+    name: 'BAZANVAN',
+    level: 85,
+    hpRatio: 0.85,
+    displayHpRatio: 0.85,
+    hitFlash: 0,
+    isTarget: false,
+    isHovered: false,
+    screenX: 195,
+    screenY: 360,
+    camDist: 18,
+    priority: 100,
+    scale: 1,
+    drawX: 195,
+    drawY: 360,
+    barW: 54,
+    barH: 5,
+    fontSize: 12,
+    alpha: 1,
+    showName: true,
+    showLevel: false,
+    showBar: true,
+  };
+  const floaters: OverlayFloaterDraw[] = [
+    // Newer normal hit spawned directly on top of player's name
+    {
+      text: '34',
+      color: '#f87171',
+      variant: 'normal',
+      screenX: 195,
+      screenY: 344,
+      age: 0.08,
+      duration: 1.0,
+      scale: 1,
+    },
+    // Older CRIT spawned at the exact same spot
+    {
+      text: '185',
+      color: '#fde047',
+      variant: 'crit',
+      screenX: 195,
+      screenY: 344,
+      age: 0.24,
+      duration: 1.0,
+      scale: 1,
+    },
+  ];
+
+  const resolved = resolveFloaterStacks(floaters, [plate]);
+  const plateTopY = plate.drawY - plate.barH - (plate.fontSize + 9);
+  assert.ok(resolved[0].y < plateTopY, `newest hit should clear nameplate top (${resolved[0].y} < ${plateTopY})`);
+  assert.ok(resolved[1].y < resolved[0].y - 16, `older CRIT should stack vertically above newer hit (${resolved[1].y} vs ${resolved[0].y})`);
+});
+

@@ -19,6 +19,7 @@ import {
   getQuestRegionInfo,
   type PortalRegionFilterId,
 } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { AccountCharacterSummary, PublicCharacterProfile } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
@@ -97,6 +98,8 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
         kicker="Bestiary"
         title="Creatures of Eternal Realms"
         subtitle={`All ${Object.keys(MONSTER_TEMPLATES).length} realm monsters with combat ranges, active world spawn counts, inflicted conditions, and complete drop tables.`}
+        breadcrumbs={getBreadcrumbTrail('/creatures')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
@@ -312,6 +315,7 @@ const RARITY_COLOR: Record<ItemDef['rarity'], string> = {
 
 export const ItemsPage: React.FC<{ initialQuery?: string; onNavigate?: (path: string) => void }> = ({
   initialQuery = '',
+  onNavigate,
 }) => {
   const [search, setSearch] = useState(initialQuery);
   const [category, setCategory] = useState<string>('all');
@@ -348,6 +352,8 @@ export const ItemsPage: React.FC<{ initialQuery?: string; onNavigate?: (path: st
         kicker="Armory & Relics"
         title="Items Database"
         subtitle={`Complete catalog of all ${Object.keys(ITEMS).length} weapons, armor sets, shields, amulets, rings, potions, tools, and loot-only relics with class restrictions and drop sources.`}
+        breadcrumbs={getBreadcrumbTrail('/items')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
@@ -569,6 +575,8 @@ export const QuestsPage: React.FC<QuestsPageProps> = ({ accountCharacters, onNav
         kicker="Campaigns & Trials"
         title="Quests of Eternal Realms"
         subtitle={`All ${QUESTS.length} multi-stage quests spanning Eldoria, North Desert & Egypt, The Forgotten Cathedral, and The Ironfist Giant Camp.`}
+        breadcrumbs={getBreadcrumbTrail('/quests')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">

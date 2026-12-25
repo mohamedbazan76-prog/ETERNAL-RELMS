@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { KeyRound, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import { portalApi, setPortalAuthToken, type AuthSessionResponse } from '../services/portalApi';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import { PageBannerHeader } from './portalHelpers';
 
 interface AuthPageProps {
@@ -192,6 +193,8 @@ export const AuthPages: React.FC<AuthPageProps> = ({
             ? 'One account lets you create and manage multiple heroes, form guilds, and sync progression.'
             : 'Sign in with your Eternal Realms credentials or Google account.'
         }
+        breadcrumbs={getBreadcrumbTrail(mode === 'register' ? '/register' : '/login')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-md px-4 py-10 sm:py-14">

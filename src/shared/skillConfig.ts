@@ -255,6 +255,7 @@ export const PRACTICE_DUMMIES: PracticeDummyDef[] = [
   { id: 'npc-dummy-solis', name: 'Training Dummy', city: 'Port Solis', x: 199, z: 1, floor: 0 },
   { id: 'npc-dummy-aetherport', name: 'Training Dummy', city: 'Aetherport', x: 387, z: 31, floor: 0 },
   { id: 'npc-dummy-egypt', name: 'Coliseum Dummy', city: 'City of Egypt', x: 225, z: -431, floor: 0 },
+  { id: 'npc-dummy-frozen', name: 'Frostguard Dummy', city: 'Frozen Harbor Town', x: 763, z: 11, floor: 0 },
 ];
 
 export const PRACTICE_DUMMY_IDS = new Set(PRACTICE_DUMMIES.map((d) => d.id));

@@ -21,6 +21,7 @@ import {
   type VocationId,
 } from '../shared/gameData';
 import { getVocationDisplayName } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { AccountCharacterSummary, PublicAccount } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { auth, saveCharacterToFirestore } from '../services/firebase';
@@ -87,6 +88,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           kicker="Account Management"
           title="Sign In Required"
           subtitle="Log in or create an account to create characters and manage your Eternal Realms profile."
+          breadcrumbs={getBreadcrumbTrail('/account')}
+          onNavigate={onNavigate}
         />
         <div className="mx-auto max-w-xl px-4 py-14 text-center space-y-5">
           <p className="text-sm text-[#cbbda4]">
@@ -295,6 +298,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
         kicker="Account Dashboard"
         title={account.username}
         subtitle={`Email: ${account.email} · Registered ${formatShortDate(account.createdAt)}`}
+        breadcrumbs={getBreadcrumbTrail('/account')}
+        onNavigate={onNavigate}
         rightSlot={
           <button
             type="button"

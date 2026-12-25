@@ -970,8 +970,76 @@ function runTests(): void {
     'Email-linked character read MUST be allowed when email_verified is true'
   );
 
+  assert.ok(rulesText.includes('match /houses/{houseId}'), 'Expected houses match block');
+  assert.ok(rulesText.includes("incoming().get('furniture', []).size() <= 34"), 'Expected houses furniture cap <= 34');
+  assert.ok(
+    rulesText.includes("incoming().get('visitorAccessMode', 'private') in ['private', 'friends', 'public']"),
+    'Expected houses visitorAccessMode validation'
+  );
+  assert.ok(
+    rulesText.includes("incoming().get('allowedVisitorNames', []).size() <= 20"),
+    'Expected houses allowedVisitorNames cap <= 20'
+  );
+
+  // 10. Purchasable Houses (/houses/{houseId}): owner-only furniture & visitor updates up to 34 slots
+  const evaluateHouseUpdate = (
+    auth: AuthContext | null,
+    existing: Record<string, unknown>,
+    incoming: Record<string, unknown>
+  ): 'ALLOW' | 'PERMISSION_DENIED' => {
+    if (!auth || !auth.uid) return 'PERMISSION_DENIED';
+    const existingOwner = String(existing.ownerAccountId ?? '');
+    if (existingOwner !== auth.uid || String(incoming.ownerAccountId ?? '') !== existingOwner) {
+      return 'PERMISSION_DENIED';
+    }
+    const changed = affectedKeys(existing, incoming);
+    const allowedHouseKeys = new Set(['furniture', 'visitorAccessMode', 'allowedVisitorNames', 'updatedAtMs']);
+    if (!changed.every((k) => allowedHouseKeys.has(k))) return 'PERMISSION_DENIED';
+    const furn = incoming.furniture ?? [];
+    if (!Array.isArray(furn) || furn.length > 34) return 'PERMISSION_DENIED';
+    const mode = String(incoming.visitorAccessMode ?? 'private');
+    if (!['private', 'friends', 'public'].includes(mode)) return 'PERMISSION_DENIED';
+    const allowedNames = incoming.allowedVisitorNames ?? [];
+    if (!Array.isArray(allowedNames) || allowedNames.length > 20) return 'PERMISSION_DENIED';
+    return 'ALLOW';
+  };
+
+  const baseHouse: Record<string, unknown> = {
+    houseId: 'frozen_house_5',
+    ownerAccountId: ownerUid,
+    ownerCharacterName: 'BAZANVAN',
+    furniture: [],
+    visitorAccessMode: 'friends',
+    allowedVisitorNames: ['Lyra'],
+    updatedAtMs: 1733530000000,
+  };
+  assert.equal(
+    evaluateHouseUpdate(ownerAuth, baseHouse, {
+      ...baseHouse,
+      furniture: new Array(34).fill({ uid: 'f1', itemId: 'furn_ice_crystal_throne', x: 760, z: -12, rotY: 0 }),
+      visitorAccessMode: 'public',
+      allowedVisitorNames: ['Lyra', 'Kael'],
+      updatedAtMs: 1733530001000,
+    }),
+    'ALLOW',
+    'House owner updating 34 furniture items + visitor access mode MUST be allowed'
+  );
+  assert.equal(
+    evaluateHouseUpdate(otherAuth, baseHouse, { ...baseHouse, visitorAccessMode: 'public' }),
+    'PERMISSION_DENIED',
+    'Non-owner updating house visitor access MUST be denied'
+  );
+  assert.equal(
+    evaluateHouseUpdate(ownerAuth, baseHouse, {
+      ...baseHouse,
+      furniture: new Array(35).fill({ uid: 'f1', itemId: 'furn_bed', x: 760, z: -12, rotY: 0 }),
+    }),
+    'PERMISSION_DENIED',
+    'House furniture > 34 items MUST be denied'
+  );
+
   console.log(
-    'PASS: tightened firestore.rules verified against normal-play, email_verified linking, and negative cheat/tamper scenarios.'
+    'PASS: tightened firestore.rules verified against normal-play, email_verified linking, houses, and negative cheat/tamper scenarios.'
   );
 }
 

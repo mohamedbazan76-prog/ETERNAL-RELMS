@@ -287,6 +287,12 @@ export function applyRealisticMonsterBatch7Upgrade(
     // Deep-sea reef-scale breastplate ridges + jagged coral fin spines + dripping ooze + shark fangs
     const chestRidge = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.24, 0.12), p.reefScaleMat);
     chestRidge.position.set(0, 0.18, 0.25);
+    const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), p.cyanSoulGlowMat);
+    chestCore.position.set(0, 0.19, 0.33);
+    chestCore.scale.set(0.9, 1.15, 0.52);
+    const collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.036, 6, 12), p.rustedIronMat);
+    collarTrim.rotation.x = Math.PI * 0.46;
+    collarTrim.position.set(0, 0.36, 0.02);
     const finGeo = new THREE.ConeGeometry(0.068, 0.34, 4);
     for (let i = 0; i < 3; i++) {
       const dFin = new THREE.Mesh(finGeo, p.crustaceanShellMat);
@@ -300,7 +306,19 @@ export function applyRealisticMonsterBatch7Upgrade(
     const coralR = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.28, 4), p.frostCrystalMat);
     coralR.position.set(0.52, 0.36, 0);
     coralR.rotation.z = -0.62;
-    torso.add(chestRidge, coralL, coralR);
+    // Layered barnacle clusters along shoulder armor + gill glow strips
+    const barnacleGeo = new THREE.CylinderGeometry(0.028, 0.052, 0.065, 6);
+    const gillGeo = new THREE.BoxGeometry(0.025, 0.14, 0.08);
+    for (const sx of [-1, 1]) {
+      const b1 = new THREE.Mesh(barnacleGeo, p.agedBoneMat);
+      b1.position.set(sx * 0.42, 0.26, 0.14);
+      b1.rotation.set(0.45, 0, -sx * 0.4);
+      const gill = new THREE.Mesh(gillGeo, p.cyanSoulGlowMat);
+      gill.position.set(sx * 0.24, 0.21, 0.22);
+      gill.rotation.z = sx * 0.22;
+      torso.add(b1, gill);
+    }
+    torso.add(chestRidge, chestCore, collarTrim, coralL, coralR);
 
     if (detailLevel >= 2) {
       const seaWrap = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.84), p.spectralMistMat);

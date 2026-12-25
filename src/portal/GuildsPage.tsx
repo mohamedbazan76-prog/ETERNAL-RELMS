@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Crown, Search, Shield, UserPlus, Users } from 'lucide-react';
 import { getVocationDisplayName } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { AccountCharacterSummary, PortalGuild, PublicAccount } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
 import { formatShortDate, PageBannerHeader, VocationGlyph } from './portalHelpers';
@@ -261,6 +262,8 @@ export const GuildsPage: React.FC<GuildsPageProps> = ({
               ? `Founded ${formatShortDate(selectedGuild.createdAt)} · Led by ${selectedGuild.leaderName} · ${selectedGuild.members.length} Members`
               : 'Loading guild banner and roster.'
           }
+          breadcrumbs={getBreadcrumbTrail(`/guilds/${encodeURIComponent(guildId)}`)}
+          onNavigate={onNavigate}
           rightSlot={
             <button
               type="button"
@@ -614,6 +617,8 @@ export const GuildsPage: React.FC<GuildsPageProps> = ({
         kicker="Community"
         title="Guilds of Eternal Realms"
         subtitle="Player-founded fellowships competing in combined character level, dungeon raids, and realm territory."
+        breadcrumbs={getBreadcrumbTrail('/guilds')}
+        onNavigate={onNavigate}
         rightSlot={
           account && guildlessChars.length > 0 ? (
             <button

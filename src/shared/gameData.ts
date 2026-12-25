@@ -17,6 +17,12 @@ import {
   IRONFIST_QUESTS,
 } from './ironfistCamp.ts';
 import {
+  ICE_ITEMS,
+  ICE_MONSTERS,
+  ICE_QUESTS,
+  getIceContinentZoneAt,
+} from './iceContinent.ts';
+import {
   getSkillTriesMultiplier,
   getTriesNeededForSkill,
   SKILL_CURVE_CONFIG,
@@ -44,7 +50,13 @@ export type ZoneId =
   | 'darkwood_forest'
   | 'north_desert'
   | 'egypt'
-  | 'underworld_caves';
+  | 'underworld_caves'
+  | 'frozen_harbor'
+  | 'glacial_ridge'
+  | 'frostwood_forest'
+  | 'frozen_citadel_ruins'
+  | 'rimepeak_caverns'
+  | 'frost_sanctum';
 export type SkillKey = 'magic' | 'sword' | 'axe' | 'club' | 'distance' | 'shielding' | 'fishing';
 export type EquipSlot =
   | 'head'
@@ -727,6 +739,7 @@ export const ITEMS: Record<string, ItemDef> = {
   ...EGYPT_CAVE_ITEMS,
   ...CATHEDRAL_ITEMS,
   ...IRONFIST_ITEMS,
+  ...ICE_ITEMS,
 };
 
 // Normalize explicit item metadata defaults on every ItemDef
@@ -4707,6 +4720,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
   ...EGYPT_CAVE_MONSTERS,
   ...CATHEDRAL_MONSTERS,
   ...IRONFIST_MONSTERS,
+  ...ICE_MONSTERS,
 };
 
 export type QuestStepType =
@@ -5739,6 +5753,7 @@ export const QUESTS: QuestDef[] = [
   },
   ...CATHEDRAL_QUESTS,
   ...IRONFIST_QUESTS,
+  ...ICE_QUESTS,
 ];
 
 export interface ZoneInfo {
@@ -5914,6 +5929,60 @@ export const ZONES: Record<ZoneId, ZoneInfo> = {
     colorHex: '#a855f7',
     center: [43, 0],
   },
+  frozen_harbor: {
+    id: 'frozen_harbor',
+    name: 'Frozen Harbor Town',
+    subtitle: 'Premium Ice Hub · Temple, Shops, Inn, Depot, Bank & Housing Quarter',
+    safeZone: true,
+    recommendedLevel: 'Safe · Premium',
+    colorHex: '#38bdf8',
+    center: [748, 1],
+  },
+  glacial_ridge: {
+    id: 'glacial_ridge',
+    name: 'Glacial Ridge',
+    subtitle: 'Wind-Swept Snowfield, Frost Wolves & Glacial Jarl Terrace (Premium)',
+    safeZone: false,
+    recommendedLevel: 'Lv 8–30',
+    colorHex: '#7dd3fc',
+    center: [780, -76],
+  },
+  frostwood_forest: {
+    id: 'frostwood_forest',
+    name: 'Frostwood Forest',
+    subtitle: 'Snow-Capped Boreal Pines, Rime Yetis & Permafrost Treants (Premium)',
+    safeZone: false,
+    recommendedLevel: 'Lv 30–60',
+    colorHex: '#0ea5e9',
+    center: [836, 68],
+  },
+  frozen_citadel_ruins: {
+    id: 'frozen_citadel_ruins',
+    name: 'Frozen Citadel Ruins',
+    subtitle: 'Shattered Boreal Fortress, Cryo-Knights & Commander Halvar (Premium)',
+    safeZone: false,
+    recommendedLevel: 'Lv 60–90',
+    colorHex: '#3b82f6',
+    center: [920, -64],
+  },
+  rimepeak_caverns: {
+    id: 'rimepeak_caverns',
+    name: 'Rimepeak Caverns',
+    subtitle: 'Subterranean Crystal Ice Caves & Elder Wyrm Lair (Floors -1 to -3)',
+    safeZone: false,
+    recommendedLevel: 'Lv 90–120',
+    colorHex: '#06b6d4',
+    center: [904, 42],
+  },
+  frost_sanctum: {
+    id: 'frost_sanctum',
+    name: "Frost Sovereign's Sanctum",
+    subtitle: 'Imperial Glacial Keep & Frost Sovereign Kaelith Raid (Premium)',
+    safeZone: false,
+    recommendedLevel: 'Lv 120–150 · Raid',
+    colorHex: '#6366f1',
+    center: [944, 36],
+  },
 };
 
 export const WORLD_RADIUS = 100;
@@ -5921,6 +5990,8 @@ export const ELDORIA_SAFE_RADIUS = 26;
 
 export function getZoneAt(x: number, z: number, floor: FloorId = 0): ZoneId {
   const f = normalizeFloor(floor);
+  const iceZone = getIceContinentZoneAt(x, z, f);
+  if (iceZone) return iceZone;
   if (f < 0) return 'underworld_caves';
   if (z <= -114) {
     if (x >= 52 && x <= 238 && z >= -550 && z <= -412) return 'egypt';
@@ -6620,10 +6691,12 @@ export interface NpcDialoguePacket {
   shipDestination?: string;
   shipDestinationName?: string;
   shipDestinations?: {
-    id: 'eldoria_harbor' | 'port_solis' | 'aetherport';
+    id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor';
     name: string;
     subtitle?: string;
     fee: number;
+    premiumRequired?: boolean;
+    locked?: boolean;
   }[];
   shipTravelFee?: number;
   blessingCost?: number;

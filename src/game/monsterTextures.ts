@@ -776,6 +776,12 @@ export function getMonsterPixelTextureSet(libs: ProceduralMaterialLibrary): Mons
           // Bold symmetrical shell plate seams (read clearly from top-down!)
           if (Math.abs(y - 17) < 1 && dx < 0.78) px(x, y, darkLip);
           if (Math.abs(x - 15.5) < 1 && v > 0.35 && v < 0.82) px(x, y, deepCoral);
+          // Secondary chevron plate ribs + wet pearl sheen + subtle aqua reef-pores near flank margins
+          if (Math.abs(y - 10) < 1 && dx > 0.28 && dx < 0.72) px(x, y, darkLip);
+          if (Math.abs(y - 24) < 1 && dx < 0.52) px(x, y, creamHighlight);
+          if ((x === 6 && y === 12) || (x === 25 && y === 12) || (x === 8 && y === 21) || (x === 23 && y === 21)) {
+            px(x, y, '#67e8f9');
+          }
         }
       }
     }),

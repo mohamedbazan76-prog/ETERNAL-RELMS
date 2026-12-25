@@ -139,9 +139,14 @@ export function applyRealisticMonsterBatch4Upgrade(
   }
 
   if (monsterId === 'fire_imp') {
-    // Cracked magma ember chest shard & asymmetric snapped demon horn
+    // Cracked magma ember chest shard, shoulder ember spikes & asymmetric snapped demon horn
     const ember = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), p.crimsonGlowMat);
     ember.position.set(0, 0.12, 0.24);
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), p.amberGlintMat);
+      sh.position.set(s * 0.26, 0.22, 0.02);
+      torso.add(sh);
+    }
     torso.add(ember);
     const hL = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.28, 5), p.obsidianCrackMat);
     hL.position.set(-0.14, 0.26, 0.04);

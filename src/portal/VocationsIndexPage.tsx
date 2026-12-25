@@ -2,6 +2,7 @@ import React from 'react';
 import { ChevronRight } from 'lucide-react';
 import { ITEMS, VOCATIONS, type VocationId } from '../shared/gameData';
 import { PLAYABLE_VOCATION_ORDER, getVocationDisplayName } from '../shared/portalCatalog';
+import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import { ItemIcon } from '../components/ItemIcon';
 import { PORTAL_MEDIA } from './mediaLibrary';
 import { ArtworkFrame, VocationIllustration } from './PortalArtwork';
@@ -25,15 +26,17 @@ export const VocationsIndexPage: React.FC<VocationsIndexPageProps> = ({ onNaviga
         kicker="Playable Classes"
         title="Knight, Mage, Druid & Paladin"
         subtitle="Master the four disciplined classes of Eternal Realms, comparing progression rates, spell grimoires, starting arsenals, and endgame gear."
+        breadcrumbs={getBreadcrumbTrail('/vocations')}
+        onNavigate={onNavigate}
       />
 
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8 space-y-8">
         <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e131d] grid lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-6">
             <ArtworkFrame
-              src={PORTAL_MEDIA.vocationsHall.src}
-              alt={PORTAL_MEDIA.vocationsHall.alt}
-              mediaType="concept"
+              src={PORTAL_MEDIA.guildBattleCamp.src}
+              alt={PORTAL_MEDIA.guildBattleCamp.alt}
+              mediaType="photo"
               showMediaTag
               scrim
               aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
