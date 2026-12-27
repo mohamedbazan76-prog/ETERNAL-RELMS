@@ -1,8 +1,10 @@
 import {
   ITEMS,
   canEquipItem,
+  computeCarriedWeight,
   getItemMaxStack,
   getMaxBackpackSlots,
+  getMaxCapacity,
   type BackpackSlot,
   type CharacterData,
   type EquipSlot,
@@ -184,6 +186,97 @@ export function moveBackpackSlot(
   return { changed: true, messages: [] };
 }
 
+export function isHotbarAssignableItem(
+  def: Pick<import('./gameData.ts').ItemDef, 'id' | 'category' | 'subType' | 'slot' | 'healHp' | 'healMp' | 'feedDurationSec'> | null | undefined
+): boolean {
+  if (!def) return false;
+  if (def.slot) return false;
+  if (def.category === 'potion' || def.category === 'tool') return true;
+  if (def.subType === 'consumable') return true;
+  if ((def.healHp ?? 0) > 0 || (def.healMp ?? 0) > 0) return true;
+  if ((def.feedDurationSec ?? 0) > 0) return true;
+  return false;
+}
+
+export function moveDepotSlot(
+  char: Pick<CharacterData, 'depot'>,
+  opts: {
+    fromUid: string;
+    toUid?: string;
+    toIndex?: number;
+  }
+): InventoryOpResult {
+  if (!Array.isArray(char.depot)) return { changed: false, messages: [] };
+  const { fromUid, toUid, toIndex } = opts;
+  if (!fromUid) return { changed: false, messages: [] };
+
+  const fromIdx = char.depot.findIndex((s) => s.uid === fromUid);
+  if (fromIdx === -1) return { changed: false, messages: [] };
+
+  const maxSlots = 40;
+  const targetByUid = toUid ? char.depot.findIndex((s) => s.uid === toUid) : -1;
+
+  if (toUid) {
+    if (targetByUid === -1 || targetByUid === fromIdx) {
+      return { changed: false, messages: [] };
+    }
+    const fromSlot = char.depot[fromIdx];
+    const toSlot = char.depot[targetByUid];
+    const def = ITEMS[fromSlot.itemId];
+    if (def?.stackable && fromSlot.itemId === toSlot.itemId) {
+      const maxStack = getItemMaxStack(def);
+      const room = maxStack - toSlot.qty;
+      if (room > 0) {
+        const moved = Math.min(room, fromSlot.qty);
+        toSlot.qty += moved;
+        fromSlot.qty -= moved;
+        if (fromSlot.qty <= 0) {
+          char.depot.splice(fromIdx, 1);
+        }
+        return { changed: true, messages: [] };
+      }
+    }
+    char.depot[fromIdx] = toSlot;
+    char.depot[targetByUid] = fromSlot;
+    return { changed: true, messages: [] };
+  }
+
+  if (toIndex === undefined || !Number.isFinite(toIndex)) {
+    return { changed: false, messages: [] };
+  }
+  const rawIdx = Math.floor(toIndex);
+  if (rawIdx < 0 || rawIdx >= maxSlots) {
+    return { changed: false, messages: [] };
+  }
+  if (rawIdx >= char.depot.length) {
+    if (fromIdx === char.depot.length - 1) return { changed: false, messages: [] };
+    const [movedSlot] = char.depot.splice(fromIdx, 1);
+    char.depot.push(movedSlot);
+    return { changed: true, messages: [] };
+  }
+  if (rawIdx === fromIdx) return { changed: false, messages: [] };
+
+  const fromSlot = char.depot[fromIdx];
+  const toSlot = char.depot[rawIdx];
+  const def = ITEMS[fromSlot.itemId];
+  if (def?.stackable && fromSlot.itemId === toSlot.itemId) {
+    const maxStack = getItemMaxStack(def);
+    const room = maxStack - toSlot.qty;
+    if (room > 0) {
+      const moved = Math.min(room, fromSlot.qty);
+      toSlot.qty += moved;
+      fromSlot.qty -= moved;
+      if (fromSlot.qty <= 0) {
+        char.depot.splice(fromIdx, 1);
+      }
+      return { changed: true, messages: [] };
+    }
+  }
+  char.depot[fromIdx] = toSlot;
+  char.depot[rawIdx] = fromSlot;
+  return { changed: true, messages: [] };
+}
+
 export function splitBackpackStack(
   char: Pick<CharacterData, 'backpack' | 'equipment'>,
   opts: {
@@ -226,23 +319,55 @@ export function splitBackpackStack(
   return { changed: true, messages: [`Split ${splitQty}x ${def.name} into a separate stack.`] };
 }
 
+export function checkEquipWeightCapacity(
+  char: Pick<CharacterData, 'equipment' | 'ammoCount' | 'backpack' | 'vocation' | 'level'>,
+  extraOz = 0
+): { ok: boolean; usedOz: number; maxOz: number; reason?: string } {
+  const usedOz = computeCarriedWeight(char);
+  const maxOz = getMaxCapacity(char.vocation, char.level);
+  if (extraOz > 0 && usedOz + extraOz > maxOz + 0.001) {
+    return {
+      ok: false,
+      usedOz,
+      maxOz,
+      reason: `Not enough capacity (${usedOz.toFixed(1)} / ${maxOz} oz).`,
+    };
+  }
+  return { ok: true, usedOz, maxOz };
+}
+
 export function equipBackpackItem(
   char: CharacterData,
   opts: {
     backpackIdx: number;
     equipUids: Partial<Record<EquipSlot, string>>;
     genId: IdGenFn;
+    targetSlot?: EquipSlot;
   }
 ): InventoryOpResult {
-  const { backpackIdx, equipUids, genId } = opts;
+  const { backpackIdx, equipUids, genId, targetSlot: requestedSlot } = opts;
   const slot = char.backpack[backpackIdx];
   if (!slot) return { changed: false, messages: [] };
   const def = ITEMS[slot.itemId];
-  if (!def || !def.slot) return { changed: false, messages: [] };
+  if (!def || !def.slot) {
+    return { changed: false, messages: [def ? `${def.name} cannot be equipped.` : 'Item cannot be equipped.'] };
+  }
+
+  if (requestedSlot && (!VALID_EQUIP_SLOTS.includes(requestedSlot) || def.slot !== requestedSlot)) {
+    return {
+      changed: false,
+      messages: [`${def.name} cannot be equipped in the ${requestedSlot} slot.`],
+    };
+  }
 
   const check = canEquipItem(char, def);
   if (!check.ok) {
     return { changed: false, messages: [check.reason || `Cannot equip ${def.name}.`] };
+  }
+
+  const capCheck = checkEquipWeightCapacity(char, 0);
+  if (!capCheck.ok) {
+    return { changed: false, messages: [capCheck.reason || 'Not enough capacity.'] };
   }
 
   const targetSlot = def.slot;
@@ -403,8 +528,8 @@ export function unequipEquipmentSlot(
       changed: false,
       messages: [
         slotName === 'backpack'
-          ? 'Store or drop items so at most 12 slots are used before removing your Backpack.'
-          : 'Backpack is full!',
+          ? 'Not enough room: store or drop items so at most 12 slots are used before removing your Backpack.'
+          : 'Not enough room in Backpack!',
       ],
     };
   }

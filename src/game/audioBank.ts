@@ -866,6 +866,221 @@ export class AudioBank {
           })
         );
 
+      case 'step_snow':
+        return [0, 1, 2, 3].map((v) =>
+          makeBuf(ctx, 0.1, (data, sr, len) => {
+            const rng = mulberry32(5500 + v * 43);
+            const bp = new BiquadHelper();
+            bp.setBandpass(sr, 760 + v * 70, 0.9);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const u = i / len;
+              const env = Math.sin(Math.PI * Math.pow(u, 0.75)) * Math.exp(-t * 14);
+              const crunch = bp.process(rng() * 2 - 1) * env * 0.42;
+              const compress = Math.sin(2 * Math.PI * 115 * t) * Math.exp(-t * 34) * 0.1;
+              data[i] = clamp(crunch + compress, -0.32, 0.32);
+            }
+          })
+        );
+
+      case 'step_water':
+        return [0, 1, 2, 3].map((v) =>
+          makeBuf(ctx, 0.13, (data, sr, len) => {
+            const rng = mulberry32(5600 + v * 47);
+            const bp = new BiquadHelper();
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const u = i / len;
+              bp.setBandpass(sr, 420 + u * 540 + v * 35, 1.0);
+              const env = Math.sin(Math.PI * Math.pow(u, 0.45)) * Math.exp(-t * 13);
+              const splash = bp.process(rng() * 2 - 1) * env * 0.46;
+              const slosh = Math.sin(2 * Math.PI * (145 - u * 45) * t) * Math.exp(-t * 24) * 0.16;
+              data[i] = clamp(splash + slosh, -0.34, 0.34);
+            }
+          })
+        );
+
+      case 'armor_step_plate':
+        return [0, 1].map((v) =>
+          makeBuf(ctx, 0.07, (data, sr, len) => {
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const link =
+                (Math.sin(2 * Math.PI * (640 + v * 48) * t) * 0.09 +
+                  Math.sin(2 * Math.PI * (980 + v * 35) * t) * 0.05) *
+                Math.exp(-t * 54);
+              data[i] = clamp(link, -0.18, 0.18);
+            }
+          })
+        );
+
+      case 'armor_step_leather':
+        return [0, 1].map((v) =>
+          makeBuf(ctx, 0.075, (data, sr, len) => {
+            const rng = mulberry32(5700 + v * 19);
+            const lp = new BiquadHelper();
+            lp.setLowpass(sr, 480, 0.85);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              data[i] = clamp(lp.process(rng() * 2 - 1) * Math.exp(-t * 36) * 0.15, -0.18, 0.18);
+            }
+          })
+        );
+
+      // ========== TACTILE UI, INTERACTABLES, FOOD, QUEST & ECONOMY SFX ==========
+      case 'ui_click':
+        return [0].map(() =>
+          makeBuf(ctx, 0.04, (data, sr, len) => {
+            const rng = mulberry32(6010);
+            const bp = new BiquadHelper();
+            bp.setBandpass(sr, 920, 1.2);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const tok = Math.sin(2 * Math.PI * 680 * t) * Math.exp(-t * 85) * 0.14;
+              const air = bp.process(rng() * 2 - 1) * Math.exp(-t * 95) * 0.1;
+              data[i] = clamp(tok + air, -0.22, 0.22);
+            }
+          })
+        );
+
+      case 'ui_error':
+        return [0].map(() =>
+          makeBuf(ctx, 0.15, (data, sr, len) => {
+            const lp = new BiquadHelper();
+            lp.setLowpass(sr, 420, 0.8);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const f = t < 0.065 ? 165 : 128;
+              const env = (t < 0.065 ? Math.exp(-t * 28) : Math.exp(-(t - 0.065) * 20)) * 0.22;
+              const raw = Math.sin(2 * Math.PI * f * t) + 0.35 * Math.sin(2 * Math.PI * f * 1.5 * t);
+              data[i] = clamp(lp.process(raw) * env, -0.28, 0.28);
+            }
+          })
+        );
+
+      case 'paper_rustle':
+        return [0, 1].map((v) =>
+          makeBuf(ctx, 0.13, (data, sr, len) => {
+            const rng = mulberry32(6110 + v * 23);
+            const bp = new BiquadHelper();
+            for (let i = 0; i < len; i++) {
+              const u = i / len;
+              bp.setBandpass(sr, 720 + u * 440, 1.0);
+              const env = Math.sin(Math.PI * Math.pow(u, 0.5)) * Math.exp(-u * 1.4);
+              data[i] = clamp(bp.process(rng() * 2 - 1) * env * 0.24, -0.25, 0.25);
+            }
+          })
+        );
+
+      case 'confirm_thump':
+        return [0].map(() =>
+          makeBuf(ctx, 0.16, (data, sr, len) => {
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const thump = Math.sin(2 * Math.PI * (120 * Math.exp(-t * 22) + 52) * t) * Math.exp(-t * 24) * 0.22;
+              const ping =
+                (Math.sin(2 * Math.PI * 392 * t) * 0.12 + Math.sin(2 * Math.PI * 587.33 * t) * 0.08) *
+                Math.exp(-t * 16);
+              data[i] = clamp(thump + ping, -0.28, 0.28);
+            }
+          })
+        );
+
+      case 'food_eat':
+        return [0, 1].map((v) =>
+          makeBuf(ctx, 0.22, (data, sr, len) => {
+            const rng = mulberry32(6210 + v * 31);
+            const bp = new BiquadHelper();
+            bp.setBandpass(sr, 640 + v * 65, 0.9);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const b1 = t < 0.09 ? Math.exp(-t * 36) : 0;
+              const b2 = t >= 0.095 ? Math.exp(-(t - 0.095) * 32) : 0;
+              const bite = bp.process(rng() * 2 - 1) * (b1 + b2 * 0.85) * 0.36;
+              const chew = Math.sin(2 * Math.PI * 135 * t) * (b1 + b2) * 0.12;
+              data[i] = clamp(bite + chew, -0.32, 0.32);
+            }
+          })
+        );
+
+      case 'potion_glass':
+        return [0].map(() =>
+          makeBuf(ctx, 0.11, (data, sr, len) => {
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const clink =
+                (Math.sin(2 * Math.PI * 1174.66 * t) * 0.12 +
+                  Math.sin(2 * Math.PI * 1567.98 * t) * 0.08) *
+                Math.exp(-t * 38);
+              const cork = Math.sin(2 * Math.PI * (240 + t * 420) * t) * Math.exp(-t * 55) * 0.14;
+              data[i] = clamp(clink + cork, -0.26, 0.26);
+            }
+          })
+        );
+
+      case 'chest_open':
+        return [0].map(() =>
+          makeBuf(ctx, 0.44, (data, sr, len) => {
+            const rng = mulberry32(6310);
+            const lp = new BiquadHelper();
+            lp.setLowpass(sr, 780, 0.8);
+            const notes = [392.0, 493.88, 587.33, 783.99];
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const latch = Math.sin(2 * Math.PI * 540 * t) * Math.exp(-t * 52) * 0.18;
+              const creakFreq = 148 + Math.sin(t * 22) * 24 + t * 90;
+              const creak = lp.process(Math.sin(2 * Math.PI * creakFreq * t) * 0.18 + (rng() * 2 - 1) * 0.08) * Math.exp(-t * 6.5);
+              let gleam = 0;
+              for (let n = 0; n < notes.length; n++) {
+                const dt = t - (0.11 + n * 0.045);
+                if (dt >= 0) {
+                  gleam += Math.sin(2 * Math.PI * notes[n] * dt) * Math.exp(-dt * 9) * 0.08;
+                }
+              }
+              data[i] = clamp(latch + creak + gleam, -0.38, 0.38);
+            }
+          })
+        );
+
+      case 'door_creak':
+        return [0, 1].map((v) =>
+          makeBuf(ctx, 0.26, (data, sr, len) => {
+            const lp = new BiquadHelper();
+            lp.setLowpass(sr, 680, 0.85);
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              const u = i / len;
+              const env = Math.sin(Math.PI * Math.pow(u, 0.6)) * Math.exp(-u * 1.1);
+              const f = 132 + Math.sin(u * Math.PI * 3.5) * 32 + v * 16;
+              const groan = lp.process(Math.sin(2 * Math.PI * f * t) + 0.45 * Math.sin(2 * Math.PI * f * 2.02 * t));
+              data[i] = clamp(groan * env * 0.2, -0.26, 0.26);
+            }
+          })
+        );
+
+      case 'quest_complete':
+        return [0].map(() =>
+          makeBuf(ctx, 0.72, (data, sr, len) => {
+            const notes = [293.66, 369.99, 440.0, 587.33];
+            for (let i = 0; i < len; i++) {
+              const t = i / sr;
+              let acc = 0;
+              for (let n = 0; n < notes.length; n++) {
+                const start = n * 0.085;
+                if (t >= start) {
+                  const dt = t - start;
+                  const env = Math.min(1, dt / 0.025) * Math.exp(-dt * (n === 3 ? 3.8 : 6.5));
+                  acc +=
+                    (Math.sin(2 * Math.PI * notes[n] * dt) * 0.16 +
+                      Math.sin(2 * Math.PI * notes[n] * 2 * dt) * 0.04) *
+                    env;
+                }
+              }
+              data[i] = clamp(acc, -0.36, 0.36);
+            }
+          })
+        );
+
       // ========== RESTRAINED ROOM-TONE & SPATIAL AMBIENCE LOOPS ==========
       case 'amb_eldoria':
         return [
@@ -892,11 +1107,22 @@ export class AudioBank {
             const lpR = new BiquadHelper();
             lpL.setLowpass(sr, 330, 0.65);
             lpR.setLowpass(sr, 350, 0.65);
+            const chirpStarts = [0.7, 2.35, 3.85];
             for (let i = 0; i < L.length; i++) {
+              const t = i / sr;
               const u = i / len;
               const mod = 0.8 + 0.2 * Math.sin(2 * Math.PI * u);
-              L[i] = clamp(lpL.process(rng() * 2 - 1) * 0.95 * mod, -0.25, 0.25);
-              R[i] = clamp(lpR.process(rng() * 2 - 1) * 0.95 * mod, -0.25, 0.25);
+              let bird = 0;
+              for (let c = 0; c < chirpStarts.length; c++) {
+                const dt = t - chirpStarts[c];
+                if (dt >= 0 && dt < 0.11) {
+                  const env = Math.sin((dt / 0.11) * Math.PI);
+                  const freq = 1040 + Math.sin(dt * 42) * 180 + c * 90;
+                  bird += Math.sin(2 * Math.PI * freq * dt) * env * 0.032;
+                }
+              }
+              L[i] = clamp(lpL.process(rng() * 2 - 1) * 0.95 * mod + bird * 0.8, -0.25, 0.25);
+              R[i] = clamp(lpR.process(rng() * 2 - 1) * 0.95 * mod + bird * 1.1, -0.25, 0.25);
             }
           }),
         ];
@@ -926,11 +1152,73 @@ export class AudioBank {
             const lpR = new BiquadHelper();
             lpL.setLowpass(sr, 175, 0.7);
             lpR.setLowpass(sr, 190, 0.7);
+            const drips = [1.1, 3.45];
             for (let i = 0; i < L.length; i++) {
+              const t = i / sr;
               const u = i / len;
               const mod = 0.86 + 0.14 * Math.sin(2 * Math.PI * u);
-              L[i] = clamp(lpL.process(rng() * 2 - 1) * 1.15 * mod, -0.25, 0.25);
-              R[i] = clamp(lpR.process(rng() * 2 - 1) * 1.15 * mod, -0.25, 0.25);
+              let drip = 0;
+              for (let d = 0; d < drips.length; d++) {
+                const dt = t - drips[d];
+                if (dt >= 0 && dt < 0.08) {
+                  drip += Math.sin(2 * Math.PI * (640 + dt * 1650 + d * 80) * dt) * Math.exp(-dt * 42) * 0.055;
+                }
+              }
+              L[i] = clamp(lpL.process(rng() * 2 - 1) * 1.15 * mod + drip, -0.25, 0.25);
+              R[i] = clamp(lpR.process(rng() * 2 - 1) * 1.15 * mod + drip * 0.8, -0.25, 0.25);
+            }
+          }),
+        ];
+
+      case 'amb_desert':
+        return [
+          makeStereoLoop(ctx, 5.0, (L, R, sr, len) => {
+            const rng = mulberry32(7700);
+            const bpL = new BiquadHelper();
+            const bpR = new BiquadHelper();
+            for (let i = 0; i < L.length; i++) {
+              const u = i / len;
+              const sweep = Math.sin(2 * Math.PI * u);
+              bpL.setBandpass(sr, 240 + sweep * 55, 0.75);
+              bpR.setBandpass(sr, 265 - sweep * 45, 0.75);
+              const gust = 0.76 + 0.24 * Math.sin(2 * Math.PI * u * 2);
+              L[i] = clamp(bpL.process(rng() * 2 - 1) * 0.9 * gust, -0.24, 0.24);
+              R[i] = clamp(bpR.process(rng() * 2 - 1) * 0.9 * gust, -0.24, 0.24);
+            }
+          }),
+        ];
+
+      case 'amb_frost':
+        return [
+          makeStereoLoop(ctx, 5.0, (L, R, sr, len) => {
+            const rng = mulberry32(7800);
+            const bpL = new BiquadHelper();
+            const bpR = new BiquadHelper();
+            bpL.setBandpass(sr, 420, 0.7);
+            bpR.setBandpass(sr, 460, 0.7);
+            for (let i = 0; i < L.length; i++) {
+              const u = i / len;
+              const gust = 0.72 + 0.28 * Math.sin(2 * Math.PI * u);
+              const icePop = rng() < 0.0018 ? (rng() * 2 - 1) * 0.16 : 0;
+              L[i] = clamp(bpL.process(rng() * 2 - 1) * 0.75 * gust + icePop, -0.24, 0.24);
+              R[i] = clamp(bpR.process(rng() * 2 - 1) * 0.75 * gust - icePop * 0.8, -0.24, 0.24);
+            }
+          }),
+        ];
+
+      case 'amb_ocean':
+        return [
+          makeStereoLoop(ctx, 5.0, (L, R, sr, len) => {
+            const rng = mulberry32(7900);
+            const lpL = new BiquadHelper();
+            const lpR = new BiquadHelper();
+            for (let i = 0; i < L.length; i++) {
+              const u = i / len;
+              const surge = 0.45 + 0.55 * (0.5 - 0.5 * Math.cos(2 * Math.PI * u));
+              lpL.setLowpass(sr, 180 + surge * 380, 0.65);
+              lpR.setLowpass(sr, 200 + surge * 360, 0.65);
+              L[i] = clamp(lpL.process(rng() * 2 - 1) * (0.65 + surge * 0.45), -0.25, 0.25);
+              R[i] = clamp(lpR.process(rng() * 2 - 1) * (0.65 + surge * 0.45), -0.25, 0.25);
             }
           }),
         ];

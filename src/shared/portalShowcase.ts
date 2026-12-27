@@ -225,6 +225,23 @@ export function searchRealmCodex(query: string, limit = 14): CodexSearchResult[]
     }
   }
 
+  const pvpScore = scoreTextMatch(
+    trimmed,
+    'Open PvP Rules & Skulls',
+    'pvp white skull red skull black skull frag blessing protection zone pz lock arena elo death loss amulet'
+  );
+  if (pvpScore > 0) {
+    results.push({
+      id: 'guide-pvp',
+      kind: 'location',
+      title: 'Open PvP Rules & Skulls',
+      subtitle: 'Skulls, Frags, Safe Zones & Arena ELO',
+      meta: 'Guide & Calculator',
+      routePath: '/pvp',
+      score: pvpScore + 4,
+    });
+  }
+
   return results
     .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
     .slice(0, limit);
@@ -304,6 +321,7 @@ export function getBreadcrumbTrail(pathname: string): BreadcrumbItem[] {
     ];
   }
   if (clean === '/support') return [{ label: 'Home', path: '/' }, { label: 'Support & Spells' }];
+  if (clean === '/pvp') return [{ label: 'Home', path: '/' }, { label: 'PvP Rules & Arena' }];
   if (clean === '/account') return [{ label: 'Home', path: '/' }, { label: 'Account Management' }];
   if (clean === '/login') return [{ label: 'Home', path: '/' }, { label: 'Sign In' }];
   if (clean === '/register') return [{ label: 'Home', path: '/' }, { label: 'Create Account' }];

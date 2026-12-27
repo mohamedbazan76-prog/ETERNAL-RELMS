@@ -93,6 +93,18 @@ export interface WorldChunkEntry {
   radius: number;
 }
 
+export interface TreasureChestVisual {
+  id: string;
+  floor: FloorId;
+  x: number;
+  z: number;
+  group: THREE.Group;
+  lidPivot: THREE.Group;
+  glowMesh: THREE.Mesh;
+  openProgress: number;
+  opened: boolean;
+}
+
 export interface BuiltWorld {
   group: THREE.Group;
   floorGroups: Record<FloorId, THREE.Group>;
@@ -121,6 +133,7 @@ export interface BuiltWorld {
   instancedFlames?: InstancedFlamesBundle;
   groundPlane: THREE.Mesh;
   animatedProps: THREE.Object3D[];
+  treasureChests: TreasureChestVisual[];
   torchPositions: THREE.Vector3[];
   torchPositionsByFloor: Record<FloorId, THREE.Vector3[]>;
   caveLightNodesByFloor: Record<FloorId, CaveLightNode[]>;
@@ -1022,7 +1035,11 @@ function buildMarketStall(libs: ProceduralMaterialLibrary, stripeColor: number):
   return g;
 }
 
-function buildGuildBanner(colorHex: number, libs: ProceduralMaterialLibrary): THREE.Group {
+function buildGuildBanner(
+  colorHex: number,
+  libs: ProceduralMaterialLibrary,
+  onBannerCloth?: (cloth: THREE.Object3D) => void
+): THREE.Group {
   const g = new THREE.Group();
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 3.7, 7), libs.darkIron);
   pole.position.y = 1.85;
@@ -1038,6 +1055,10 @@ function buildGuildBanner(colorHex: number, libs: ProceduralMaterialLibrary): TH
   cloth.position.set(0, 3.32, 0.08);
   cloth.rotation.y = Math.PI;
   cloth.castShadow = true;
+  cloth.name = 'bannerSway';
+  cloth.userData.phase = ((colorHex >> 4) & 0xff) * 0.07;
+  cloth.userData.dynamicTransform = true;
+  onBannerCloth?.(cloth);
 
   const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), libs.goldMetal);
   crest.scale.set(0.85, 1.25, 0.26);
@@ -2000,6 +2021,7 @@ export function buildFantasyWorld(
   // Shared materials & geometries used across per-floor interactive/underground props
   // so underground floors build cleanly on first visit without touching boot time.
   const secretPassageMeshes = new Map<string, THREE.Object3D>();
+  const treasureChests: TreasureChestVisual[] = [];
   const egyptGoldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.28, metalness: 0.8 });
   const egyptLapisMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.36, metalness: 0.26 });
   const ropeBeamMat = new THREE.MeshBasicMaterial({
@@ -2040,10 +2062,13 @@ export function buildFantasyWorld(
   const secretRuneGeo = new THREE.BoxGeometry(TILE_SIZE * 0.72, 0.28, TILE_SIZE * 1.08);
   const chestBoxGeo = new THREE.BoxGeometry(1.35, 0.75, 0.95);
   chestBoxGeo.translate(0, 0.375, 0);
+  // Positioned relative to rear hinge pivot at (0, 0.72, -0.48)
   const chestLidGeo = new THREE.BoxGeometry(1.4, 0.28, 1.0);
-  chestLidGeo.translate(0, 0.86, 0);
+  chestLidGeo.translate(0, 0.14, 0.48);
   const chestLockGeo = new THREE.BoxGeometry(0.24, 0.24, 0.14);
-  chestLockGeo.translate(0, 0.68, 0.5);
+  chestLockGeo.translate(0, -0.04, 0.98);
+  const chestGlowGeo = new THREE.PlaneGeometry(1.18, 0.8);
+  chestGlowGeo.rotateX(-Math.PI / 2);
   const trapPlateGeo = new THREE.BoxGeometry(1.55, 0.08, 1.55);
   trapPlateGeo.translate(0, 0.04, 0);
   const trapSpikeGeo = new THREE.ConeGeometry(0.08, 0.34, 4);
@@ -2058,6 +2083,7 @@ export function buildFantasyWorld(
     chestBoxGeo,
     chestLidGeo,
     chestLockGeo,
+    chestGlowGeo,
     trapPlateGeo,
     trapSpikeGeo,
     trapVentGeo
@@ -3271,11 +3297,43 @@ export function buildFantasyWorld(
       if (ch.floor !== floorId) continue;
       const cg = new THREE.Group();
       const box = new THREE.Mesh(chestBoxGeo, chestBodyMat);
+      const lidPivot = new THREE.Group();
+      lidPivot.position.set(0, 0.72, -0.48);
+      lidPivot.userData.dynamicTransform = true;
       const lid = new THREE.Mesh(chestLidGeo, egyptGoldMat);
       const lock = new THREE.Mesh(chestLockGeo, egyptLapisMat);
-      cg.add(box, lid, lock);
+      lid.userData.dynamicTransform = true;
+      lock.userData.dynamicTransform = true;
+      lidPivot.add(lid, lock);
+
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      disposableMats.push(glowMat);
+      const glowMesh = new THREE.Mesh(chestGlowGeo, glowMat);
+      glowMesh.position.set(0, 0.76, 0);
+      glowMesh.visible = false;
+      glowMesh.userData.dynamicTransform = true;
+
+      cg.add(box, lidPivot, glowMesh);
       cg.position.set(ch.x, 0, ch.z);
       fGroup.add(cg);
+      treasureChests.push({
+        id: ch.id,
+        floor: ch.floor,
+        x: ch.x,
+        z: ch.z,
+        group: cg,
+        lidPivot,
+        glowMesh,
+        openProgress: 0,
+        opened: false,
+      });
     }
 
     for (const tr of WORLD_TRAPS) {
@@ -3969,7 +4027,7 @@ export function buildFantasyWorld(
       [212, -442, 0x991b1b], [230, -442, 0x1d4ed8], [212, -418, 0xd97706], [230, -418, 0x991b1b],
     ];
     for (const [bx, bz, col] of coliseumBanners) {
-      const banner = buildGuildBanner(col, libs);
+      const banner = buildGuildBanner(col, libs, registerAnimProp);
       banner.position.set(bx, 0, bz);
       egyptNorthGroup.add(banner);
     }
@@ -5006,21 +5064,21 @@ export function buildFantasyWorld(
   }
 
   // Guild Hall Heraldic Banners (Eldoria & Port Solis)
-  const banner1 = buildGuildBanner(0x881b1b, libs);
+  const banner1 = buildGuildBanner(0x881b1b, libs, registerAnimProp);
   banner1.position.set(11.5, 1.5, 19.5);
-  const banner2 = buildGuildBanner(0x1d3f7a, libs);
+  const banner2 = buildGuildBanner(0x1d3f7a, libs, registerAnimProp);
   banner2.position.set(18.5, 1.5, 19.5);
   staticArchGroup.add(banner1, banner2);
-  const solisBanner1 = buildGuildBanner(0x0284c7, libs);
+  const solisBanner1 = buildGuildBanner(0x0284c7, libs, registerAnimProp);
   solisBanner1.position.set(166.5, 1.5, 7.5);
-  const solisBanner2 = buildGuildBanner(0xd97706, libs);
+  const solisBanner2 = buildGuildBanner(0xd97706, libs, registerAnimProp);
   solisBanner2.position.set(166.5, 1.5, 13.5);
   solisArchGroup.add(solisBanner1, solisBanner2);
 
   // Aetherport Royal Banners, Grand Canal Bridge Arch, Lighthouse, Flagship Galleons & Harbor Cranes
-  const aetherBanner1 = buildGuildBanner(0x0369a1, libs);
+  const aetherBanner1 = buildGuildBanner(0x0369a1, libs, registerAnimProp);
   aetherBanner1.position.set(378, 1.5, 22);
-  const aetherBanner2 = buildGuildBanner(0xf59e0b, libs);
+  const aetherBanner2 = buildGuildBanner(0xf59e0b, libs, registerAnimProp);
   aetherBanner2.position.set(388, 1.5, 22);
   const aetherWarTable = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.85, 1.8), libs.timber);
   aetherWarTable.position.set(383, 1.92, 36);
@@ -5085,9 +5143,9 @@ export function buildFantasyWorld(
   dwArch.rotation.y = Math.PI / 2;
   trackDynamicMaterialsIn(dwArch);
   disposableGeos.push(...mergeStaticChildrenByMaterial(dwArch, undefined, true));
-  const dwBanner1 = buildGuildBanner(0x7f1d1d, libs);
+  const dwBanner1 = buildGuildBanner(0x7f1d1d, libs, registerAnimProp);
   dwBanner1.position.set(498, 1.5, 67);
-  const dwBanner2 = buildGuildBanner(0x7f1d1d, libs);
+  const dwBanner2 = buildGuildBanner(0x7f1d1d, libs, registerAnimProp);
   dwBanner2.position.set(512, 1.5, 79);
   darkwoodArchGroup.add(dwArch, dwBanner1, dwBanner2);
 
@@ -5465,6 +5523,7 @@ export function buildFantasyWorld(
     instancedFlames,
     groundPlane,
     animatedProps,
+    treasureChests,
     torchPositions,
     torchPositionsByFloor,
     caveLightNodesByFloor,

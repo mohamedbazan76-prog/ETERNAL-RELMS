@@ -2028,6 +2028,205 @@ export class CombatVfxSystem {
     );
   }
 
+  /** Pooled lightweight biome footstep puff (dirt dust, snow puff, water splash + ripple ring). */
+  public spawnFootstepPuff(
+    x: number,
+    groundY: number,
+    z: number,
+    surface: 'dirt' | 'grass' | 'sand' | 'snow' | 'water' | 'stone',
+    armorTier: 'cloth' | 'leather' | 'plate' = 'cloth'
+  ) {
+    if (!this.enabled) return;
+    if (this.quality === 'low' && surface !== 'water' && surface !== 'snow') return;
+    const count =
+      this.quality === 'low'
+        ? 1
+        : armorTier === 'plate' || surface === 'water' || surface === 'snow'
+        ? 3
+        : 2;
+
+    const hex =
+      surface === 'snow'
+        ? 0xe0f2fe
+        : surface === 'water'
+        ? 0xbae6fd
+        : surface === 'sand'
+        ? 0xe7c68c
+        : surface === 'grass'
+        ? 0x86efac
+        : 0xa8a29e;
+
+    if (surface === 'water' && this.quality !== 'low') {
+      this.spawnRing(x, groundY + 0.08, z, 0x93c5fd, 0.95, 0.34, 0.22, 0.55);
+    }
+
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (surface === 'water' ? 1.55 : 0.9) * (0.55 + Math.random() * 0.55);
+      this.emitParticle(
+        surface === 'water' || surface === 'snow' ? 'shard' : 'wisp',
+        x + Math.cos(ang) * 0.14,
+        groundY + 0.09,
+        z + Math.sin(ang) * 0.14,
+        Math.cos(ang) * spd,
+        surface === 'water' ? 1.35 + Math.random() * 0.8 : 0.5 + Math.random() * 0.45,
+        Math.sin(ang) * spd,
+        hex,
+        surface === 'water' ? 5.6 : 1.2,
+        0.24 + Math.random() * 0.14,
+        armorTier === 'plate' ? 0.52 : 0.4,
+        0,
+        2.4
+      );
+    }
+  }
+
+  /** Pooled directional weapon swing arc emitted right as a melee attack begins. */
+  public spawnSwingTrail(
+    x: number,
+    y: number,
+    z: number,
+    aimYaw: number,
+    weaponCategory?: 'sword' | 'axe' | 'club' | 'bow' | 'wand',
+    isCrit = false,
+    rarityHex?: number
+  ) {
+    if (!this.enabled) return;
+    if (weaponCategory === 'bow' || weaponCategory === 'wand') return;
+    const hex = isCrit
+      ? 0xfacc15
+      : rarityHex
+      ? rarityHex
+      : weaponCategory === 'axe'
+      ? 0xfb923c
+      : weaponCategory === 'club'
+      ? 0xfde047
+      : 0xe2e8f0;
+    const scale = (isCrit ? 1.35 : 1.05) * (weaponCategory === 'axe' ? 1.12 : 1.0) * (rarityHex ? 1.08 : 1.0);
+    this.spawnBeam('slash', x, y, z, aimYaw, hex, scale, scale, 0.2, 10.5, isCrit ? 0.92 : rarityHex ? 0.8 : 0.68);
+  }
+
+  /** Ground danger ring alerting player right as a monster or boss strikes. */
+  public spawnMonsterWindupTelegraph(
+    x: number,
+    groundY: number,
+    z: number,
+    radius: number,
+    isBoss: boolean
+  ) {
+    if (!this.enabled) return;
+    const col = isBoss ? 0xf97316 : 0xef4444;
+    const r = Math.max(1.15, Math.min(4.2, radius));
+    this.spawnRing(x, groundY + 0.11, z, col, r * 1.15, isBoss ? 0.34 : 0.22, r * 0.55, isBoss ? 0.85 : 0.62);
+    if (isBoss) {
+      this.spawnRing(x, groundY + 0.15, z, 0xfacc15, r * 1.45, 0.42, r * 0.4, 0.72);
+    }
+  }
+
+  /** Pooled loot-magnet wisp burst flying from ground bag toward the looting player + golden pop ring. */
+  public spawnPickupMagnet(
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number,
+    isRare = false
+  ) {
+    if (!this.enabled) return;
+    const hex = isRare ? 0xfacc15 : 0xfef08a;
+    this.spawnRing(fromX, fromY + 0.12, fromZ, hex, isRare ? 1.65 : 1.15, 0.28, 0.25, 0.78);
+    const dx = toX - fromX;
+    const dy = toY + 0.85 - fromY;
+    const dz = toZ - fromZ;
+    const count = this.quality === 'low' ? 2 : isRare ? 6 : 4;
+    const dur = 0.26;
+    for (let i = 0; i < count; i++) {
+      this.emitParticle(
+        'ember',
+        fromX + (Math.random() - 0.5) * 0.24,
+        fromY + 0.2 + Math.random() * 0.2,
+        fromZ + (Math.random() - 0.5) * 0.24,
+        (dx / dur) * (0.85 + Math.random() * 0.3),
+        (dy / dur) + 0.8 + Math.random() * 0.6,
+        (dz / dur) * (0.85 + Math.random() * 0.3),
+        hex,
+        0.5,
+        dur + Math.random() * 0.08,
+        isRare ? 0.72 : 0.54,
+        2.5,
+        0.8
+      );
+    }
+  }
+
+  /** Pooled metallic glint ring + crisp sparks emitted when equipping/swapping weapons or armor. */
+  public spawnEquipGlint(x: number, groundY: number, z: number, colorHex = 0xe2e8f0) {
+    if (!this.enabled) return;
+    this.spawnRing(x, groundY + 0.16, z, colorHex, 1.35, 0.28, 0.42, 0.72);
+    const count = this.quality === 'low' ? 3 : 6;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      this.emitParticle(
+        'ember',
+        x + Math.cos(ang) * 0.26,
+        groundY + 0.85 + Math.random() * 0.55,
+        z + Math.sin(ang) * 0.26,
+        Math.cos(ang) * 0.85,
+        1.15 + Math.random() * 0.9,
+        Math.sin(ang) * 0.85,
+        colorHex,
+        0.34,
+        0.32 + Math.random() * 0.12,
+        0.66,
+        0.8,
+        0.65
+      );
+    }
+  }
+
+  /** Pooled metallic spark burst + rim flash ring when a shield blocks or parries an attack. */
+  public spawnShieldBlockFlash(x: number, hitY: number, z: number, isParry = false) {
+    if (!this.enabled) return;
+    const hex = isParry ? 0xfbbf24 : 0xbae6fd;
+    this.spawnRing(x, hitY, z, hex, isParry ? 1.55 : 1.18, 0.2, 0.35, isParry ? 0.92 : 0.76);
+    const count = this.quality === 'low' ? 3 : isParry ? 8 : 5;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 2.1;
+      this.emitParticle(
+        'ember',
+        x,
+        hitY,
+        z,
+        Math.cos(ang) * spd,
+        1.2 + Math.random() * 1.8,
+        Math.sin(ang) * spd,
+        i % 2 === 0 ? 0xffffff : hex,
+        0.32,
+        0.22 + Math.random() * 0.1,
+        0.72,
+        2.2,
+        0.88
+      );
+    }
+  }
+
+  /** Pooled burst halo for eat food / potion / chest open / level-up cues. */
+  public spawnStatusFlash(
+    x: number,
+    groundY: number,
+    z: number,
+    primaryHex: number,
+    secondaryHex: number,
+    radius = 1.6,
+    particleCount = 10
+  ) {
+    if (!this.enabled) return;
+    this.spawnRing(x, groundY + 0.16, z, primaryHex, radius, 0.44, 0.3, 0.82);
+    this.emitElementalBurst(x, groundY + 0.85, z, 'heal', primaryHex, secondaryHex, particleCount, 2.2, 0.82);
+  }
+
   public launchProjectile(
     fx: CombatEffectEvent,
     fromX: number,
@@ -2271,7 +2470,13 @@ export class CombatVfxSystem {
     }
   }
 
-  public spawnImpactBurst(fx: CombatEffectEvent, toGroundY: number, toY: number, aimYaw: number) {
+  public spawnImpactBurst(
+    fx: CombatEffectEvent,
+    toGroundY: number,
+    toY: number,
+    aimYaw: number,
+    targetTemplateId?: string
+  ) {
     if (!this.enabled) return;
     const look = resolveSpellVfxLook(fx.spellId, fx.element);
     const fxFloor = normalizeFloor(fx.floor);
@@ -2483,13 +2688,33 @@ export class CombatVfxSystem {
     }
 
     const burstCount = fx.spellId ? look.lingerCount : fx.isCrit ? 11 : 6;
+    // Target-material-specific impact particles (bone dust / armor sparks / blood droplets)
+    let targetPrim = fx.isCrit ? 0xfacc15 : colorHex;
+    let targetSec = secHex;
+    const matTemplate = targetTemplateId ?? fx.attackerTemplateId;
+    if (fx.element === 'physical' && !fx.spellId && matTemplate) {
+      const tpl = matTemplate.toLowerCase();
+      if (tpl.includes('skeleton') || tpl.includes('lich') || tpl.includes('mummy')) {
+        targetPrim = fx.isCrit ? 0xfacc15 : 0xe7e5e4;
+        targetSec = 0xd6d3d1;
+      } else if (tpl.includes('golem') || tpl.includes('cyclops') || tpl.includes('orc') || tpl.includes('crab') || tpl.includes('beetle')) {
+        targetPrim = fx.isCrit ? 0xfef08a : 0xfbbf24;
+        targetSec = 0xf8fafc;
+      } else if (tpl.includes('slime') || tpl.includes('spider') || tpl.includes('viper')) {
+        targetPrim = fx.isCrit ? 0xfacc15 : 0x4ade80;
+        targetSec = 0x16a34a;
+      } else {
+        targetPrim = fx.isCrit ? 0xfacc15 : 0xf87171;
+        targetSec = 0xfef08a;
+      }
+    }
     this.emitElementalBurst(
       fx.toX,
       toY,
       fx.toZ,
       fx.element,
-      fx.isCrit ? 0xfacc15 : colorHex,
-      secHex,
+      targetPrim,
+      targetSec,
       burstCount,
       fx.isCrit ? 4.4 : 3.2,
       critMult,

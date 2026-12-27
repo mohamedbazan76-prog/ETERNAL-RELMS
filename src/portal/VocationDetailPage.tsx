@@ -21,7 +21,8 @@ import {
   getVocationDisplayName,
 } from '../shared/portalCatalog';
 import { getBreadcrumbTrail } from '../shared/portalShowcase';
-import { ItemIcon } from '../components/ItemIcon';
+import { ItemDef } from '../shared/gameData';
+import { ItemInspectModal, ItemPreviewImage } from './ItemPreview3D';
 import { VocationIllustration } from './PortalArtwork';
 import { PageBannerHeader } from './portalHelpers';
 
@@ -66,6 +67,7 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
   const [weaponMinLevel, setWeaponMinLevel] = useState<number>(0);
   const [armorSearch, setArmorSearch] = useState('');
   const [armorSlot, setArmorSlot] = useState<string>('all');
+  const [inspectItem, setInspectItem] = useState<ItemDef | null>(null);
 
   const voc = VOCATIONS[vocationId] || VOCATIONS.knight;
   const displayName = getVocationDisplayName(vocationId);
@@ -412,9 +414,14 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
                     className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 space-y-3"
                   >
                     <div className="flex items-start gap-3.5">
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#080c13]">
-                        <ItemIcon itemId={w.id} size={36} />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectItem(w)}
+                        aria-label={`Inspect ${w.name}`}
+                        className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-slate-700/90 bg-[#080c13] hover:border-[#c5a059] transition-colors"
+                      >
+                        <ItemPreviewImage itemId={w.id} size={56} showIdleEffect />
+                      </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <h4 className="font-display text-base font-bold truncate" style={{ color: rarityColor }}>
@@ -502,9 +509,14 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
                     className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 space-y-3"
                   >
                     <div className="flex items-start gap-3.5">
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#080c13]">
-                        <ItemIcon itemId={it.id} size={36} />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectItem(it)}
+                        aria-label={`Inspect ${it.name}`}
+                        className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-slate-700/90 bg-[#080c13] hover:border-[#c5a059] transition-colors"
+                      >
+                        <ItemPreviewImage itemId={it.id} size={56} showIdleEffect />
+                      </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <h4 className="font-display text-base font-bold truncate" style={{ color: rarityColor }}>
@@ -597,6 +609,7 @@ export const VocationDetailPage: React.FC<VocationDetailPageProps> = ({
           </div>
         </div>
       </div>
+      <ItemInspectModal item={inspectItem} onClose={() => setInspectItem(null)} onNavigate={onNavigate} />
     </div>
   );
 };

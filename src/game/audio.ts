@@ -326,7 +326,17 @@ class SoundEngine {
 
   private ensureAmbienceLoops() {
     if (!this.ctx || !this.ambienceGain || this.ambienceLoops.size > 0) return;
-    const loopKeys = ['amb_eldoria', 'amb_greenwood', 'amb_ruins', 'amb_cave', 'amb_torch', 'amb_fountain'];
+    const loopKeys = [
+      'amb_eldoria',
+      'amb_greenwood',
+      'amb_ruins',
+      'amb_cave',
+      'amb_torch',
+      'amb_fountain',
+      'amb_desert',
+      'amb_frost',
+      'amb_ocean',
+    ];
     for (const key of loopKeys) {
       const variants = this.bank.getVariants(this.ctx, key);
       const src = this.ctx.createBufferSource();
@@ -439,12 +449,36 @@ class SoundEngine {
     const inCaveZone =
       zone === 'dark_cave' ||
       zone === 'underworld_caves' ||
+      zone === 'rimepeak_caverns' ||
+      zone === 'frost_sanctum' ||
+      zone === 'solis_abyss' ||
+      zone === 'infernal_abyss' ||
       landmark === 'Mireworm Hollow' ||
       landmark === 'Embercrag Cavern' ||
       landmark.includes('(Floor -') ||
-      z > 32 ||
       (x >= 28 && x <= 96 && Math.abs(z) <= 28);
-    const inRuinsZone = zone === 'ruins' || landmark === 'Ashen Necropolis';
+    const inRuinsZone =
+      zone === 'ruins' ||
+      zone === 'catacombs' ||
+      zone === 'frozen_citadel_ruins' ||
+      landmark === 'Ashen Necropolis';
+    const inDesertZone = zone === 'north_desert' || zone === 'egypt';
+    const inFrostZone =
+      zone === 'frostpeak' ||
+      zone === 'frozen_harbor' ||
+      zone === 'glacial_ridge' ||
+      zone === 'frostwood_forest' ||
+      zone === 'frozen_citadel_ruins' ||
+      zone === 'rimepeak_caverns' ||
+      zone === 'frost_sanctum';
+    const inCoastalZone =
+      zone === 'eldoria_harbor' ||
+      zone === 'port_solis' ||
+      zone === 'solis_shores' ||
+      zone === 'solis_cove' ||
+      zone === 'aetherport' ||
+      zone === 'frozen_harbor' ||
+      landmark.includes('Reef');
     this.inCave = inCaveZone;
     this.inRuins = !inCaveZone && inRuinsZone;
 
@@ -479,10 +513,16 @@ class SoundEngine {
     const fountainVol = fountainDist < 16 ? 0.22 * Math.max(0, 1 - fountainDist / 16) : 0;
 
     const targets: Record<string, number> = {
-      amb_eldoria: !this.inCave && zone === 'eldoria' ? 0.24 : 0,
-      amb_greenwood: !this.inCave && zone === 'greenwood' ? 0.26 : 0,
-      amb_ruins: this.inRuins ? 0.26 : 0,
+      amb_eldoria: !this.inCave && zone === 'eldoria' ? 0.22 : 0,
+      amb_greenwood:
+        !this.inCave && (zone === 'greenwood' || zone === 'darkwood_forest' || zone === 'venom_marsh')
+          ? 0.25
+          : 0,
+      amb_ruins: this.inRuins ? 0.25 : 0,
       amb_cave: this.inCave ? 0.28 : 0,
+      amb_desert: !this.inCave && inDesertZone ? 0.25 : 0,
+      amb_frost: inFrostZone ? (this.inCave ? 0.16 : 0.26) : 0,
+      amb_ocean: !this.inCave && inCoastalZone ? 0.24 : 0,
       amb_torch: torchVol,
       amb_fountain: fountainVol,
     };
@@ -863,19 +903,34 @@ class SoundEngine {
   public playFootstep(
     tileKind: TileKind,
     isRunning: boolean,
-    _armorTier: ArmorAudioTier,
-    _hasShield: boolean,
+    armorTier: ArmorAudioTier,
+    hasShield: boolean,
     _x: number,
     _z: number,
-    isSelf: boolean
+    isSelf: boolean,
+    surfaceHint?: 'snow' | 'water'
   ) {
     // Only play local player footsteps; suppress completely when busy in combat
     if (!isSelf) return;
     if (this.activeVoices >= 3) return;
     if (!this.canTrigger('self_step', isRunning ? 240 : 300)) return;
 
+    const isFrostZone =
+      this.currentZone === 'frostpeak' ||
+      this.currentZone === 'frozen_harbor' ||
+      this.currentZone === 'glacial_ridge' ||
+      this.currentZone === 'frostwood_forest' ||
+      this.currentZone === 'frozen_citadel_ruins' ||
+      this.currentZone === 'rimepeak_caverns' ||
+      this.currentZone === 'frost_sanctum';
+
     const stepKey =
-      tileKind === 'grass'
+      surfaceHint === 'water' || tileKind === 'water'
+        ? 'step_water'
+        : surfaceHint === 'snow' ||
+          (isFrostZone && tileKind !== 'floor_wood' && tileKind !== 'cobble')
+        ? 'step_snow'
+        : tileKind === 'grass'
         ? 'step_grass'
         : tileKind === 'floor_wood'
         ? 'step_wood'
@@ -889,6 +944,25 @@ class SoundEngine {
       pitchMax: 1.05,
       priority: SoundPriority.LOW,
     });
+
+    // Subtle armor weight rattle layered beneath plate/leather strides
+    if (armorTier === 'plate' || (armorTier === 'leather' && hasShield)) {
+      this.playBuffer(armorTier === 'plate' ? 'armor_step_plate' : 'armor_step_leather', {
+        gain: (isRunning ? 0.12 : 0.08) * (hasShield ? 1.15 : 0.95),
+        pitchMin: 0.95,
+        pitchMax: 1.06,
+        delaySec: 0.015,
+        priority: SoundPriority.LOW,
+      });
+    } else if (armorTier === 'leather' && isRunning) {
+      this.playBuffer('armor_step_leather', {
+        gain: 0.07,
+        pitchMin: 0.96,
+        pitchMax: 1.05,
+        delaySec: 0.015,
+        priority: SoundPriority.LOW,
+      });
+    }
   }
 
   // ==================== MONSTER AUDIO (SPATIAL, COOLDOWN-GATED) ====================
@@ -1082,12 +1156,28 @@ class SoundEngine {
 
   public playLootPickup() {
     if (!this.canTrigger('loot_pickup', 180)) return;
-    this.playBuffer('loot_pickup', { gain: 0.32, priority: SoundPriority.NORMAL });
+    this.playBuffer('loot_pickup', { gain: 0.34, priority: SoundPriority.NORMAL });
+  }
+
+  public playPickupPop() {
+    if (!this.canTrigger('loot_pickup_pop', 140)) return;
+    this.playBuffer('loot_pickup', {
+      gain: 0.36,
+      pitchMin: 1.02,
+      pitchMax: 1.12,
+      priority: SoundPriority.NORMAL,
+    });
   }
 
   public playPotion() {
     if (!this.canTrigger('potion', 240)) return;
-    this.playBuffer('potion_drink', { gain: 0.36, priority: SoundPriority.HIGH });
+    this.playBuffer('potion_glass', { gain: 0.24, priority: SoundPriority.HIGH });
+    this.playBuffer('potion_drink', { gain: 0.36, delaySec: 0.035, priority: SoundPriority.HIGH });
+  }
+
+  public playConsumeFood() {
+    if (!this.canTrigger('food_eat', 240)) return;
+    this.playBuffer('food_eat', { gain: 0.32, priority: SoundPriority.NORMAL });
   }
 
   public playEquip(slot?: EquipSlot | string) {
@@ -1106,6 +1196,37 @@ class SoundEngine {
     this.playBuffer('shop_coin', { gain: 0.3, priority: SoundPriority.NORMAL });
   }
 
+  public playPaperRustle() {
+    if (!this.canTrigger('paper_rustle', 200)) return;
+    this.playBuffer('paper_rustle', { gain: 0.22, priority: SoundPriority.LOW });
+  }
+
+  public playConfirmThump() {
+    if (!this.canTrigger('confirm_thump', 180)) return;
+    this.playBuffer('confirm_thump', { gain: 0.3, priority: SoundPriority.NORMAL });
+  }
+
+  public playUiClick() {
+    if (!this.canTrigger('ui_click', 75)) return;
+    this.playBuffer('ui_click', { gain: 0.16, priority: SoundPriority.LOW });
+  }
+
+  public playError() {
+    if (!this.canTrigger('ui_error', 200)) return;
+    this.playBuffer('ui_error', { gain: 0.26, priority: SoundPriority.NORMAL });
+  }
+
+  public playChestOpen() {
+    if (!this.canTrigger('chest_open', 400)) return;
+    this.playBuffer('chest_open', { gain: 0.42, priority: SoundPriority.HIGH });
+    this.playBuffer('loot_rare', { gain: 0.3, delaySec: 0.18, priority: SoundPriority.NORMAL });
+  }
+
+  public playDoorCreak() {
+    if (!this.canTrigger('door_creak', 1400)) return;
+    this.playBuffer('door_creak', { gain: 0.2, priority: SoundPriority.LOW });
+  }
+
   public playNpcGreet() {
     if (!this.canTrigger('npc_greet', 450)) return;
     this.playBuffer('npc_greet', { gain: 0.22, priority: SoundPriority.NORMAL });
@@ -1113,9 +1234,11 @@ class SoundEngine {
 
   public playQuest(kind: 'accept' | 'step' | 'complete') {
     if (kind === 'complete' && this.canTrigger('quest_complete', 400)) {
-      this.playBuffer('skill_up', { gain: 0.38, priority: SoundPriority.HIGH });
+      this.music.duck(0.65, 0.7);
+      this.playBuffer('quest_complete', { gain: 0.48, priority: SoundPriority.CRITICAL });
     } else if (kind === 'accept' && this.canTrigger('quest_accept', 350)) {
-      this.playBuffer('npc_greet', { gain: 0.26, priority: SoundPriority.NORMAL });
+      this.playBuffer('paper_rustle', { gain: 0.2, priority: SoundPriority.NORMAL });
+      this.playBuffer('npc_greet', { gain: 0.22, delaySec: 0.05, priority: SoundPriority.NORMAL });
     } else if (kind === 'step' && this.canTrigger('quest_step', 350)) {
       this.playBuffer('loot_pickup', { gain: 0.24, priority: SoundPriority.LOW });
     }

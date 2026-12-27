@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ITEMS, type VocationId } from '../shared/gameData';
+import { ITEMS, type ItemDef, type VocationId } from '../shared/gameData';
 import type { ProceduralMaterialLibrary } from './materials';
 import { tryHydrateWeaponGltf } from './monsterManifest';
 import {
@@ -14,6 +14,10 @@ import {
   createTaperedTubeGeo,
   createWrappedGripGeo,
 } from './sculptGeo';
+import {
+  applyItemPbrAndRarity,
+  attachRarityAuraToItem,
+} from './itemPbrMaterials';
 
 function markSharedGeo<T extends THREE.BufferGeometry>(g: T): T {
   g.userData = { ...g.userData, sharedCached: true };
@@ -39,6 +43,54 @@ const SHARED_LOOT_HIT_GEO = markSharedGeo(new THREE.CylinderGeometry(1, 1, 1, 8)
 const SHARED_LOOT_HIT_MAT = markSharedMat(new THREE.MeshBasicMaterial({ visible: false }));
 const SHARED_RING_GEO_STD = markSharedGeo(new THREE.RingGeometry(0.55, 0.72, 24));
 const SHARED_RING_GEO_RARE = markSharedGeo(new THREE.RingGeometry(0.62, 0.84, 24));
+const SHARED_DROP_BEAM_GEO = markSharedGeo((() => {
+  const g = new THREE.CylinderGeometry(0.055, 0.16, 2.2, 8, 1, true);
+  g.translate(0, 1.1, 0);
+  return g;
+})());
+
+export const ITEM_RARITY_COLOR: Record<string, number> = {
+  common: 0xf8fafc,
+  uncommon: 0x22c55e,
+  rare: 0x38bdf8,
+  epic: 0xc084fc,
+  legendary: 0xfbbf24,
+};
+const DROP_RARITY_COLOR = ITEM_RARITY_COLOR;
+
+export interface ItemModelOptions {
+  libs: ProceduralMaterialLibrary;
+  /** 'ground' keeps the tilted floor placement used on 3D loot drops; 'studio' keeps upright weapon/shield alignment for previews & inspection. */
+  mode?: 'ground' | 'studio';
+  /** Optional rarity override (defaults to ITEMS[itemId]?.rarity). */
+  rarity?: ItemDef['rarity'];
+  /** Optional detail hint forwarded straight to buildWeaponMeshGroup. */
+  lowDetail?: boolean;
+  /** Optional bag rarity hint when itemId is omitted (monster loot pouch). */
+  hasRare?: boolean;
+  /** Optional player death corpse flag when itemId is omitted. */
+  isPlayerCorpse?: boolean;
+}
+
+const sharedBeamMatCache = new Map<string, THREE.MeshBasicMaterial>();
+function getSharedDropBeamMat(colorHex: number, opacity: number): THREE.MeshBasicMaterial {
+  const key = `${colorHex}_${opacity.toFixed(2)}`;
+  let mat = sharedBeamMatCache.get(key);
+  if (!mat) {
+    mat = markSharedMat(
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    sharedBeamMatCache.set(key, mat);
+  }
+  return mat;
+}
 
 interface EquipmentAccentMats {
   sunsteelBlade: THREE.MeshStandardMaterial;
@@ -383,24 +435,51 @@ export function buildWeaponMeshGroup(
   const g = new THREE.Group();
   const detailSuffix = lowDetail ? '_ld' : '_hd';
 
+  const weaponDef = ITEMS[weaponId];
+  const weaponSubType = weaponDef?.subType;
+
   // --- BOWS & CROSSBOWS (Parameterized Family Builder) ---
   if (
+    weaponSubType === 'bow' ||
     weaponId === 'bow' ||
     weaponId === 'elvish_bow' ||
     weaponId === 'composite_hornbow' ||
     weaponId === 'windforce_longbow' ||
     weaponId === 'sovereign_warbow' ||
-    weaponId === 'shadowfang_bow'
+    weaponId === 'shadowfang_bow' ||
+    weaponId === 'horus_recurve_bow' ||
+    weaponId === 'dune_falcon_bow' ||
+    weaponId === 'ironfist_rivet_bow' ||
+    weaponId === 'boreal_longbow' ||
+    weaponId === 'sovereign_starfrost_bow'
   ) {
-    const isHorn = weaponId === 'composite_hornbow';
-    const isElvish = weaponId === 'elvish_bow';
-    const isWindforce = weaponId === 'windforce_longbow';
-    const isSovereign = weaponId === 'sovereign_warbow';
-    const isShadowfang = weaponId === 'shadowfang_bow';
-    const tier = isShadowfang ? 5 : isSovereign ? 4 : isWindforce ? 3 : isHorn || isElvish ? 2 : 1;
+    const isHorn = weaponId === 'composite_hornbow' || weaponId === 'horus_recurve_bow' || weaponId === 'dune_falcon_bow';
+    const isElvish = weaponId === 'elvish_bow' || weaponId === 'boreal_longbow';
+    const isWindforce = weaponId === 'windforce_longbow' || weaponId === 'sovereign_starfrost_bow';
+    const isSovereign = weaponId === 'sovereign_warbow' || weaponId === 'horus_recurve_bow';
+    const isShadowfang = weaponId === 'shadowfang_bow' || weaponId === 'ironfist_rivet_bow';
+    const isFrostBow = weaponId === 'boreal_longbow' || weaponId === 'sovereign_starfrost_bow';
+    const tier =
+      weaponId === 'shadowfang_bow' || weaponId === 'sovereign_starfrost_bow'
+        ? 5
+        : weaponId === 'sovereign_warbow' || weaponId === 'horus_recurve_bow' || weaponId === 'boreal_longbow'
+        ? 4
+        : weaponId === 'windforce_longbow' || weaponId === 'ironfist_rivet_bow'
+        ? 3
+        : isHorn || isElvish
+        ? 2
+        : 1;
 
-    const bowMat = isShadowfang
+    const bowMat = isFrostBow
+      ? libs.silverSteel
+      : weaponId === 'shadowfang_bow'
       ? libs.obsidianSteel
+      : weaponId === 'ironfist_rivet_bow'
+      ? libs.darkIron
+      : weaponId === 'horus_recurve_bow'
+      ? libs.goldMetal
+      : weaponId === 'dune_falcon_bow'
+      ? libs.bronzeMetal
       : isSovereign
       ? libs.darkLeatherMat
       : isWindforce
@@ -410,7 +489,7 @@ export function buildWeaponMeshGroup(
       : isElvish
       ? libs.timber
       : libs.bark;
-    const h = isShadowfang ? 0.72 : isSovereign || isWindforce ? 0.7 : isHorn ? 0.64 : isElvish ? 0.6 : 0.54;
+    const h = tier >= 5 ? 0.72 : tier >= 3 ? 0.7 : isHorn ? 0.64 : isElvish ? 0.6 : 0.54;
     const limbTubeSegs = lowDetail ? 12 : 18;
     const limbRadSegs = lowDetail ? 6 : 8;
 
@@ -657,9 +736,17 @@ export function buildWeaponMeshGroup(
     return { group: g, hand: 'left', bowString, drawnAmmo };
   }
 
-  if (weaponId === 'crossbow' || weaponId === 'arbalest_of_dawn' || weaponId === 'starlight_crossbow') {
+  if (
+    weaponSubType === 'crossbow' ||
+    weaponId === 'crossbow' ||
+    weaponId === 'arbalest_of_dawn' ||
+    weaponId === 'starlight_crossbow' ||
+    weaponId === 'cathedral_abyssal_crossbow' ||
+    weaponId === 'cryo_repeat_arbalest'
+  ) {
     const isDawn = weaponId === 'arbalest_of_dawn';
-    const isStar = weaponId === 'starlight_crossbow';
+    const isStar = weaponId === 'starlight_crossbow' || weaponId === 'cryo_repeat_arbalest';
+    const isAbyssXbow = weaponId === 'cathedral_abyssal_crossbow';
     const stock = new THREE.Mesh(
       cachedGeo('xbow_stock', () =>
         createOrganicLoftGeo(
@@ -672,7 +759,7 @@ export function buildWeaponMeshGroup(
           'z'
         )
       ),
-      isStar ? libs.obsidianSteel : isDawn ? libs.crimsonSteel : libs.timber
+      isAbyssXbow || isStar ? libs.obsidianSteel : isDawn ? libs.crimsonSteel : libs.timber
     );
     stock.castShadow = true;
 
@@ -739,7 +826,7 @@ export function buildWeaponMeshGroup(
   }
 
   // --- SPEARS & THROWING WEAPONS (1H Paladin Ranged) ---
-  if (weaponId === 'hunting_spear' || weaponId === 'elven_javelin') {
+  if (weaponSubType === 'spear' || weaponId === 'hunting_spear' || weaponId === 'elven_javelin') {
     const isElven = weaponId === 'elven_javelin';
     const shaft = new THREE.Mesh(
       cachedGeo(`spear_shaft_${weaponId}`, () =>
@@ -771,7 +858,7 @@ export function buildWeaponMeshGroup(
     return { group: g, hand: 'right' };
   }
 
-  if (weaponId === 'royal_throwing_knives' || weaponId === 'enchanted_shuriken') {
+  if (weaponSubType === 'throwing' || weaponId === 'royal_throwing_knives' || weaponId === 'enchanted_shuriken') {
     const isStar = weaponId === 'enchanted_shuriken';
     if (isStar) {
       const ring = new THREE.Mesh(
@@ -802,34 +889,54 @@ export function buildWeaponMeshGroup(
 
   // --- WANDS, RODS & TWO-HANDED ARCHSTAVES ---
   if (
+    weaponSubType === 'wand' ||
+    weaponSubType === 'rod' ||
+    weaponSubType === 'staff' ||
     weaponId === 'wand_of_vortex' ||
     weaponId === 'ember_wand' ||
     weaponId === 'chronoweaver_wand' ||
     weaponId === 'wand_of_inferno' ||
     weaponId === 'glacial_wand' ||
+    weaponId === 'cryomancer_spellwand' ||
+    weaponId === 'sovereign_aurora_scepter' ||
     weaponId === 'snakebite_rod' ||
     weaponId === 'verdant_rod' ||
     weaponId === 'hailstorm_rod' ||
+    weaponId === 'aurora_druid_rod' ||
+    weaponId === 'elder_rime_staff' ||
     weaponId === 'astral_staff' ||
     weaponId === 'voidfire_archstaff' ||
     weaponId === 'elderbranch_staff' ||
     weaponId === 'frostbloom_staff' ||
     weaponId === 'yggdrasil_staff' ||
+    weaponId === 'nile_archstaff' ||
+    weaponId === 'lapis_sun_staff' ||
+    weaponId === 'cathedral_vesper_staff' ||
+    weaponId === 'ironfist_cinder_rod' ||
     weaponId === 'hellfire_staff' ||
     weaponId === 'voidcrest_staff'
   ) {
     const isTwoHandStaff =
+      weaponSubType === 'staff' ||
+      Boolean(weaponDef?.twoHanded) ||
       weaponId === 'astral_staff' ||
       weaponId === 'voidfire_archstaff' ||
       weaponId === 'elderbranch_staff' ||
       weaponId === 'frostbloom_staff' ||
       weaponId === 'yggdrasil_staff' ||
+      weaponId === 'nile_archstaff' ||
+      weaponId === 'lapis_sun_staff' ||
+      weaponId === 'cathedral_vesper_staff' ||
+      weaponId === 'ironfist_cinder_rod' ||
       weaponId === 'hellfire_staff' ||
       weaponId === 'voidcrest_staff';
     const isDruidRod =
+      weaponSubType === 'rod' ||
       weaponId === 'snakebite_rod' ||
       weaponId === 'verdant_rod' ||
       weaponId === 'hailstorm_rod' ||
+      weaponId === 'aurora_druid_rod' ||
+      weaponId === 'elder_rime_staff' ||
       weaponId === 'elderbranch_staff' ||
       weaponId === 'frostbloom_staff' ||
       weaponId === 'yggdrasil_staff';
@@ -837,22 +944,37 @@ export function buildWeaponMeshGroup(
       weaponId === 'wand_of_inferno' ||
       weaponId === 'ember_wand' ||
       weaponId === 'voidfire_archstaff' ||
+      weaponId === 'ironfist_cinder_rod' ||
       weaponId === 'hellfire_staff';
     const isHailstorm =
-      weaponId === 'hailstorm_rod' || weaponId === 'glacial_wand' || weaponId === 'frostbloom_staff';
+      weaponId === 'hailstorm_rod' ||
+      weaponId === 'glacial_wand' ||
+      weaponId === 'frostbloom_staff' ||
+      weaponId === 'cryomancer_spellwand' ||
+      weaponId === 'aurora_druid_rod' ||
+      weaponId === 'elder_rime_staff';
     const isVortex =
       weaponId === 'wand_of_vortex' ||
       weaponId === 'astral_staff' ||
       weaponId === 'chronoweaver_wand' ||
+      weaponId === 'sovereign_aurora_scepter' ||
+      weaponId === 'nile_archstaff' ||
+      weaponId === 'lapis_sun_staff' ||
+      weaponId === 'cathedral_vesper_staff' ||
       weaponId === 'voidcrest_staff';
     const isTopTier =
       weaponId === 'voidcrest_staff' ||
       weaponId === 'voidfire_archstaff' ||
       weaponId === 'hellfire_staff' ||
-      weaponId === 'yggdrasil_staff';
+      weaponId === 'yggdrasil_staff' ||
+      weaponId === 'sovereign_aurora_scepter' ||
+      weaponId === 'nile_archstaff' ||
+      weaponId === 'lapis_sun_staff';
     const shaftMat = isHailstorm
       ? libs.silverSteel
-      : isInferno || weaponId === 'voidcrest_staff'
+      : weaponId === 'nile_archstaff' || weaponId === 'lapis_sun_staff' || weaponId === 'sovereign_aurora_scepter'
+      ? libs.goldMetal
+      : isInferno || weaponId === 'voidcrest_staff' || weaponId === 'cathedral_vesper_staff'
       ? libs.obsidianSteel
       : isVortex
       ? libs.darkLeatherMat
@@ -1110,6 +1232,7 @@ export function buildWeaponMeshGroup(
 
   // --- AXES & SCYTHES ---
   if (
+    weaponSubType === 'axe' ||
     weaponId === 'hand_axe' ||
     weaponId === 'battle_axe' ||
     weaponId === 'dwarven_axe' ||
@@ -1117,27 +1240,44 @@ export function buildWeaponMeshGroup(
     weaponId === 'two_handed_axe' ||
     weaponId === 'fire_axe' ||
     weaponId === 'war_axe' ||
+    weaponId === 'anubis_waraxe' ||
     weaponId === 'skullsplitter_axe' ||
     weaponId === 'minotaur_executioner' ||
-    weaponId === 'deathcaller_scythe'
+    weaponId === 'deathcaller_scythe' ||
+    weaponId === 'aethersteel_greataxe' ||
+    weaponId === 'ironfist_war_cleaver' ||
+    weaponId === 'glacier_carver_axe'
   ) {
     const isTwoHand =
+      Boolean(weaponDef?.twoHanded) ||
       weaponId === 'two_handed_axe' ||
       weaponId === 'war_axe' ||
+      weaponId === 'anubis_waraxe' ||
       weaponId === 'skullsplitter_axe' ||
       weaponId === 'minotaur_executioner' ||
-      weaponId === 'deathcaller_scythe';
+      weaponId === 'deathcaller_scythe' ||
+      weaponId === 'aethersteel_greataxe';
     const isDoubleBit =
       weaponId === 'battle_axe' ||
       weaponId === 'fire_axe' ||
       weaponId === 'war_axe' ||
+      weaponId === 'anubis_waraxe' ||
       weaponId === 'skullsplitter_axe' ||
-      weaponId === 'minotaur_executioner';
+      weaponId === 'minotaur_executioner' ||
+      weaponId === 'aethersteel_greataxe' ||
+      weaponId === 'glacier_carver_axe';
     const isFire = weaponId === 'fire_axe';
-    const isWar = weaponId === 'war_axe' || weaponId === 'skullsplitter_axe' || weaponId === 'minotaur_executioner';
+    const isAetherAxe = weaponId === 'aethersteel_greataxe';
+    const isFrostAxe = weaponId === 'glacier_carver_axe';
+    const isWar =
+      weaponId === 'war_axe' ||
+      weaponId === 'anubis_waraxe' ||
+      weaponId === 'skullsplitter_axe' ||
+      weaponId === 'minotaur_executioner' ||
+      weaponId === 'aethersteel_greataxe';
     const isScythe = weaponId === 'deathcaller_scythe';
     const isHand = weaponId === 'hand_axe';
-    const isSteel = weaponId === 'steel_axe';
+    const isSteel = weaponId === 'steel_axe' || isFrostAxe;
 
     const haftLen = isTwoHand ? 1.28 : isHand ? 0.62 : 0.94;
     const haft = new THREE.Mesh(
@@ -1167,11 +1307,17 @@ export function buildWeaponMeshGroup(
 
     const bladeMat = isFire
       ? acc.fireAxeMat
+      : isAetherAxe
+      ? acc.sunsteelBlade
+      : isFrostAxe
+      ? acc.vortexGem
       : isScythe
       ? acc.necromancerGlow
+      : weaponId === 'anubis_waraxe'
+      ? libs.goldMetal
       : weaponId === 'minotaur_executioner'
       ? libs.bronzeMetal
-      : isWar
+      : isWar || weaponId === 'ironfist_war_cleaver'
       ? libs.obsidianSteel
       : isSteel
       ? libs.silverSteel
@@ -1215,7 +1361,14 @@ export function buildWeaponMeshGroup(
     blade.position.set(0, 0, haftLen - 0.16);
     blade.castShadow = true;
 
-    const collarMat = isWar ? libs.bronzeMetal : isFire || weaponId === 'dwarven_axe' ? libs.goldMetal : libs.darkIron;
+    const collarMat =
+      weaponId === 'anubis_waraxe' || isAetherAxe
+        ? libs.goldMetal
+        : isWar
+        ? libs.bronzeMetal
+        : isFire || weaponId === 'dwarven_axe'
+        ? libs.goldMetal
+        : libs.darkIron;
     const collar = new THREE.Mesh(
       cachedGeo('axe_collar', () => new THREE.CylinderGeometry(0.056, 0.056, 0.18, 8)),
       collarMat
@@ -1246,14 +1399,18 @@ export function buildWeaponMeshGroup(
     return { group: g, hand: 'right' };
   }
 
-  // --- CLUBS & HAMMERS (6 distinct silhouettes) ---
+  // --- CLUBS & HAMMERS (Distinct silhouettes) ---
   if (
+    weaponSubType === 'club' ||
     weaponId === 'wooden_club' ||
     weaponId === 'iron_hammer' ||
     weaponId === 'morning_star' ||
     weaponId === 'battle_hammer' ||
     weaponId === 'skull_staff' ||
-    weaponId === 'heavy_war_hammer'
+    weaponId === 'heavy_war_hammer' ||
+    weaponId === 'ra_judgment_maul' ||
+    weaponId === 'aethersteel_warmaul' ||
+    weaponId === 'ironfist_forge_hammer'
   ) {
     if (weaponId === 'wooden_club') {
       const clubBody = new THREE.Mesh(
@@ -1339,8 +1496,12 @@ export function buildWeaponMeshGroup(
       return { group: g, hand: 'right' };
     }
 
-    // Hammers: iron_hammer, battle_hammer, heavy_war_hammer
-    const isHeavy = weaponId === 'heavy_war_hammer';
+    // Hammers: iron_hammer, battle_hammer, heavy_war_hammer, ra_judgment_maul, aethersteel_warmaul, ironfist_forge_hammer
+    const isHeavy =
+      weaponId === 'heavy_war_hammer' ||
+      weaponId === 'ra_judgment_maul' ||
+      weaponId === 'aethersteel_warmaul' ||
+      weaponId === 'ironfist_forge_hammer';
     const isBattle = weaponId === 'battle_hammer';
     const haftLen = isHeavy ? 1.24 : isBattle ? 0.96 : 0.82;
     const haft = new THREE.Mesh(
@@ -1360,7 +1521,18 @@ export function buildWeaponMeshGroup(
     );
     haft.castShadow = true;
 
-    const headMat = isHeavy ? libs.obsidianSteel : isBattle ? libs.silverSteel : libs.darkIron;
+    const headMat =
+      weaponId === 'ra_judgment_maul'
+        ? libs.goldMetal
+        : weaponId === 'aethersteel_warmaul'
+        ? acc.sunsteelBlade
+        : weaponId === 'ironfist_forge_hammer'
+        ? libs.darkIron
+        : isHeavy
+        ? libs.obsidianSteel
+        : isBattle
+        ? libs.silverSteel
+        : libs.darkIron;
     const headLen = isHeavy ? 0.56 : isBattle ? 0.42 : 0.34;
     const headThickness = isHeavy ? 0.24 : isBattle ? 0.18 : 0.15;
     const hammerHead = new THREE.Mesh(
@@ -1372,7 +1544,16 @@ export function buildWeaponMeshGroup(
     hammerHead.position.set(0, 0, haftLen - 0.05);
     hammerHead.castShadow = true;
 
-    const capMat = isHeavy ? libs.bronzeMetal : isBattle ? libs.goldMetal : libs.steelMetal;
+    const capMat =
+      weaponId === 'ra_judgment_maul'
+        ? acc.legendaryCore
+        : weaponId === 'aethersteel_warmaul'
+        ? acc.vortexGem
+        : isHeavy
+        ? libs.bronzeMetal
+        : isBattle
+        ? libs.goldMetal
+        : libs.steelMetal;
     const capGeo = cachedGeo(`hammer_cap_${weaponId}`, () =>
       new THREE.CylinderGeometry(headThickness * 0.58, headThickness * 0.52, 0.055, 6)
     );
@@ -1405,19 +1586,37 @@ export function buildWeaponMeshGroup(
 
   // --- SWORDS & DAGGERS (Parameterized Tier-Differentiated Builder) ---
   const isDagger = weaponId === 'dagger' || weaponId === 'venomfang_dagger';
-  const isCutlass = weaponId === 'corsair_cutlass';
+  const isCutlass =
+    weaponId === 'corsair_cutlass' ||
+    weaponId === 'khem_turquoise_khopesh' ||
+    weaponId === 'khopesh_of_the_sun';
   const isShort = weaponId === 'short_sword' || isCutlass;
   const isLong = weaponId === 'long_sword';
-  const isSpike = weaponId === 'spike_sword';
+  const isSpike = weaponId === 'spike_sword' || weaponId === 'cathedral_stained_blade';
   const isSteel = weaponId === 'steel_sword';
-  const isAethersteel = weaponId === 'aethersteel_greatsword';
-  const isKraken = weaponId === 'kraken_greatsword';
+  const isAethersteel = weaponId === 'aethersteel_greatsword' || weaponId === 'sovereign_permafrost_greatsword';
+  const isKraken = weaponId === 'kraken_greatsword' || weaponId === 'osiris_reaper_blade';
   const isTwoHand = weaponId === 'two_handed_sword' || isKraken || isAethersteel;
-  const isKnight = weaponId === 'knight_sword' || weaponId === 'vampire_fangblade';
-  const isBright = weaponId === 'bright_sword' || weaponId === 'frostfire_blade';
+  const isKnight =
+    weaponId === 'knight_sword' ||
+    weaponId === 'vampire_fangblade' ||
+    weaponId === 'frostbite_knight_blade';
+  const isBright = weaponId === 'bright_sword' || weaponId === 'frostfire_blade' || weaponId === 'frostbite_knight_blade';
   const isDragon = weaponId === 'dragon_slayer';
-  const isLegendary = weaponId === 'legendary_sword' || isKraken || isAethersteel;
-  const swordTier = isLegendary ? 5 : isDragon || isTwoHand || isBright ? 4 : isKnight ? 3 : isSteel || isSpike || isCutlass ? 2 : 1;
+  const isLegendary =
+    weaponId === 'legendary_sword' ||
+    weaponId === 'osiris_reaper_blade' ||
+    isKraken ||
+    isAethersteel;
+  const swordTier = isLegendary
+    ? 5
+    : isDragon || isTwoHand || isBright
+    ? 4
+    : isKnight || weaponId === 'khopesh_of_the_sun' || weaponId === 'cathedral_stained_blade'
+    ? 3
+    : isSteel || isSpike || isCutlass
+    ? 2
+    : 1;
 
   // Ergonomic leather-wrapped grip along Z
   const gripStartZ = isTwoHand || isDragon || isLegendary ? -0.25 : isDagger ? -0.12 : -0.17;
@@ -1574,13 +1773,21 @@ export function buildWeaponMeshGroup(
 
   const bladeMat = isAethersteel
     ? acc.sunsteelBlade
+    : weaponId === 'khopesh_of_the_sun'
+    ? libs.goldMetal
+    : weaponId === 'khem_turquoise_khopesh'
+    ? acc.vortexGem
+    : weaponId === 'osiris_reaper_blade'
+    ? libs.obsidianSteel
+    : weaponId === 'cathedral_stained_blade'
+    ? libs.silverSteel
     : isKraken
     ? libs.obsidianSteel
     : weaponId === 'vampire_fangblade'
     ? libs.crimsonSteel
     : weaponId === 'venomfang_dagger'
     ? libs.emeraldScaleMat
-    : weaponId === 'frostfire_blade'
+    : weaponId === 'frostfire_blade' || weaponId === 'frostbite_knight_blade'
     ? acc.sunsteelBlade
     : isBright
     ? acc.sunsteelBlade
@@ -1601,7 +1808,7 @@ export function buildWeaponMeshGroup(
         thickness: isDragon || isLegendary ? 0.024 : 0.018,
         fuller: !isDagger,
         fullerLenFrac: isTwoHand ? 0.66 : 0.62,
-        singleEdgedCurve: isCutlass ? 0.12 : 0,
+        singleEdgedCurve: weaponId === 'khem_turquoise_khopesh' || weaponId === 'khopesh_of_the_sun' ? 0.17 : isCutlass ? 0.12 : 0,
         flambergeWaves: isAethersteel ? 2.5 : 0,
         slices: lowDetail ? 9 : 14,
       })
@@ -1710,6 +1917,109 @@ export function buildWeaponMeshGroup(
   return { group: g, hand: 'right' };
 }
 
+function applyWeaponCraftDetails(
+  wep: THREE.Group,
+  itemDef: ItemDef,
+  rarity: ItemDef['rarity'] | undefined,
+  libs: ProceduralMaterialLibrary,
+  acc: ReturnType<typeof getAccentMats>,
+  lowDetail: boolean
+): void {
+  if (lowDetail) return;
+  const sub = itemDef.subType;
+  const isDagger = itemDef.id.includes('dagger') || itemDef.id === 'knife';
+  const isRareItem = rarity === 'rare' || rarity === 'epic' || rarity === 'legendary';
+  const trimMat =
+    rarity === 'legendary'
+      ? libs.goldMetal
+      : rarity === 'epic'
+      ? acc.amethystGem
+      : rarity === 'rare'
+      ? libs.silverSteel
+      : libs.bronzeMetal;
+  if (sub === 'sword' || sub === 'axe' || sub === 'club' || sub === 'staff' || sub === 'wand' || sub === 'rod') {
+    const collar = new THREE.Mesh(
+      cachedGeo('wep_craft_collar', () => new THREE.TorusGeometry(0.044, 0.011, 6, 12)),
+      trimMat
+    );
+    collar.position.set(0, 0, sub === 'sword' ? 0.032 : 0.02);
+    wep.add(collar);
+    if (sub === 'sword') {
+      const fuller = new THREE.Mesh(
+        cachedGeo(
+          isDagger ? 'wep_craft_fuller_dg' : 'wep_craft_fuller_sw',
+          () => new THREE.BoxGeometry(0.016, 0.026, isDagger ? 0.24 : 0.48)
+        ),
+        rarity === 'legendary'
+          ? acc.legendaryCore
+          : rarity === 'epic'
+          ? acc.amethystGem
+          : rarity === 'rare'
+          ? acc.sapphireGem
+          : libs.darkIron
+      );
+      fuller.position.set(0, 0, isDagger ? 0.22 : 0.36);
+      wep.add(fuller);
+    }
+    if (isRareItem) {
+      const pommelGem = new THREE.Mesh(
+        cachedGeo('wep_craft_pommel_gem', () => new THREE.OctahedronGeometry(0.032, 0)),
+        rarity === 'legendary'
+          ? acc.legendaryCore
+          : rarity === 'epic'
+          ? acc.amethystGem
+          : acc.sapphireGem
+      );
+      pommelGem.position.set(0, 0, sub === 'sword' ? -0.18 : -0.16);
+      wep.add(pommelGem);
+    }
+  }
+}
+
+function applyShieldCraftDetails(
+  sh: THREE.Group,
+  rarity: ItemDef['rarity'] | undefined,
+  libs: ProceduralMaterialLibrary,
+  acc: ReturnType<typeof getAccentMats>,
+  lowDetail: boolean
+): void {
+  if (lowDetail) return;
+  const isRareItem = rarity === 'rare' || rarity === 'epic' || rarity === 'legendary';
+  const rimTrimMat =
+    rarity === 'legendary'
+      ? libs.goldMetal
+      : rarity === 'epic'
+      ? libs.silverSteel
+      : rarity === 'rare'
+      ? libs.bronzeMetal
+      : libs.darkIron;
+  const ridge = new THREE.Mesh(
+    cachedGeo('sh_craft_ridge', () => new THREE.BoxGeometry(0.022, 0.34, 0.034)),
+    rimTrimMat
+  );
+  ridge.position.set(-0.044, 0.01, 0);
+  const bossCollar = new THREE.Mesh(
+    cachedGeo('sh_craft_boss_collar', () => new THREE.TorusGeometry(0.072, 0.013, 6, 14)),
+    rimTrimMat
+  );
+  bossCollar.rotation.y = Math.PI / 2;
+  bossCollar.position.set(-0.049, 0.03, 0);
+  sh.add(ridge, bossCollar);
+  if (isRareItem) {
+    const emblemGem = new THREE.Mesh(
+      cachedGeo('sh_craft_gem', () => new THREE.OctahedronGeometry(0.044, 0)),
+      rarity === 'legendary'
+        ? acc.legendaryCore
+        : rarity === 'epic'
+        ? acc.amethystGem
+        : acc.sapphireGem
+    );
+    emblemGem.scale.set(0.6, 1.15, 0.85);
+    emblemGem.position.set(-0.068, 0.03, 0);
+    sh.add(emblemGem);
+  }
+}
+
 export function attachEquipmentWeapon(
   weaponId: string | undefined,
   leftMount: THREE.Group,
@@ -1717,9 +2027,13 @@ export function attachEquipmentWeapon(
   libs: ProceduralMaterialLibrary,
   lowDetail = false
 ): { bowString?: THREE.Mesh; drawnAmmo?: THREE.Group } {
-  if (!weaponId || !ITEMS[weaponId]) return {};
+  const itemDef = weaponId ? ITEMS[weaponId] : undefined;
+  if (!weaponId || !itemDef) return {};
+  const acc = getAccentMats(libs);
   const built = buildWeaponMeshGroup(weaponId, libs, lowDetail);
-  const subType = ITEMS[weaponId]?.subType;
+  applyWeaponCraftDetails(built.group, itemDef, itemDef.rarity, libs, acc, lowDetail);
+  applyItemPbrAndRarity(built.group, itemDef.rarity, lowDetail);
+  const subType = itemDef.subType;
   if (built.hand === 'left') {
     // Bow gripped vertically in left hand, angled slightly outward so limbs clear torso & thigh
     built.group.position.set(0.01, -0.02, 0.015);
@@ -1941,29 +2255,60 @@ export function buildShieldMeshGroup(
     shieldId === 'mastermind_shield' ||
     shieldId === 'aegis_tower_shield' ||
     shieldId === 'shield_of_the_abyss' ||
-    shieldId === 'bulwark_of_aetherport'
+    shieldId === 'bulwark_of_aetherport' ||
+    shieldId === 'sunshield_aegis' ||
+    shieldId === 'turquoise_scarab_shield' ||
+    shieldId === 'aegis_of_rimepeak' ||
+    shieldId === 'cathedral_sanctum_reliquary'
   ) {
-    const isAbyss = shieldId === 'shield_of_the_abyss';
-    const isAegis = shieldId === 'aegis_tower_shield';
-    const isBulwark = shieldId === 'bulwark_of_aetherport';
+    const isAbyss = shieldId === 'shield_of_the_abyss' || shieldId === 'cathedral_sanctum_reliquary';
+    const isAegis = shieldId === 'aegis_tower_shield' || shieldId === 'aegis_of_rimepeak';
+    const isBulwark = shieldId === 'bulwark_of_aetherport' || shieldId === 'turquoise_scarab_shield';
+    const isSun = shieldId === 'sunshield_aegis';
     const frame = new THREE.Mesh(
       cachedGeo('shield_tower_frame_v2', () => createHeraldicShieldGeo(0.52, 0.78, 0.045, 'tower')),
-      isAbyss ? acc.amethystGem : libs.goldMetal
+      shieldId === 'shield_of_the_abyss'
+        ? acc.amethystGem
+        : shieldId === 'aegis_of_rimepeak'
+        ? libs.silverSteel
+        : libs.goldMetal
     );
     frame.castShadow = true;
     const face = new THREE.Mesh(
       cachedGeo('shield_tower_face_v2', () => createHeraldicShieldGeo(0.44, 0.7, 0.054, 'tower')),
-      isBulwark ? libs.aetherRoofAzureMat : isAegis ? libs.silverSteel : libs.obsidianSteel
+      isSun
+        ? libs.crimsonSteel
+        : shieldId === 'turquoise_scarab_shield'
+        ? acc.vortexGem
+        : isBulwark
+        ? libs.aetherRoofAzureMat
+        : shieldId === 'aegis_of_rimepeak'
+        ? libs.frostRockMat
+        : isAegis
+        ? libs.silverSteel
+        : libs.obsidianSteel
     );
     face.position.x = -0.008;
     const core = new THREE.Mesh(
       cachedGeo('shield_mastermind_core_v2', () => new THREE.OctahedronGeometry(0.11, 0)),
-      isBulwark ? acc.vortexGem : isAbyss ? acc.infernoGem : isAegis ? acc.legendaryCore : acc.sapphireGem
+      shieldId === 'aegis_of_rimepeak'
+        ? acc.vortexGem
+        : shieldId === 'cathedral_sanctum_reliquary'
+        ? acc.amethystGem
+        : isSun
+        ? acc.legendaryCore
+        : isBulwark
+        ? acc.vortexGem
+        : isAbyss
+        ? acc.infernoGem
+        : isAegis
+        ? acc.legendaryCore
+        : acc.sapphireGem
     );
     core.scale.set(0.45, 1.2, 0.85);
     core.position.set(-0.056, 0.05, 0);
     g.add(frame, face, core);
-    if (isBulwark) {
+    if (isBulwark || isSun) {
       const tridentShaft = new THREE.Mesh(
         cachedGeo('shield_bulwark_trident', () => new THREE.BoxGeometry(0.02, 0.48, 0.03)),
         libs.goldMetal
@@ -2113,6 +2458,8 @@ export function attachEquipmentOffhand(
   // Physical shield strapped on outer left forearm (hidden if two-handed weapon or quiver ammo occupies slot)
   if (!shieldId || isAmmo || weaponDef?.twoHanded) return;
   const shieldGroup = buildShieldMeshGroup(shieldId, libs);
+  applyShieldCraftDetails(shieldGroup, shieldDef?.rarity, libs, acc, false);
+  applyItemPbrAndRarity(shieldGroup, shieldDef?.rarity, false);
   shieldGroup.position.set(-0.072, -0.135, 0.018);
   shieldGroup.rotation.set(0.08, 0.28, 0.04);
   leftForearmMount.add(shieldGroup);
@@ -2219,11 +2566,14 @@ export function attachEquipmentHeadgear(
     headId === 'knight_helmet' ||
     headId === 'sovereign_helm' ||
     headId === 'marksman_helmet' ||
-    headId === 'aether_crown'
+    headId === 'aether_crown' ||
+    headId === 'pharaoh_crown' ||
+    headId === 'lapis_sanctum_helm' ||
+    headId === 'glacial_crown_helm'
   ) {
-    const isAetherCrown = headId === 'aether_crown';
-    const isCrown = headId === 'crown_helmet' || isAetherCrown;
-    const isSovereign = headId === 'sovereign_helm';
+    const isAetherCrown = headId === 'aether_crown' || headId === 'lapis_sanctum_helm';
+    const isCrown = headId === 'crown_helmet' || headId === 'pharaoh_crown' || headId === 'glacial_crown_helm' || isAetherCrown;
+    const isSovereign = headId === 'sovereign_helm' || headId === 'pharaoh_crown';
     const isMarksman = headId === 'marksman_helmet';
     const aventail = new THREE.Mesh(
       cachedGeo('helm_aventail_v2', () =>
@@ -2251,8 +2601,12 @@ export function attachEquipmentHeadgear(
           14
         )
       ),
-      isAetherCrown
+      headId === 'aether_crown'
         ? libs.obsidianSteel
+        : headId === 'lapis_sanctum_helm'
+        ? acc.sapphireGem
+        : headId === 'glacial_crown_helm'
+        ? libs.silverSteel
         : isSovereign
         ? libs.goldMetal
         : isCrown || isMarksman
@@ -2817,6 +3171,15 @@ export function attachEquipmentBackpack(
   torso.add(pack);
 }
 
+export interface BuiltLootDropModel {
+  group: THREE.Group;
+  hitProxy: THREE.Mesh;
+  ring: THREE.Mesh;
+  itemVisual: THREE.Group;
+  beam: THREE.Mesh;
+  baseVisualY: number;
+}
+
 /**
  * Builds distinct 3D world models for dropped inventory items and monster corpses.
  */
@@ -2826,25 +3189,27 @@ export function buildLootOrDroppedItemModel(
   hasRare = false,
   droppedItemId?: string,
   isPlayerCorpse = false
-): { group: THREE.Group; hitProxy: THREE.Mesh; ring: THREE.Mesh } {
+): BuiltLootDropModel {
   const acc = getAccentMats(libs);
   const group = new THREE.Group();
 
   const itemDef = droppedItemId ? ITEMS[droppedItemId] : undefined;
-  const isLegendary = itemDef?.rarity === 'legendary';
+  const rarity = itemDef?.rarity;
+  const isLegendary = rarity === 'legendary';
   const isRareItem =
     hasRare ||
-    itemDef?.rarity === 'rare' ||
-    itemDef?.rarity === 'epic' ||
+    rarity === 'rare' ||
+    rarity === 'epic' ||
     isLegendary;
 
   const ringColor = isPlayerCorpse
     ? 0xef4444
-    : isLegendary
-    ? 0xf97316
-    : isRareItem
+    : itemDef
+    ? DROP_RARITY_COLOR[rarity || 'common'] ?? 0xf8fafc
+    : hasRare
     ? 0xc084fc
     : 0xfbbf24;
+
   const ring = new THREE.Mesh(
     isRareItem || isPlayerCorpse ? SHARED_RING_GEO_RARE : SHARED_RING_GEO_STD,
     new THREE.MeshBasicMaterial({
@@ -2859,41 +3224,165 @@ export function buildLootOrDroppedItemModel(
   ring.position.y = 0.05;
   group.add(ring);
 
+  // Subtle lightweight additive vertical beam for immediate ground visibility on mobile
+  const beamOpacity = isPlayerCorpse
+    ? 0.24
+    : rarity === 'legendary'
+    ? 0.4
+    : rarity === 'epic'
+    ? 0.32
+    : rarity === 'rare'
+    ? 0.26
+    : rarity === 'uncommon'
+    ? 0.19
+    : itemDef
+    ? 0.12
+    : hasRare
+    ? 0.28
+    : 0.12;
+  const beamScaleY = isPlayerCorpse
+    ? 1.32
+    : rarity === 'legendary'
+    ? 1.65
+    : rarity === 'epic'
+    ? 1.4
+    : rarity === 'rare'
+    ? 1.2
+    : rarity === 'uncommon'
+    ? 0.96
+    : 0.78;
+  const beam = new THREE.Mesh(
+    SHARED_DROP_BEAM_GEO,
+    getSharedDropBeamMat(ringColor, beamOpacity)
+  );
+  beam.position.y = 0.05;
+  beam.scale.set(
+    rarity === 'legendary' ? 1.25 : rarity === 'epic' ? 1.15 : 0.92,
+    beamScaleY,
+    rarity === 'legendary' ? 1.25 : rarity === 'epic' ? 1.15 : 0.92
+  );
+  beam.visible = Boolean(itemDef || isPlayerCorpse || hasRare);
+  group.add(beam);
+
+  // Rotating / gently bobbing 3D item visual container built via the shared single-source-of-truth builder
+  const baseVisualY = itemDef ? 0.08 : 0.03;
+  const itemVisual = buildItemModel(droppedItemId, {
+    libs,
+    mode: 'ground',
+    rarity,
+    hasRare,
+    isPlayerCorpse,
+  });
+  itemVisual.position.y = baseVisualY;
+  group.add(itemVisual);
+
+  // Keep small ground items shadow-free to avoid shadow-map draw-call spikes
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = false;
+    }
+  });
+
+  const hitProxy = new THREE.Mesh(SHARED_LOOT_HIT_GEO, SHARED_LOOT_HIT_MAT);
+  hitProxy.scale.set(1.05, 1.35, 1.05);
+  hitProxy.position.y = 0.675;
+  hitProxy.layers.set(1);
+  hitProxy.userData = {
+    entityType: 'loot',
+    entityId: bagId,
+  };
+  group.add(hitProxy);
+
+  return { group, hitProxy, ring, itemVisual, beam, baseVisualY };
+}
+
+/**
+ * Single source of truth for 3D item models across both the in-game engine
+ * (ground loot drops, equipped weapons/shields/headgear) and website previews.
+ */
+export function buildItemModel(
+  itemId: string | undefined,
+  options: ItemModelOptions
+): THREE.Group {
+  const { libs, mode = 'studio', lowDetail = false, hasRare = false, isPlayerCorpse = false } = options;
+  const acc = getAccentMats(libs);
+  const itemDef = itemId ? ITEMS[itemId] : undefined;
+  const rarity = options.rarity ?? itemDef?.rarity;
+  const isLegendary = rarity === 'legendary';
+  const isRareItem =
+    hasRare ||
+    rarity === 'rare' ||
+    rarity === 'epic' ||
+    isLegendary;
+
+  const itemVisual = new THREE.Group();
+  itemVisual.name = itemDef ? `itemModel_${itemDef.id}` : isPlayerCorpse ? 'itemModel_corpse' : 'itemModel_loot_pouch';
+  itemVisual.userData = {
+    builder: 'shared:buildItemModel',
+    itemId: itemDef?.id ?? itemId ?? null,
+    rarity: rarity ?? 'common',
+    mode,
+  };
+
   if (itemDef) {
-    if (itemDef.category === 'weapon') {
-      const { group: wep } = buildWeaponMeshGroup(itemDef.id, libs);
-      wep.position.set(0, 0.14, -0.2);
-      wep.rotation.set(0.18, 0.4, Math.PI / 2 - 0.15);
-      wep.scale.setScalar(0.85);
-      group.add(wep);
-    } else if (itemDef.category === 'shield' && itemDef.subType !== 'arrow' && itemDef.subType !== 'bolt') {
-      const sh = buildShieldMeshGroup(itemDef.id, libs);
-      sh.rotation.set(0, 0.4, Math.PI / 2 - 0.35);
-      sh.position.set(0, 0.18, 0);
-      sh.scale.setScalar(0.82);
-      group.add(sh);
-    } else if (itemDef.subType === 'arrow' || itemDef.subType === 'bolt') {
+    if (itemDef.subType === 'arrow' || itemDef.subType === 'bolt') {
       const isBolt = itemDef.subType === 'bolt';
+      const isFrostAmmo = itemDef.id === 'frost_shards_ammo';
       const isSunfire = itemDef.id === 'sunfire_arrows' || itemDef.id === 'adamant_bolts';
       const q = new THREE.Mesh(
         cachedGeo('drop_quiver', () => new THREE.CylinderGeometry(0.11, 0.09, 0.44, 8)),
-        isSunfire ? libs.crimsonSteel : isBolt ? libs.darkLeatherMat : libs.leatherMat
+        isFrostAmmo
+          ? libs.silverSteel
+          : isSunfire
+          ? libs.crimsonSteel
+          : isBolt
+          ? libs.darkLeatherMat
+          : libs.leatherMat
       );
       q.rotation.z = Math.PI / 2 - 0.25;
       q.position.set(0, 0.14, 0);
       const tip = new THREE.Mesh(
         cachedGeo('drop_quiver_tip', () => new THREE.ConeGeometry(0.06, 0.16, 6)),
-        isSunfire ? acc.legendaryCore : isBolt ? libs.silverSteel : acc.fletchRed
+        isFrostAmmo
+          ? acc.vortexGem
+          : isSunfire
+          ? acc.legendaryCore
+          : isBolt
+          ? libs.silverSteel
+          : acc.fletchRed
       );
       tip.rotation.z = -Math.PI / 2 + 0.25;
       tip.position.set(0.24, 0.2, 0);
-      group.add(q, tip);
+      itemVisual.add(q, tip);
+    } else if (itemDef.category === 'weapon') {
+      const { group: wep } = buildWeaponMeshGroup(itemDef.id, libs, lowDetail);
+      applyWeaponCraftDetails(wep, itemDef, rarity, libs, acc, lowDetail);
+      if (mode === 'ground') {
+        const isBowOrStaff =
+          itemDef.subType === 'bow' ||
+          itemDef.subType === 'wand' ||
+          itemDef.subType === 'rod' ||
+          itemDef.subType === 'staff';
+        wep.position.set(0, isBowOrStaff ? 0.22 : 0.18, isBowOrStaff ? -0.05 : -0.18);
+        wep.rotation.set(0.2, 0.38, Math.PI / 2 - 0.22);
+        wep.scale.setScalar(0.84);
+      }
+      itemVisual.add(wep);
+    } else if (itemDef.category === 'shield' || itemDef.slot === 'shield') {
+      const sh = buildShieldMeshGroup(itemDef.id, libs);
+      applyShieldCraftDetails(sh, rarity, libs, acc, lowDetail);
+      if (mode === 'ground') {
+        sh.rotation.set(0.15, 0.4, Math.PI / 2 - 0.42);
+        sh.position.set(0, 0.22, 0);
+        sh.scale.setScalar(0.82);
+      }
+      itemVisual.add(sh);
     } else if (itemDef.category === 'head' || itemDef.slot === 'head') {
       const helmWrap = new THREE.Group();
       attachEquipmentHeadgear(itemDef.id, 'knight', helmWrap, libs.clothMat, libs.clothMat, libs);
-      helmWrap.position.set(0, -0.1, 0);
+      helmWrap.position.set(0, -0.08, 0);
       helmWrap.scale.setScalar(1.65);
-      group.add(helmWrap);
+      itemVisual.add(helmWrap);
     } else if (itemDef.category === 'armor') {
       const isDragon = itemDef.id === 'dragon_armor' || itemDef.id === 'pyromancer_robe' || itemDef.id === 'sunfire_cuirass';
       const isScale =
@@ -2907,19 +3396,26 @@ export function buildLootOrDroppedItemModel(
         itemDef.id === 'blue_robe' ||
         itemDef.id === 'apprentice_robe' ||
         itemDef.id === 'astral_sovereign_mantle' ||
-        itemDef.id === 'silkspun_robe';
+        itemDef.id === 'silkspun_robe' ||
+        itemDef.id === 'boreal_sorcerer_vestments';
       const isLeather =
         itemDef.id === 'leather_armor' ||
         itemDef.id === 'studded_armor' ||
         itemDef.id === 'ranger_scale_hauberk';
       const mat =
-        itemDef.id === 'aetherforged_plate'
+        itemDef.id === 'aetherforged_plate' || itemDef.id === 'frostguard_plate_armor'
           ? libs.aetherRoofAzureMat
+          : itemDef.id === 'boreal_sorcerer_vestments'
+          ? acc.vortexGem
           : itemDef.id === 'sunfire_cuirass'
           ? acc.infernoGem
-          : itemDef.id === 'sovereign_plate' || itemDef.id === 'celestial_hunter_mail'
+          : itemDef.id === 'sovereign_plate' ||
+            itemDef.id === 'celestial_hunter_mail' ||
+            itemDef.id === 'scarab_carapace_plate'
           ? libs.goldMetal
-          : itemDef.id === 'shadow_mail'
+          : itemDef.id === 'lapis_sanctum_cuirass'
+          ? acc.sapphireGem
+          : itemDef.id === 'shadow_mail' || itemDef.id === 'ironfist_girdle_plate'
           ? libs.obsidianSteel
           : itemDef.id === 'astral_sovereign_mantle' || itemDef.id === 'blue_robe'
           ? acc.sapphireGem
@@ -2949,13 +3445,16 @@ export function buildLootOrDroppedItemModel(
         ),
         mat
       );
-      cuirass.castShadow = true;
       const trimMat =
         itemDef.id === 'aetherforged_plate' ||
         itemDef.id === 'sovereign_plate' ||
         itemDef.id === 'knight_armor' ||
-        itemDef.id === 'dragon_armor'
+        itemDef.id === 'dragon_armor' ||
+        itemDef.id === 'lapis_sanctum_cuirass' ||
+        itemDef.id === 'scarab_carapace_plate'
           ? libs.goldMetal
+          : itemDef.id === 'ironfist_girdle_plate'
+          ? libs.bronzeMetal
           : isLeather
           ? libs.darkLeatherMat
           : libs.darkIron;
@@ -2970,15 +3469,60 @@ export function buildLootOrDroppedItemModel(
         const p = new THREE.Mesh(pauldronGeo, isRobe ? trimMat : mat);
         p.scale.set(1.05, 0.68, 0.9);
         p.position.set(s * 0.29, 0.32, 0);
-        group.add(p);
+        itemVisual.add(p);
       }
-      group.add(cuirass, belt);
+      if (!lowDetail) {
+        // Raised gorget collar, breastplate keel ridge, diagonal shoulder straps, brass buckles & scalloped tassets
+        const gorget = new THREE.Mesh(
+          cachedGeo('armor_craft_gorget', () => new THREE.TorusGeometry(0.165, 0.026, 6, 14)),
+          trimMat
+        );
+        gorget.rotation.x = Math.PI / 2 + 0.12;
+        gorget.scale.set(1.12, 0.72, 1.0);
+        gorget.position.set(0, 0.37, 0.01);
+        const keel = new THREE.Mesh(
+          cachedGeo('armor_craft_keel', () => new THREE.BoxGeometry(0.036, 0.24, 0.042)),
+          trimMat
+        );
+        keel.position.set(0, 0.23, 0.19);
+        const strapGeo = cachedGeo('armor_craft_strap', () => new THREE.BoxGeometry(0.048, 0.28, 0.03));
+        const buckleGeo = cachedGeo('armor_craft_buckle', () => new THREE.BoxGeometry(0.068, 0.044, 0.036));
+        const tassetGeo = cachedGeo('armor_craft_tasset', () => new THREE.BoxGeometry(0.14, 0.095, 0.042));
+        for (const s of [-1, 1]) {
+          const strap = new THREE.Mesh(strapGeo, isRobe ? libs.goldMetal : libs.darkLeatherMat);
+          strap.position.set(s * 0.15, 0.24, 0.155);
+          strap.rotation.z = s * 0.28;
+          const buckle = new THREE.Mesh(buckleGeo, libs.goldMetal);
+          buckle.position.set(s * 0.12, 0.11, 0.185);
+          const tasset = new THREE.Mesh(tassetGeo, mat);
+          tasset.position.set(s * 0.14, 0.055, 0.12);
+          tasset.rotation.x = -0.18;
+          itemVisual.add(strap, buckle, tasset);
+        }
+        itemVisual.add(gorget, keel);
+        if (isRareItem) {
+          const core = new THREE.Mesh(
+            cachedGeo('armor_craft_core', () => new THREE.OctahedronGeometry(0.055, 0)),
+            rarity === 'legendary'
+              ? acc.legendaryCore
+              : rarity === 'epic'
+              ? acc.amethystGem
+              : acc.sapphireGem
+          );
+          core.scale.set(0.95, 1.25, 0.55);
+          core.position.set(0, 0.24, 0.215);
+          itemVisual.add(core);
+        }
+      }
+      itemVisual.add(cuirass, belt);
     } else if (itemDef.category === 'legs') {
       const mat =
         itemDef.id === 'leather_legs'
           ? libs.leatherMat
-          : itemDef.id === 'manaweave_legs'
+          : itemDef.id === 'manaweave_legs' || itemDef.id === 'lapis_sanctum_greaves'
           ? acc.sapphireGem
+          : itemDef.id === 'permafrost_greaves'
+          ? acc.vortexGem
           : itemDef.id === 'grove_legs'
           ? libs.emeraldScaleMat
           : itemDef.id === 'sovereign_greaves'
@@ -2988,20 +3532,32 @@ export function buildLootOrDroppedItemModel(
           : itemDef.id === 'knight_legs'
           ? libs.silverSteel
           : libs.steelMetal;
-      const legGeo = cachedGeo('drop_leg', () => new THREE.CylinderGeometry(0.11, 0.09, 0.44, 8));
+      const belt = new THREE.Mesh(
+        cachedGeo('drop_legs_belt', () => new THREE.BoxGeometry(0.4, 0.08, 0.16)),
+        libs.darkLeatherMat
+      );
+      belt.position.set(0, 0.18, -0.18);
+      const legGeo = cachedGeo('drop_leg', () => new THREE.CylinderGeometry(0.11, 0.085, 0.44, 8));
+      const kneeGeo = cachedGeo('drop_leg_knee', () => new THREE.SphereGeometry(0.08, 7, 5));
       for (const s of [-1, 1]) {
         const leg = new THREE.Mesh(legGeo, mat);
         leg.rotation.x = Math.PI / 2;
-        leg.rotation.z = s * 0.15;
-        leg.position.set(s * 0.13, 0.11, 0);
-        group.add(leg);
+        leg.rotation.z = s * 0.14;
+        leg.position.set(s * 0.125, 0.11, 0.04);
+        const knee = new THREE.Mesh(kneeGeo, libs.goldMetal);
+        knee.scale.set(1, 0.7, 1.15);
+        knee.position.set(s * 0.14, 0.17, 0.06);
+        itemVisual.add(leg, knee);
       }
+      itemVisual.add(belt);
     } else if (itemDef.category === 'boots') {
       const mat =
         itemDef.id === 'boots_of_haste'
           ? libs.crimsonSteel
-          : itemDef.id === 'astral_boots'
+          : itemDef.id === 'astral_boots' || itemDef.id === 'lapis_sanctum_sandals'
           ? acc.sapphireGem
+          : itemDef.id === 'aurora_stride_boots'
+          ? acc.vortexGem
           : itemDef.id === 'grove_boots'
           ? libs.emeraldScaleMat
           : itemDef.id === 'swiftwind_boots'
@@ -3009,12 +3565,36 @@ export function buildLootOrDroppedItemModel(
           : itemDef.id === 'steel_boots' || itemDef.id === 'sovereign_sabatons'
           ? libs.silverSteel
           : libs.leatherMat;
-      const bootGeo = cachedGeo('drop_boot', () => new THREE.BoxGeometry(0.14, 0.16, 0.3));
+      const soleGeo = cachedGeo('drop_boot_sole_v2', () => new THREE.BoxGeometry(0.14, 0.045, 0.28));
+      const shaftGeo = cachedGeo('drop_boot_shaft_v2', () => new THREE.CylinderGeometry(0.068, 0.074, 0.22, 8));
+      const cuffGeo = cachedGeo('drop_boot_cuff_v2', () => new THREE.TorusGeometry(0.072, 0.016, 5, 10));
       for (const s of [-1, 1]) {
-        const boot = new THREE.Mesh(bootGeo, mat);
-        boot.position.set(s * 0.12, 0.09, s * 0.03);
-        boot.rotation.y = s * 0.22;
-        group.add(boot);
+        const bootGrp = new THREE.Group();
+        const sole = new THREE.Mesh(soleGeo, libs.darkLeatherMat);
+        sole.position.set(0, 0.025, 0.02);
+        const shaft = new THREE.Mesh(shaftGeo, mat);
+        shaft.position.set(0, 0.14, -0.04);
+        const cuff = new THREE.Mesh(cuffGeo, libs.goldMetal);
+        cuff.rotation.x = Math.PI / 2;
+        cuff.position.set(0, 0.24, -0.04);
+        bootGrp.add(sole, shaft, cuff);
+        if (!lowDetail) {
+          const toeCap = new THREE.Mesh(
+            cachedGeo('boot_craft_toecap', () => new THREE.SphereGeometry(0.072, 7, 5)),
+            rarity === 'legendary' ? libs.goldMetal : libs.silverSteel
+          );
+          toeCap.scale.set(0.96, 0.65, 1.12);
+          toeCap.position.set(0, 0.068, 0.115);
+          const strap = new THREE.Mesh(
+            cachedGeo('boot_craft_strap', () => new THREE.BoxGeometry(0.145, 0.026, 0.042)),
+            libs.darkLeatherMat
+          );
+          strap.position.set(0, 0.145, 0.015);
+          bootGrp.add(toeCap, strap);
+        }
+        bootGrp.position.set(s * 0.115, 0.03, s * 0.03);
+        bootGrp.rotation.y = s * 0.22;
+        itemVisual.add(bootGrp);
       }
     } else if (itemDef.category === 'amulet') {
       const cord = new THREE.Mesh(
@@ -3022,8 +3602,12 @@ export function buildLootOrDroppedItemModel(
         itemDef.id === 'dragon_amulet' ||
           itemDef.id === 'amulet_of_loss' ||
           itemDef.id === 'amulet_of_safeguard' ||
-          itemDef.id === 'quiverfang_amulet'
+          itemDef.id === 'quiverfang_amulet' ||
+          itemDef.id === 'ankh_amulet' ||
+          itemDef.id === 'turquoise_ankh_amulet'
           ? libs.goldMetal
+          : itemDef.id === 'cathedral_ash_rosary' || itemDef.id === 'ironfist_wisp_mantle'
+          ? libs.obsidianSteel
           : libs.silverSteel
       );
       cord.rotation.x = Math.PI / 2;
@@ -3034,83 +3618,248 @@ export function buildLootOrDroppedItemModel(
           ? acc.emeraldGem
           : itemDef.id === 'dragon_amulet'
           ? acc.rubyGem
+          : itemDef.id === 'cathedral_ash_rosary'
+          ? acc.amethystGem
+          : itemDef.id === 'turquoise_ankh_amulet' ||
+              itemDef.id === 'frostheart_amulet' ||
+              itemDef.id === 'ironfist_wisp_mantle'
+          ? acc.vortexGem
           : itemDef.id === 'platinum_amulet' ||
               itemDef.id === 'manaheart_amulet' ||
               itemDef.id === 'frost_gem_amulet' ||
               itemDef.id === 'amulet_of_safeguard'
           ? acc.sapphireGem
-          : itemDef.id === 'quiverfang_amulet'
+          : itemDef.id === 'quiverfang_amulet' || itemDef.id === 'ankh_amulet'
           ? acc.legendaryCore
           : libs.boneMat
       );
       gem.position.set(0, 0.13, 0.18);
-      group.add(cord, gem);
-      if (itemDef.id === 'amulet_of_safeguard') {
+      itemVisual.add(cord, gem);
+      if (!lowDetail) {
+        // 4-prong jeweled bezel setting + bail clasp linking gem to chain
+        const bezel = new THREE.Mesh(
+          cachedGeo('amulet_craft_bezel', () => new THREE.TorusGeometry(0.105, 0.014, 6, 12)),
+          libs.goldMetal
+        );
+        bezel.position.set(0, 0.13, 0.18);
+        const bail = new THREE.Mesh(
+          cachedGeo('amulet_craft_bail', () => new THREE.BoxGeometry(0.044, 0.072, 0.032)),
+          libs.goldMetal
+        );
+        bail.position.set(0, 0.215, 0.165);
+        itemVisual.add(bezel, bail);
+      }
+      if (itemDef.id === 'amulet_of_safeguard' || itemDef.id === 'frostheart_amulet' || itemDef.id === 'turquoise_ankh_amulet') {
         const dropHalo = new THREE.Mesh(
           cachedGeo('drop_safeguard_halo', () => new THREE.TorusGeometry(0.145, 0.018, 6, 16)),
           libs.goldMetal
         );
         dropHalo.position.set(0, 0.13, 0.18);
-        group.add(dropHalo);
+        itemVisual.add(dropHalo);
       }
     } else if (itemDef.category === 'ring') {
       const band = new THREE.Mesh(
         cachedGeo('drop_ring_band', () => new THREE.TorusGeometry(0.14, 0.035, 7, 14)),
-        itemDef.id === 'silver_ring' ? libs.silverSteel : libs.goldMetal
+        itemDef.id === 'silver_ring' || itemDef.id === 'ring_of_permafrost' ? libs.silverSteel : libs.goldMetal
       );
       band.position.y = 0.18;
-      group.add(band);
+      itemVisual.add(band);
       if (itemDef.id !== 'silver_ring') {
         const gem = new THREE.Mesh(
           cachedGeo('drop_ring_gem', () => new THREE.OctahedronGeometry(0.06, 0)),
           itemDef.id === 'power_ring' || itemDef.id === 'spellfire_ring' || itemDef.id === 'ring_of_the_inferno'
             ? acc.rubyGem
-            : itemDef.id === 'eagle_eye_ring'
+            : itemDef.id === 'eagle_eye_ring' || itemDef.id === 'lapis_scarab_ring' || itemDef.id === 'ring_of_the_nile'
             ? acc.sapphireGem
+            : itemDef.id === 'ring_of_permafrost'
+            ? acc.vortexGem
+            : itemDef.id === 'pharaoh_signet'
+            ? acc.legendaryCore
             : acc.emeraldGem
         );
         gem.position.set(0, 0.33, 0);
-        group.add(gem);
+        itemVisual.add(gem);
+        if (!lowDetail) {
+          const crown = new THREE.Mesh(
+            cachedGeo('ring_craft_crown', () => new THREE.CylinderGeometry(0.068, 0.048, 0.052, 6)),
+            libs.goldMetal
+          );
+          crown.position.set(0, 0.295, 0);
+          itemVisual.add(crown);
+        }
       }
     } else if (itemDef.category === 'backpack') {
       const bp = buildBackpackMeshGroup(itemDef.id, libs);
       bp.position.set(0, 0.06, 0.04);
       bp.rotation.x = -0.35;
       bp.scale.setScalar(1.05);
-      group.add(bp);
-    } else if (itemDef.id === 'rat_meat' || itemDef.id === 'fish' || itemDef.id === 'golden_fish') {
-      const isMeat = itemDef.id === 'rat_meat';
-      const bodyMesh = new THREE.Mesh(
-        cachedGeo(`drop_food_${itemDef.id}`, () => new THREE.SphereGeometry(0.18, 8, 6)),
-        itemDef.id === 'golden_fish' ? libs.goldMetal : isMeat ? libs.crimsonSteel : libs.silverSteel
+      itemVisual.add(bp);
+    } else if (
+      itemDef.id === 'rat_meat' ||
+      itemDef.id === 'meat' ||
+      itemDef.id === 'ham' ||
+      itemDef.id === 'dragon_ham'
+    ) {
+      const isDragonHam = itemDef.id === 'dragon_ham';
+      const isHam = itemDef.id === 'ham' || isDragonHam;
+      const joint = new THREE.Mesh(
+        cachedGeo(isHam ? 'drop_ham_joint_v2' : 'drop_meat_cut_v2', () =>
+          createOrganicLoftGeo(
+            isHam
+              ? [
+                  { pos: [-0.14, 0.14, 0], rx: 0.08, rz: 0.07 },
+                  { pos: [-0.02, 0.15, 0], rx: 0.18, rz: 0.14 },
+                  { pos: [0.12, 0.14, 0], rx: 0.16, rz: 0.13 },
+                  { pos: [0.22, 0.13, 0], rx: 0.08, rz: 0.07 },
+                ]
+              : [
+                  { pos: [0, 0.05, 0], rx: 0.22, rz: 0.14 },
+                  { pos: [0, 0.12, 0], rx: 0.24, rz: 0.15 },
+                  { pos: [0, 0.18, 0], rx: 0.16, rz: 0.1 },
+                ],
+            10
+          )
+        ),
+        isDragonHam ? libs.crimsonSteel : itemDef.id === 'ham' ? libs.leatherMat : libs.crimsonSteel
       );
-      bodyMesh.scale.set(1.4, 0.65, 0.9);
-      bodyMesh.position.y = 0.14;
-      group.add(bodyMesh);
+      if (isHam) {
+        joint.rotation.z = Math.PI / 2;
+        joint.position.y = 0.13;
+        const bone = new THREE.Mesh(
+          cachedGeo('drop_ham_bone_v2', () => new THREE.CylinderGeometry(0.036, 0.042, 0.22, 7)),
+          isDragonHam ? libs.goldMetal : libs.boneMat
+        );
+        bone.rotation.z = Math.PI / 2;
+        bone.position.set(0.24, 0.13, 0);
+        itemVisual.add(bone);
+      }
+      itemVisual.add(joint);
+    } else if (
+      itemDef.id === 'fish' ||
+      itemDef.id === 'cooked_fish' ||
+      itemDef.id === 'golden_fish'
+    ) {
+      const fishMat =
+        itemDef.id === 'golden_fish'
+          ? libs.goldMetal
+          : itemDef.id === 'cooked_fish'
+          ? libs.bronzeMetal
+          : libs.silverSteel;
+      const bodyMesh = new THREE.Mesh(
+        cachedGeo('drop_fish_body_v2', () => new THREE.SphereGeometry(0.16, 9, 7)),
+        fishMat
+      );
+      bodyMesh.scale.set(1.55, 0.56, 0.86);
+      bodyMesh.position.set(-0.03, 0.11, 0);
+      const tail = new THREE.Mesh(
+        cachedGeo('drop_fish_tail_v2', () => new THREE.ConeGeometry(0.11, 0.18, 5)),
+        fishMat
+      );
+      tail.rotation.z = -Math.PI / 2;
+      tail.scale.set(0.45, 1, 1);
+      tail.position.set(0.22, 0.11, 0);
+      itemVisual.add(bodyMesh, tail);
+    } else if (itemDef.id === 'bread' || itemDef.id === 'brown_bread') {
+      const isBrown = itemDef.id === 'brown_bread';
+      const loaf = new THREE.Mesh(
+        cachedGeo('drop_bread_loaf_v2', () => new THREE.SphereGeometry(0.18, 10, 8)),
+        isBrown ? libs.darkLeatherMat : libs.bronzeMetal
+      );
+      loaf.scale.set(1.55, 0.62, 0.88);
+      loaf.position.y = 0.11;
+      const crust = new THREE.Mesh(
+        cachedGeo('drop_bread_crust_v2', () => new THREE.BoxGeometry(0.26, 0.03, 0.04)),
+        isBrown ? libs.leatherMat : libs.goldMetal
+      );
+      crust.position.set(0, 0.21, 0);
+      itemVisual.add(loaf, crust);
+    } else if (
+      itemDef.id === 'apple' ||
+      itemDef.id === 'blueberry' ||
+      itemDef.id === 'plum'
+    ) {
+      const leafGeo = cachedGeo('drop_fruit_leaf_v2', () => new THREE.ConeGeometry(0.045, 0.1, 4));
+      if (itemDef.id === 'blueberry') {
+        const berryGeo = cachedGeo('drop_blueberry_v2', () => new THREE.SphereGeometry(0.085, 8, 6));
+        for (const [bx, bz] of [
+          [-0.07, 0.04],
+          [0.07, 0.03],
+          [0.0, -0.07],
+        ]) {
+          const b = new THREE.Mesh(berryGeo, acc.sapphireGem);
+          b.position.set(bx, 0.1, bz);
+          itemVisual.add(b);
+        }
+        const leaf = new THREE.Mesh(leafGeo, libs.leafFoliageMat);
+        leaf.rotation.z = -0.6;
+        leaf.position.set(0.02, 0.19, 0);
+        itemVisual.add(leaf);
+      } else {
+        const orb = new THREE.Mesh(
+          cachedGeo('drop_fruit_orb_v2', () => new THREE.SphereGeometry(0.145, 10, 8)),
+          itemDef.id === 'apple' ? acc.rubyGem : acc.amethystGem
+        );
+        orb.scale.set(1, 0.92, 1);
+        orb.position.y = 0.14;
+        const leaf = new THREE.Mesh(leafGeo, libs.leafFoliageMat);
+        leaf.rotation.z = -0.65;
+        leaf.position.set(0.05, 0.27, 0);
+        itemVisual.add(orb, leaf);
+      }
+    } else if (itemDef.id === 'brown_mushroom' || itemDef.id === 'red_mushroom') {
+      const isRed = itemDef.id === 'red_mushroom';
+      const stalk = new THREE.Mesh(
+        cachedGeo('drop_shroom_stalk_v2', () => new THREE.CylinderGeometry(0.055, 0.075, 0.18, 7)),
+        libs.boneMat
+      );
+      stalk.position.y = 0.09;
+      const cap = new THREE.Mesh(
+        cachedGeo('drop_shroom_cap_v2', () => new THREE.ConeGeometry(0.2, 0.15, 9)),
+        isRed ? acc.rubyGem : libs.leatherMat
+      );
+      cap.position.y = 0.22;
+      itemVisual.add(stalk, cap);
+      if (isRed) {
+        const spotGeo = cachedGeo('drop_shroom_spot_v2', () => new THREE.SphereGeometry(0.028, 5, 4));
+        for (const [sx, sy, sz] of [
+          [0.08, 0.23, 0.05],
+          [-0.07, 0.24, 0.04],
+          [0, 0.24, -0.08],
+        ]) {
+          const spot = new THREE.Mesh(spotGeo, libs.boneMat);
+          spot.position.set(sx, sy, sz);
+          itemVisual.add(spot);
+        }
+      }
     } else if (
       itemDef.id === 'wolf_pelt' ||
       itemDef.id === 'troll_hide' ||
       itemDef.id === 'frost_wolf_pelt' ||
+      itemDef.id === 'glacial_frost_wolf_pelt' ||
       itemDef.id === 'shadow_wolf_pelt'
     ) {
       const pelt = new THREE.Mesh(
         cachedGeo('drop_pelt', () => new THREE.CylinderGeometry(0.28, 0.32, 0.08, 8)),
         itemDef.id === 'troll_hide'
           ? libs.trollHideMat
-          : itemDef.id === 'frost_wolf_pelt'
+          : itemDef.id === 'frost_wolf_pelt' || itemDef.id === 'glacial_frost_wolf_pelt'
           ? libs.silverSteel
           : itemDef.id === 'shadow_wolf_pelt'
           ? libs.obsidianSteel
           : libs.furMat
       );
       pelt.position.y = 0.08;
-      group.add(pelt);
-    } else if (itemDef.category === 'potion') {
-      const isGreater = itemDef.id.startsWith('greater_');
+      itemVisual.add(pelt);
+    } else if (itemDef.category === 'potion' && itemDef.id.endsWith('_potion')) {
+      const isSupreme = itemDef.id.startsWith('supreme_');
+      const isGreater = itemDef.id.startsWith('greater_') || isSupreme;
       const liquidMat = itemDef.healMp && !itemDef.healHp ? acc.potionMana : acc.potionHealth;
-      const flask = new THREE.Mesh(
-        cachedGeo(isGreater ? 'drop_flask_lg_v2' : 'drop_flask_v2', () =>
-          isGreater
+      const flaskGeo = cachedGeo(
+        isSupreme ? 'drop_flask_supreme_v2' : isGreater ? 'drop_flask_lg_v2' : 'drop_flask_v2',
+        () =>
+          isSupreme
+            ? createFacetedGemGeo(0.21, 1.38, 8)
+            : isGreater
             ? createOrganicLoftGeo(
                 [
                   { pos: [0, 0.03, 0], rx: 0.14, rz: 0.14 },
@@ -3129,28 +3878,58 @@ export function buildLootOrDroppedItemModel(
                 ],
                 10
               )
-        ),
-        liquidMat
       );
+      // Inner vivid potion liquid + outer translucent glass flask shell
+      const liquid = new THREE.Mesh(flaskGeo, liquidMat);
+      liquid.scale.setScalar(0.84);
+      liquid.position.y = isSupreme ? 0.21 : 0.025;
+      const glassOuter = new THREE.Mesh(flaskGeo, acc.glassVial);
+      if (isSupreme) glassOuter.position.y = 0.21;
       const neck = new THREE.Mesh(
         cachedGeo('drop_flask_neck', () => new THREE.CylinderGeometry(0.055, 0.08, 0.1, 8)),
         acc.glassVial
       );
-      neck.position.y = isGreater ? 0.42 : 0.36;
+      neck.position.y = isSupreme ? 0.46 : isGreater ? 0.42 : 0.36;
       const cork = new THREE.Mesh(
         cachedGeo('drop_flask_cork', () => new THREE.CylinderGeometry(0.05, 0.045, 0.06, 8)),
         isGreater ? libs.goldMetal : libs.bark
       );
-      cork.position.y = isGreater ? 0.49 : 0.43;
-      group.add(flask, neck, cork);
+      cork.position.y = isSupreme ? 0.53 : isGreater ? 0.49 : 0.43;
+      itemVisual.add(liquid, glassOuter, neck, cork);
       if (isGreater) {
         const collar = new THREE.Mesh(
           cachedGeo('drop_flask_collar_v2', () => new THREE.TorusGeometry(0.082, 0.018, 6, 12)),
           libs.goldMetal
         );
         collar.rotation.x = Math.PI / 2;
-        collar.position.y = 0.37;
-        group.add(collar);
+        collar.position.y = isSupreme ? 0.41 : 0.37;
+        itemVisual.add(collar);
+      }
+      if (!lowDetail) {
+        // Glossy glass meniscus band + brass wax seal disc on cork
+        const meniscus = new THREE.Mesh(
+          cachedGeo(
+            isGreater ? 'drop_flask_meniscus_lg' : 'drop_flask_meniscus_sm',
+            () => new THREE.TorusGeometry(isGreater ? 0.135 : 0.105, 0.011, 5, 14)
+          ),
+          acc.sunsteelBlade
+        );
+        meniscus.rotation.x = Math.PI / 2;
+        meniscus.position.y = isSupreme ? 0.25 : isGreater ? 0.22 : 0.19;
+        const waxSeal = new THREE.Mesh(
+          cachedGeo('drop_flask_wax_seal', () => new THREE.CylinderGeometry(0.042, 0.042, 0.018, 8)),
+          isGreater ? libs.goldMetal : libs.crimsonSteel
+        );
+        waxSeal.position.y = isSupreme ? 0.56 : isGreater ? 0.525 : 0.465;
+        itemVisual.add(meniscus, waxSeal);
+      }
+      if (isSupreme) {
+        const crown = new THREE.Mesh(
+          cachedGeo('drop_flask_supreme_crown', () => new THREE.OctahedronGeometry(0.065, 0)),
+          libs.goldMetal
+        );
+        crown.position.y = 0.59;
+        itemVisual.add(crown);
       }
     } else if (itemDef.id === 'fishing_rod') {
       const rod = new THREE.Mesh(
@@ -3164,42 +3943,217 @@ export function buildLootOrDroppedItemModel(
         libs.bronzeMetal
       );
       reel.position.set(-0.14, 0.1, 0);
-      group.add(rod, reel);
+      itemVisual.add(rod, reel);
+    } else if (itemDef.id === 'shovel') {
+      const shaft = new THREE.Mesh(
+        cachedGeo('drop_shovel_shaft', () => new THREE.CylinderGeometry(0.024, 0.028, 0.64, 7)),
+        libs.timber
+      );
+      shaft.rotation.z = Math.PI / 2 - 0.12;
+      shaft.position.set(-0.08, 0.11, 0);
+      const handle = new THREE.Mesh(
+        cachedGeo('drop_shovel_handle', () => new THREE.CylinderGeometry(0.022, 0.022, 0.18, 6)),
+        libs.darkLeatherMat
+      );
+      handle.rotation.x = Math.PI / 2;
+      handle.position.set(-0.38, 0.15, 0);
+      const blade = new THREE.Mesh(
+        cachedGeo('drop_shovel_blade', () => createHeraldicShieldGeo(0.22, 0.28, 0.028, 'kite')),
+        libs.steelMetal
+      );
+      blade.rotation.x = -Math.PI / 2 + 0.16;
+      blade.rotation.z = -Math.PI / 2;
+      blade.position.set(0.26, 0.08, 0);
+      itemVisual.add(shaft, handle, blade);
+    } else if (itemDef.id === 'rope') {
+      const coilGeo = cachedGeo('drop_rope_coil', () => new THREE.TorusGeometry(0.18, 0.048, 7, 16));
+      for (let i = 0; i < 2; i++) {
+        const coil = new THREE.Mesh(coilGeo, i === 0 ? libs.leatherMat : libs.clothMat);
+        coil.rotation.x = Math.PI / 2;
+        coil.position.y = 0.06 + i * 0.065;
+        itemVisual.add(coil);
+      }
+      const tail = new THREE.Mesh(
+        cachedGeo('drop_rope_tail', () =>
+          createTaperedTubeGeo(
+            [
+              [0.14, 0.07, 0.04],
+              [0.28, 0.05, 0.14],
+              [0.36, 0.04, 0.02],
+            ],
+            0.036,
+            0.024,
+            6,
+            6
+          )
+        ),
+        libs.leatherMat
+      );
+      itemVisual.add(tail);
+    } else if (
+      itemDef.id === 'scarab_gem' ||
+      itemDef.id === 'lapis_dust' ||
+      itemDef.id === 'turquoise_shard'
+    ) {
+      if (itemDef.id === 'scarab_gem') {
+        const carapace = new THREE.Mesh(
+          cachedGeo('drop_scarab_body', () => new THREE.SphereGeometry(0.16, 10, 8)),
+          acc.vortexGem
+        );
+        carapace.scale.set(0.85, 0.55, 1.25);
+        carapace.position.y = 0.11;
+        const rim = new THREE.Mesh(
+          cachedGeo('drop_scarab_rim', () => new THREE.TorusGeometry(0.165, 0.025, 6, 14)),
+          libs.goldMetal
+        );
+        rim.rotation.x = Math.PI / 2;
+        rim.scale.set(0.95, 1.25, 1);
+        rim.position.y = 0.09;
+        itemVisual.add(carapace, rim);
+      } else {
+        const shardMat = itemDef.id === 'lapis_dust' ? acc.sapphireGem : acc.vortexGem;
+        const shardA = new THREE.Mesh(
+          cachedGeo('drop_egypt_shard_a', () => new THREE.OctahedronGeometry(0.16, 0)),
+          shardMat
+        );
+        shardA.position.set(-0.04, 0.15, 0);
+        const shardB = new THREE.Mesh(
+          cachedGeo('drop_egypt_shard_b', () => new THREE.OctahedronGeometry(0.1, 0)),
+          libs.goldMetal
+        );
+        shardB.position.set(0.1, 0.11, 0.06);
+        itemVisual.add(shardA, shardB);
+      }
+    } else if (itemDef.id === 'canopic_urn' || itemDef.id === 'cursed_canopic_core') {
+      const isCursed = itemDef.id === 'cursed_canopic_core';
+      const urn = new THREE.Mesh(
+        cachedGeo('drop_canopic_urn', () =>
+          createOrganicLoftGeo(
+            [
+              { pos: [0, 0.02, 0], rx: 0.11, rz: 0.11 },
+              { pos: [0, 0.16, 0], rx: 0.19, rz: 0.19 },
+              { pos: [0, 0.3, 0], rx: 0.14, rz: 0.14 },
+              { pos: [0, 0.36, 0], rx: 0.1, rz: 0.1 },
+            ],
+            12
+          )
+        ),
+        isCursed ? libs.obsidianSteel : libs.boneMat
+      );
+      const band = new THREE.Mesh(
+        cachedGeo('drop_canopic_band', () => new THREE.TorusGeometry(0.145, 0.02, 6, 12)),
+        libs.goldMetal
+      );
+      band.rotation.x = Math.PI / 2;
+      band.position.y = 0.28;
+      const lid = new THREE.Mesh(
+        cachedGeo('drop_canopic_lid', () => new THREE.ConeGeometry(0.1, 0.16, 6)),
+        isCursed ? acc.amethystGem : libs.goldMetal
+      );
+      lid.position.y = 0.43;
+      itemVisual.add(urn, band, lid);
+    } else if (itemDef.id === 'pharaoh_ankh_relic') {
+      const stem = new THREE.Mesh(
+        cachedGeo('drop_ankh_stem', () => new THREE.BoxGeometry(0.065, 0.34, 0.04)),
+        libs.goldMetal
+      );
+      stem.position.y = 0.18;
+      const bar = new THREE.Mesh(
+        cachedGeo('drop_ankh_bar', () => new THREE.BoxGeometry(0.28, 0.06, 0.04)),
+        libs.goldMetal
+      );
+      bar.position.y = 0.24;
+      const loop = new THREE.Mesh(
+        cachedGeo('drop_ankh_loop', () => new THREE.TorusGeometry(0.085, 0.024, 6, 14)),
+        libs.goldMetal
+      );
+      loop.position.y = 0.38;
+      const centerGem = new THREE.Mesh(
+        cachedGeo('drop_seal', () => new THREE.OctahedronGeometry(0.055, 0)),
+        acc.sapphireGem
+      );
+      centerGem.position.set(0, 0.24, 0.03);
+      itemVisual.add(stem, bar, loop, centerGem);
+    } else if (itemDef.id === 'mummy_linen') {
+      const bolt = new THREE.Mesh(
+        cachedGeo('drop_linen_bolt', () => new THREE.CylinderGeometry(0.11, 0.11, 0.32, 10)),
+        libs.clothMat
+      );
+      bolt.rotation.z = Math.PI / 2;
+      bolt.position.y = 0.11;
+      const wrap = new THREE.Mesh(
+        cachedGeo('drop_linen_band', () => new THREE.TorusGeometry(0.115, 0.018, 5, 12)),
+        libs.goldMetal
+      );
+      wrap.rotation.y = Math.PI / 2;
+      wrap.position.y = 0.11;
+      itemVisual.add(bolt, wrap);
     } else if (
       itemDef.id === 'pearl_shard' ||
       itemDef.id === 'glacial_ice_shard' ||
+      itemDef.id === 'glacial_crystal_shard' ||
       itemDef.id === 'demon_essence' ||
       itemDef.id === 'magma_core' ||
       itemDef.id === 'slime_essence' ||
-      itemDef.id === 'venom_sac'
+      itemDef.id === 'venom_sac' ||
+      itemDef.id === 'pale_wisp_essence' ||
+      itemDef.id === 'giant_forge_slag'
     ) {
       const crystalMat =
         itemDef.id === 'pearl_shard'
           ? libs.silverSteel
-          : itemDef.id === 'glacial_ice_shard'
+          : itemDef.id === 'glacial_ice_shard' ||
+              itemDef.id === 'glacial_crystal_shard' ||
+              itemDef.id === 'pale_wisp_essence'
           ? acc.vortexGem
           : itemDef.id === 'slime_essence' || itemDef.id === 'venom_sac'
           ? acc.emeraldGem
           : acc.infernoGem;
       const shard = new THREE.Mesh(
         cachedGeo(`drop_crystal_${itemDef.id}`, () => new THREE.OctahedronGeometry(0.18, 1)),
-        crystalMat
+        itemDef.id === 'giant_forge_slag' ? libs.obsidianSteel : crystalMat
       );
       shard.position.y = 0.2;
-      group.add(shard);
+      itemVisual.add(shard);
+      if (itemDef.id === 'pale_wisp_essence' || itemDef.id === 'giant_forge_slag') {
+        const ringOrb = new THREE.Mesh(
+          cachedGeo('drop_essence_halo', () => new THREE.TorusGeometry(0.22, 0.02, 6, 14)),
+          itemDef.id === 'pale_wisp_essence' ? acc.sapphireGem : acc.infernoGem
+        );
+        ringOrb.rotation.x = Math.PI / 2 - 0.35;
+        ringOrb.position.y = 0.2;
+        itemVisual.add(ringOrb);
+      }
     } else if (
       itemDef.id === 'minotaur_horn' ||
+      itemDef.id === 'yeti_frost_horn' ||
       itemDef.id === 'orc_tooth' ||
       itemDef.id === 'ghoul_claw' ||
-      itemDef.id === 'ancient_bone'
+      itemDef.id === 'ancient_bone' ||
+      itemDef.id === 'ember_wasp_stinger'
     ) {
       const horn = new THREE.Mesh(
         cachedGeo('drop_horn', () => new THREE.ConeGeometry(0.1, 0.42, 7)),
-        itemDef.id === 'minotaur_horn' ? libs.bronzeMetal : libs.boneMat
+        itemDef.id === 'minotaur_horn'
+          ? libs.bronzeMetal
+          : itemDef.id === 'yeti_frost_horn'
+          ? libs.frostRockMat
+          : itemDef.id === 'ember_wasp_stinger'
+          ? acc.infernoGem
+          : libs.boneMat
       );
       horn.rotation.z = Math.PI / 2 - 0.28;
       horn.position.y = 0.14;
-      group.add(horn);
+      itemVisual.add(horn);
+      if (itemDef.id === 'yeti_frost_horn') {
+        const band = new THREE.Mesh(
+          cachedGeo('drop_horn_collar', () => new THREE.TorusGeometry(0.085, 0.018, 5, 10)),
+          libs.silverSteel
+        );
+        band.rotation.y = Math.PI / 2;
+        band.position.set(-0.08, 0.12, 0);
+        itemVisual.add(band);
+      }
     } else if (
       itemDef.id === 'kraken_tentacle' ||
       itemDef.id === 'rat_tail' ||
@@ -3225,7 +4179,7 @@ export function buildLootOrDroppedItemModel(
           ? acc.emeraldGem
           : libs.leatherMat
       );
-      group.add(tendril);
+      itemVisual.add(tendril);
     } else if (itemDef.id === 'spider_silk') {
       const spool = new THREE.Mesh(
         cachedGeo('drop_silk_spool_v2', () => new THREE.TorusGeometry(0.16, 0.058, 7, 14)),
@@ -3239,9 +4193,9 @@ export function buildLootOrDroppedItemModel(
         strand.rotation.z = Math.PI / 2;
         strand.rotation.y = ang;
         strand.position.y = 0.12;
-        group.add(strand);
+        itemVisual.add(strand);
       }
-      group.add(spool);
+      itemVisual.add(spool);
     } else if (itemDef.id === 'spectral_shroud') {
       const clothFold = new THREE.Mesh(
         cachedGeo('drop_shroud_cloth_v2', () =>
@@ -3256,7 +4210,7 @@ export function buildLootOrDroppedItemModel(
         ),
         acc.amethystGem
       );
-      group.add(clothFold);
+      itemVisual.add(clothFold);
     } else if (itemDef.id === 'hydra_scale') {
       const scaleGeo = cachedGeo('drop_hydra_scale_v2', () => createHeraldicShieldGeo(0.24, 0.32, 0.036, 'kite'));
       for (let i = 0; i < 2; i++) {
@@ -3264,7 +4218,7 @@ export function buildLootOrDroppedItemModel(
         sc.rotation.x = -Math.PI / 2 + 0.18;
         sc.rotation.z = i === 0 ? -0.25 : 0.32;
         sc.position.set(i === 0 ? -0.05 : 0.06, 0.07 + i * 0.03, 0);
-        group.add(sc);
+        itemVisual.add(sc);
       }
     } else if (itemDef.id === 'vampire_dust') {
       const mound = new THREE.Mesh(
@@ -3277,12 +4231,74 @@ export function buildLootOrDroppedItemModel(
         acc.rubyGem
       );
       ember.position.y = 0.2;
-      group.add(mound, ember);
+      itemVisual.add(mound, ember);
+    } else if (itemDef.id === 'ironfist_knuckle_trophy') {
+      const cuff = new THREE.Mesh(
+        cachedGeo('drop_knuckle_cuff', () => new THREE.BoxGeometry(0.26, 0.14, 0.18)),
+        libs.darkIron
+      );
+      cuff.position.y = 0.1;
+      const spikeGeo = cachedGeo('drop_knuckle_spike', () => new THREE.ConeGeometry(0.028, 0.1, 5));
+      for (const kx of [-0.09, -0.03, 0.03, 0.09]) {
+        const sp = new THREE.Mesh(spikeGeo, libs.bronzeMetal);
+        sp.position.set(kx, 0.21, 0);
+        itemVisual.add(sp);
+      }
+      itemVisual.add(cuff);
+    } else if (itemDef.id === 'ice_furn_crystal_throne') {
+      const base = new THREE.Mesh(
+        cachedGeo('drop_throne_base', () => new THREE.BoxGeometry(0.28, 0.12, 0.24)),
+        libs.silverSteel
+      );
+      base.position.y = 0.08;
+      const back = new THREE.Mesh(
+        cachedGeo('drop_throne_back', () => new THREE.ConeGeometry(0.16, 0.42, 5)),
+        acc.vortexGem
+      );
+      back.position.set(0, 0.28, -0.08);
+      itemVisual.add(base, back);
+    } else if (itemDef.id === 'ice_furn_frost_hearth') {
+      const bowl = new THREE.Mesh(
+        cachedGeo('drop_hearth_bowl', () => new THREE.CylinderGeometry(0.22, 0.15, 0.14, 8)),
+        libs.frostRockMat
+      );
+      bowl.position.y = 0.09;
+      const flame = new THREE.Mesh(
+        cachedGeo('drop_hearth_core', () => new THREE.OctahedronGeometry(0.11, 0)),
+        acc.vortexGem
+      );
+      flame.position.y = 0.2;
+      itemVisual.add(bowl, flame);
+    } else if (itemDef.id === 'ice_furn_aurora_tapestry') {
+      const bar = new THREE.Mesh(
+        cachedGeo('drop_tapestry_bar', () => new THREE.CylinderGeometry(0.02, 0.02, 0.38, 6)),
+        libs.goldMetal
+      );
+      bar.rotation.z = Math.PI / 2;
+      bar.position.y = 0.28;
+      const cloth = new THREE.Mesh(
+        cachedGeo('drop_tapestry_cloth', () => new THREE.BoxGeometry(0.3, 0.26, 0.04)),
+        acc.sapphireGem
+      );
+      cloth.position.y = 0.16;
+      itemVisual.add(bar, cloth);
+    } else if (itemDef.id === 'ice_furn_glacial_table') {
+      const top = new THREE.Mesh(
+        cachedGeo('drop_table_top', () => new THREE.CylinderGeometry(0.24, 0.24, 0.05, 8)),
+        acc.vortexGem
+      );
+      top.position.y = 0.2;
+      const ped = new THREE.Mesh(
+        cachedGeo('drop_table_ped', () => new THREE.CylinderGeometry(0.06, 0.12, 0.18, 6)),
+        libs.silverSteel
+      );
+      ped.position.y = 0.1;
+      itemVisual.add(top, ped);
     } else {
-      // Remaining embossed medallions & seals (corsair_insignia, ironcrown_seal, etc.)
+      // Remaining embossed medallions & seals (corsair_insignia, ironcrown_seal, cathedral_seal_sigil, sovereign_ice_sigil)
       const disc = new THREE.Mesh(
         cachedGeo('drop_trophy_medallion', () => new THREE.CylinderGeometry(0.2, 0.2, 0.08, 10)),
-        itemDef.id === 'corsair_insignia'
+        itemDef.id === 'corsair_insignia' || itemDef.id === 'cathedral_seal_sigil'
           ? libs.goldMetal
           : itemDef.id === 'ironcrown_seal'
           ? libs.obsidianSteel
@@ -3293,12 +4309,16 @@ export function buildLootOrDroppedItemModel(
         cachedGeo('drop_seal', () => new THREE.OctahedronGeometry(0.08, 0)),
         itemDef.id === 'ironcrown_seal'
           ? acc.rubyGem
+          : itemDef.id === 'cathedral_seal_sigil'
+          ? acc.amethystGem
+          : itemDef.id === 'sovereign_ice_sigil'
+          ? acc.vortexGem
           : isRareItem
           ? acc.amethystGem
           : libs.goldMetal
       );
       jewel.position.y = 0.18;
-      group.add(disc, jewel);
+      itemVisual.add(disc, jewel);
     }
   } else {
     // Monster corpse loot pouch OR player death corpse bag
@@ -3335,35 +4355,28 @@ export function buildLootOrDroppedItemModel(
         libs.boneMat
       );
       skull.position.y = 0.94;
-      group.add(pouch, neck, skull);
+      itemVisual.add(pouch, neck, skull);
     } else {
       const gem = new THREE.Mesh(
         cachedGeo('loot_pouch_gem', () => new THREE.OctahedronGeometry(0.13, 0)),
         hasRare ? acc.amethystGem : acc.legendaryCore
       );
       gem.position.y = hasRare ? 1.02 : 0.94;
-      group.add(pouch, neck, gem);
+      itemVisual.add(pouch, neck, gem);
     }
   }
 
-  // Keep small ground items shadow-free to avoid shadow-map draw-call spikes
-  group.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = false;
-    }
-  });
+  // Apply cached PBR micro-detail (steel scratches, obsidian flakes, brass patina, woven leather) & rarity sheen
+  const pulseMats = applyItemPbrAndRarity(itemVisual, rarity, lowDetail);
+  if (pulseMats.length > 0) {
+    itemVisual.userData.rarityPulseMats = pulseMats;
+  }
+  // Attach subtle shared-geometry floating rune ring & orbiting motes for Epic / Legendary items
+  if (itemDef) {
+    attachRarityAuraToItem(itemVisual, rarity, lowDetail);
+  }
 
-  const hitProxy = new THREE.Mesh(SHARED_LOOT_HIT_GEO, SHARED_LOOT_HIT_MAT);
-  hitProxy.scale.set(1.05, 1.35, 1.05);
-  hitProxy.position.y = 0.675;
-  hitProxy.layers.set(1);
-  hitProxy.userData = {
-    entityType: 'loot',
-    entityId: bagId,
-  };
-  group.add(hitProxy);
-
-  return { group, hitProxy, ring };
+  return itemVisual;
 }
 
 // Re-export createCurvedCapeGeo touch so import stays clean if extended later

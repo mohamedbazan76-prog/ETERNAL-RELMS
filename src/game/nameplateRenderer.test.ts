@@ -4,6 +4,7 @@ import {
   HpDrainTracker,
   computeLabelScale,
   drawNameplateOverlay,
+  drawVocationBadge,
   resolveEntityNameColor,
   resolveFloaterStacks,
   resolveHealthBarPalette,
@@ -26,6 +27,7 @@ function makeMockCtx(): CanvasRenderingContext2D {
     moveTo: noop,
     lineTo: noop,
     quadraticCurveTo: noop,
+    bezierCurveTo: noop,
     arc: noop,
     translate: noop,
     rotate: noop,
@@ -40,6 +42,7 @@ function makeMockCtx(): CanvasRenderingContext2D {
     textAlign: 'left',
     textBaseline: 'middle',
     lineJoin: 'round',
+    lineCap: 'round',
     miterLimit: 2,
     lineWidth: 1,
     fillStyle: '#fff',
@@ -271,5 +274,67 @@ test('resolveFloaterStacks lifts combat numbers above nameplates and stacks mult
   const plateTopY = plate.drawY - plate.barH - (plate.fontSize + 9);
   assert.ok(resolved[0].y < plateTopY, `newest hit should clear nameplate top (${resolved[0].y} < ${plateTopY})`);
   assert.ok(resolved[1].y < resolved[0].y - 16, `older CRIT should stack vertically above newer hit (${resolved[1].y} vs ${resolved[0].y})`);
+});
+
+test('player overhead identity renders all 4 vocation badges, Lv. XX pill text, and exposes no private fields', () => {
+  const renderedTexts: string[] = [];
+  const ctx = makeMockCtx();
+  ctx.fillText = (text: string) => {
+    renderedTexts.push(String(text));
+  };
+
+  const vocations = ['knight', 'paladin', 'druid', 'sorcerer'] as const;
+  for (const voc of vocations) {
+    assert.doesNotThrow(() => drawVocationBadge(ctx, 60, 60, 12, voc));
+  }
+
+  const players: NameplateItem[] = vocations.map((voc, idx) => ({
+    id: `p_${voc}`,
+    kind: idx === 0 ? 'self' : 'player',
+    name: `Hero_${voc}`,
+    vocation: voc,
+    guildTag: idx === 1 ? 'SUN' : undefined,
+    level: 40 + idx * 15,
+    hpRatio: 0.9,
+    displayHpRatio: 0.9,
+    hitFlash: 0,
+    isTarget: false,
+    isHovered: false,
+    isPartyMember: idx === 1,
+    skull: idx === 2 ? 'white' : 'none',
+    screenX: 100 + idx * 70,
+    screenY: 220 + idx * 30,
+    camDist: 18,
+    priority: 0,
+    scale: 1,
+    drawX: 0,
+    drawY: 0,
+    barW: 44,
+    barH: 5,
+    fontSize: 11,
+    alpha: 1,
+    showName: true,
+    showLevel: false,
+    showBar: true,
+  }));
+
+  solveNameplateLayout(players, 390, 844, 18, true);
+  drawNameplateOverlay(ctx, 390, 844, 2, players, [], [], null, 0.5);
+
+  for (const p of players) {
+    assert.equal(p.showName, true, `${p.id} should keep name visible`);
+    assert.equal(p.showLevel, true, `${p.id} should keep level visible`);
+    const keys = Object.keys(p);
+    assert.equal(keys.includes('email'), false);
+    assert.equal(keys.includes('isAdmin'), false);
+    assert.equal(keys.includes('admin'), false);
+    assert.equal(keys.includes('role'), false);
+    assert.ok(
+      renderedTexts.some((t) => t.includes(p.name)) &&
+        renderedTexts.some((t) => t.includes(`Lv. ${p.level}`)),
+      `expected rendered pill text to include "${p.name}" and "Lv. ${p.level}", got: ${renderedTexts.join(' | ')}`
+    );
+  }
+  assert.ok(renderedTexts.some((t) => t.includes('[SUN]')), 'expected guild tag [SUN] to render');
 });
 

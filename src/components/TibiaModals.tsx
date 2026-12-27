@@ -36,6 +36,7 @@ import {
   type WorldLootBag,
 } from '../shared/gameData';
 import { ItemIcon } from './ItemIcon';
+import { useUniversalDrag } from './UniversalDragContext';
 
 // ============================================================================
 // BATTLE LIST PANEL (Nearby Creatures & Adventurers sorted by distance)
@@ -281,7 +282,7 @@ export const BattleListPanel: React.FC<BattleListPanelProps> = React.memo(
                     type="button"
                     data-testid={`battle-row-${monster.id}`}
                     onClick={() => onSelectMonster(monster.id)}
-                    className={`w-full rounded-md border px-2 py-1.5 text-left transition-colors ${
+                    className={`w-full rounded-md border px-2 py-2 text-left transition-colors ${
                       isSelected
                         ? 'border-red-500 bg-[#2a1015]'
                         : 'border-slate-800 bg-[#121925] hover:border-slate-600'
@@ -289,11 +290,16 @@ export const BattleListPanel: React.FC<BattleListPanelProps> = React.memo(
                   >
                     <div className="flex items-center justify-between gap-1 text-[10.5px]">
                       <span className="flex items-center gap-1 truncate font-semibold text-slate-100">
-                        {monster.isBoss && <Crown className="h-3 w-3 shrink-0 text-amber-400" />}
+                        {monster.isBoss && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1 py-px text-[8px] font-bold uppercase text-amber-300 border border-amber-400/40">
+                            <Crown className="h-2.5 w-2.5" />
+                            Boss
+                          </span>
+                        )}
                         <span className="truncate">{monster.name}</span>
                       </span>
                       <span className="shrink-0 font-mono-num text-[9.5px] text-slate-400">
-                        {Math.round(dist)}m
+                        {hpPct}% · {Math.round(dist)}m
                       </span>
                     </div>
                     <div className="mt-1 h-1.5 w-full overflow-hidden rounded-sm bg-black/75">
@@ -361,6 +367,17 @@ export const CorpseLootModal: React.FC<CorpseLootModalProps> = ({
   onTakeAll,
 }) => {
   const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const {
+    dragItem,
+    isLifted,
+    beginMouseDrag,
+    endMouseDrag,
+    startTouchDrag,
+    moveTouchDrag,
+    endTouchDrag,
+    consumeSuppressedClick,
+  } = useUniversalDrag();
+
   React.useEffect(() => {
     if (!bag) return;
     setNowMs(Date.now());
@@ -372,15 +389,18 @@ export const CorpseLootModal: React.FC<CorpseLootModalProps> = ({
   const usedCap = computeCarriedWeight(character);
   const maxCap = getMaxCapacity(character.vocation, character.level);
   const secsLeft = Math.max(0, Math.ceil((bag.expiresAt - nowMs) / 1000));
+  const isDraggingCorpse = dragItem?.source === 'corpse';
 
   return (
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/65 p-4"
+      className={`fixed inset-0 z-[85] flex items-center justify-center p-4 transition-colors ${
+        isDraggingCorpse ? 'pointer-events-none bg-black/25' : 'bg-black/65'
+      }`}
       onClick={onClose}
     >
       <div
         data-testid="corpse-loot-modal"
-        className="w-full max-w-md rounded-2xl border border-[#c5a059]/55 bg-[#101620] p-4 text-[#f0ece2] shadow-2xl space-y-3"
+        className="pointer-events-auto w-full max-w-md rounded-2xl border border-[#c5a059]/55 bg-[#101620] p-4 text-[#f0ece2] shadow-2xl space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
@@ -437,10 +457,34 @@ export const CorpseLootModal: React.FC<CorpseLootModalProps> = ({
             if (!def) return null;
             const totalOz = Math.round((def.weight || 0) * it.qty * 10) / 10;
             const tooHeavy = usedCap + totalOz > maxCap + 0.01;
+            const lifted = isLifted({ source: 'corpse', bagId: bag.id, index: idx });
+            const dragPayload = {
+              source: 'corpse' as const,
+              bagId: bag.id,
+              index: idx,
+              itemId: it.itemId,
+              qty: it.qty,
+            };
             return (
               <div
                 key={`${it.itemId}-${idx}`}
-                className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#151d2b] px-3 py-2"
+                draggable
+                onPointerDown={(e) => e.stopPropagation()}
+                onDragStart={(e) => beginMouseDrag(e, dragPayload)}
+                onDragEnd={endMouseDrag}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  startTouchDrag(e, dragPayload);
+                }}
+                onTouchMove={moveTouchDrag}
+                onTouchEnd={endTouchDrag}
+                onTouchCancel={endTouchDrag}
+                title="Drag to Backpack or tap Take"
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-all cursor-grab active:cursor-grabbing ${
+                  lifted
+                    ? 'opacity-30 grayscale border-dashed border-amber-300/70 bg-[#101622]'
+                    : 'border-slate-700/80 bg-[#151d2b]'
+                }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <ItemIcon itemId={it.itemId} size={28} />
@@ -460,7 +504,10 @@ export const CorpseLootModal: React.FC<CorpseLootModalProps> = ({
                   type="button"
                   disabled={tooHeavy}
                   data-testid={`corpse-take-item-${idx}`}
-                  onClick={() => onTakeItem(bag.id, idx)}
+                  onClick={() => {
+                    if (consumeSuppressedClick()) return;
+                    onTakeItem(bag.id, idx);
+                  }}
                   className="min-h-[36px] rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white disabled:bg-slate-700 disabled:text-slate-400"
                 >
                   {tooHeavy ? 'Too Heavy' : 'Take'}

@@ -1,18 +1,14 @@
 import React, { useState } from 'react';
 import { ChevronRight, Compass, Expand, Lock, MapPin, Skull, Sparkles, Swords } from 'lucide-react';
-import { ITEMS, RARITY_COLORS } from '../shared/gameData';
+import { ITEMS, type ItemDef, type MonsterTemplate } from '../shared/gameData';
 import {
   CATHEDRAL_FLOOR_STAGES,
   CATHEDRAL_SUMMARY_DATA,
   IRONFIST_SUBZONES,
   IRONFIST_SUMMARY_DATA,
-  formatItemStatTokens,
-  formatVocationsLabel,
-  getItemObtainability,
   getMonsterCombatProfile,
 } from '../shared/portalCatalog';
 import { getBreadcrumbTrail } from '../shared/portalShowcase';
-import { ItemIcon } from '../components/ItemIcon';
 import { MonsterPortrait } from '../components/MonsterPortrait';
 import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
 import {
@@ -21,6 +17,8 @@ import {
   SurfaceCampMapPlateSvg,
 } from './PortalArtwork';
 import { MediaLightbox } from './MediaLightbox';
+import { ItemInspectModal, ItemShowcaseCard } from './ItemPreview3D';
+import { MonsterInspectModal, MonsterShowcaseCard } from './MonsterPreview3D';
 
 interface LocationPageProps {
   onNavigate: (path: string) => void;
@@ -49,6 +47,8 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
   const { entry, seals, passages, chests, npcs, monsters, items, quests } =
     CATHEDRAL_SUMMARY_DATA;
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
+  const [inspectedMonster, setInspectedMonster] = useState<MonsterTemplate | null>(null);
   const breadcrumbs = getBreadcrumbTrail('/locations/forgotten-cathedral');
 
   const openCathedralLightbox = (assetId: string) => {
@@ -301,35 +301,15 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
             </button>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {monsters.map((m) => {
-              const profile = getMonsterCombatProfile(m);
-              return (
-                <article
-                  key={m.id}
-                  className="rounded-xl er-surface p-4 flex items-start gap-3.5"
-                >
-                  <MonsterPortrait monsterId={m.id} size={64} />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-base font-bold text-[#fff7e6] truncate">
-                        {m.name}
-                      </h3>
-                      {m.isBoss && (
-                        <span className="text-[11px] font-semibold text-rose-300 shrink-0">Boss</span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#cbbda4] font-mono-num">
-                      Lv.{m.level} · {profile.style} ({profile.rangeMeters}m)
-                      {m.inflictsCondition ? ` · ${m.inflictsCondition}` : ''}
-                    </p>
-                    <p className="text-xs text-slate-400 font-mono-num">
-                      {m.maxHp.toLocaleString()} HP · {m.xpReward.toLocaleString()} XP · {m.attackMin}–{m.attackMax} dmg
-                    </p>
-                  </div>
-                </article>
-              );
-            })}
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {monsters.map((m) => (
+              <MonsterShowcaseCard
+                key={m.id}
+                monster={m}
+                onInspect={setInspectedMonster}
+                compact
+              />
+            ))}
           </div>
         </section>
 
@@ -351,43 +331,14 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
             </button>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((it) => {
-              const tokens = formatItemStatTokens(it);
-              const obt = getItemObtainability(it.id);
-              const color = RARITY_COLORS[it.rarity] || '#e2e8f0';
-              return (
-                <article
-                  key={it.id}
-                  className="rounded-xl er-surface p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
-                      <ItemIcon itemId={it.id} size={38} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-base font-bold truncate" style={{ color }}>
-                        {it.name}
-                      </h3>
-                      <p className="text-xs text-slate-400 capitalize">
-                        {it.rarity} · {formatVocationsLabel(it.allowedVocations)}
-                        {it.minLevel ? ` · Lv.${it.minLevel}+` : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-xs text-[#b9b2a4] leading-relaxed">{it.description}</p>
-                  <div className="border-t border-slate-800/80 pt-2 space-y-1 text-xs">
-                    {tokens.length > 0 && (
-                      <div className="font-mono-num text-[#f6d365]">{tokens.join(' · ')}</div>
-                    )}
-                    <div className="flex items-center gap-1.5 text-[11px] text-amber-200/90">
-                      <Lock className="h-3 w-3 shrink-0" />
-                      <span>{obt.mode} (Not sold in NPC shops)</span>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((it) => (
+              <ItemShowcaseCard
+                key={it.id}
+                item={it}
+                onInspect={(selected) => setInspectedItem(selected)}
+              />
+            ))}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -460,6 +411,18 @@ export const ForgottenCathedralPage: React.FC<LocationPageProps> = ({
         onClose={() => setLightboxIndex(null)}
         onNavigate={onNavigate}
       />
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
+      <MonsterInspectModal
+        monster={inspectedMonster}
+        onClose={() => setInspectedMonster(null)}
+        onNavigate={onNavigate}
+        onInspectItem={(it) => setInspectedItem(it)}
+      />
     </div>
   );
 };
@@ -481,6 +444,8 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
   } = IRONFIST_SUMMARY_DATA;
 
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
+  const [inspectedMonster, setInspectedMonster] = useState<MonsterTemplate | null>(null);
   const breadcrumbs = getBreadcrumbTrail('/locations/ironfist-camp');
 
   const screenshots = [
@@ -721,34 +686,15 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
               </button>
             </div>
 
-            <div className="lg:col-span-7 grid gap-3.5 sm:grid-cols-2 content-start">
-              {monsters.map((m) => {
-                const profile = getMonsterCombatProfile(m);
-                return (
-                  <article
-                    key={m.id}
-                    className="rounded-xl er-surface p-4 flex items-start gap-3"
-                  >
-                    <MonsterPortrait monsterId={m.id} size={58} />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-display text-sm font-bold text-[#fff7e6] truncate">
-                          {m.name}
-                        </h3>
-                        {m.isBoss && (
-                          <span className="text-[11px] font-semibold text-rose-300 shrink-0">Boss</span>
-                        )}
-                      </div>
-                      <p className="text-xs text-[#cbbda4] font-mono-num">
-                        Lv.{m.level} · {profile.style} ({profile.rangeMeters}m)
-                      </p>
-                      <p className="text-[11px] text-slate-400 font-mono-num">
-                        {m.maxHp.toLocaleString()} HP · {m.xpReward.toLocaleString()} XP · {m.attackMin}–{m.attackMax} dmg
-                      </p>
-                    </div>
-                  </article>
-                );
-              })}
+            <div className="lg:col-span-7 grid gap-4 sm:grid-cols-2 content-start">
+              {monsters.map((m) => (
+                <MonsterShowcaseCard
+                  key={m.id}
+                  monster={m}
+                  onInspect={setInspectedMonster}
+                  compact
+                />
+              ))}
             </div>
           </div>
         </section>
@@ -771,43 +717,14 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
             </button>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((it) => {
-              const tokens = formatItemStatTokens(it);
-              const obt = getItemObtainability(it.id);
-              const color = RARITY_COLORS[it.rarity] || '#e2e8f0';
-              return (
-                <article
-                  key={it.id}
-                  className="rounded-xl er-surface p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
-                      <ItemIcon itemId={it.id} size={38} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-base font-bold truncate" style={{ color }}>
-                        {it.name}
-                      </h3>
-                      <p className="text-xs text-slate-400 capitalize">
-                        {it.rarity} · {formatVocationsLabel(it.allowedVocations)}
-                        {it.minLevel ? ` · Lv.${it.minLevel}+` : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-xs text-[#b9b2a4] leading-relaxed">{it.description}</p>
-                  <div className="border-t border-slate-800/80 pt-2 space-y-1 text-xs">
-                    {tokens.length > 0 && (
-                      <div className="font-mono-num text-[#f6d365]">{tokens.join(' · ')}</div>
-                    )}
-                    <div className="flex items-center gap-1.5 text-[11px] text-amber-200/90">
-                      <Swords className="h-3 w-3 shrink-0" />
-                      <span>{obt.mode} (Not sold by merchants)</span>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((it) => (
+              <ItemShowcaseCard
+                key={it.id}
+                item={it}
+                onInspect={(selected) => setInspectedItem(selected)}
+              />
+            ))}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -898,6 +815,18 @@ export const IronfistCampPage: React.FC<LocationPageProps> = ({
         onChangeIndex={(idx) => setLightboxIndex(idx)}
         onClose={() => setLightboxIndex(null)}
         onNavigate={onNavigate}
+      />
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
+      <MonsterInspectModal
+        monster={inspectedMonster}
+        onClose={() => setInspectedMonster(null)}
+        onNavigate={onNavigate}
+        onInspectItem={(it) => setInspectedItem(it)}
       />
     </div>
   );

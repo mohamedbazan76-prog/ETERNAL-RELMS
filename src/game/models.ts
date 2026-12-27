@@ -43,8 +43,12 @@ import {
   attachEquipmentHeadgear,
   attachEquipmentOffhand,
   attachEquipmentWeapon,
+  buildItemModel,
   buildLootOrDroppedItemModel,
+  ITEM_RARITY_COLOR,
+  type ItemModelOptions,
 } from './equipmentModels';
+export { buildItemModel, ITEM_RARITY_COLOR, type ItemModelOptions };
 import { isRedesigned8MonsterId } from './monsterTextures';
 import {
   buildRedesigned8Monster,
@@ -3150,7 +3154,7 @@ export function createLootBagModel(
   hasRare = false,
   droppedItemId?: string,
   isPlayerCorpse = false
-): { group: THREE.Group; hitProxy: THREE.Mesh; ring: THREE.Mesh } {
+) {
   return buildLootOrDroppedItemModel(libs, bagId, hasRare, droppedItemId, isPlayerCorpse);
 }
 

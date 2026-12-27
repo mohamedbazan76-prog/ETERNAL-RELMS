@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStarterCharacter, type EquipSlot } from './gameData.ts';
+import { createStarterCharacter, ITEMS, type EquipSlot } from './gameData.ts';
 import {
   addItemToList,
   canFitItemsInList,
+  checkEquipWeightCapacity,
   equipBackpackItem,
+  isHotbarAssignableItem,
   moveBackpackSlot,
+  moveDepotSlot,
   splitBackpackStack,
   unequipEquipmentSlot,
 } from './inventoryOps.ts';
@@ -177,3 +180,117 @@ test('unequipEquipmentSlot blocks removing backpack when over 12 base slots and 
   assert.equal(paladin.equipment.ammo, 'arrows');
   assert.ok(paladin.ammoCount > 0);
 });
+
+test('equipBackpackItem validates targetSlot, non-equippables, and weight capacity', () => {
+  const genId = makeIdGen();
+  const char = createStarterCharacter('hero_6', 'Talia', 'knight');
+  char.level = 10;
+  const equipUids: Partial<Record<EquipSlot, string>> = {};
+  char.backpack = [
+    { uid: 'helm_x', itemId: 'iron_helmet', qty: 1 },
+    { uid: 'pot_x', itemId: 'health_potion', qty: 1 },
+  ];
+
+  // Wrong target slot rejected clearly
+  const wrongSlot = equipBackpackItem(char, {
+    backpackIdx: 0,
+    equipUids,
+    genId,
+    targetSlot: 'armor',
+  });
+  assert.equal(wrongSlot.changed, false);
+  assert.match(wrongSlot.messages[0], /cannot be equipped in the armor slot/i);
+  assert.notEqual(char.equipment.armor, 'iron_helmet');
+
+  // Non-equippable item rejected clearly
+  const nonEquip = equipBackpackItem(char, {
+    backpackIdx: 1,
+    equipUids,
+    genId,
+    targetSlot: 'head',
+  });
+  assert.equal(nonEquip.changed, false);
+  assert.match(nonEquip.messages[0], /cannot be equipped/i);
+
+  // Matching targetSlot succeeds
+  const rightSlot = equipBackpackItem(char, {
+    backpackIdx: 0,
+    equipUids,
+    genId,
+    targetSlot: 'head',
+  });
+  assert.equal(rightSlot.changed, true);
+  assert.equal(char.equipment.head, 'iron_helmet');
+
+  // Positive extra weight exceeding capacity is rejected
+  const overCap = checkEquipWeightCapacity(char, 99999);
+  assert.equal(overCap.ok, false);
+  assert.match(overCap.reason || '', /Not enough capacity/i);
+});
+
+test('unequipEquipmentSlot returns clear full-backpack rejection message', () => {
+  const genId = makeIdGen();
+  const char = createStarterCharacter('hero_7', 'Dorian', 'knight');
+  const equipUids: Partial<Record<EquipSlot, string>> = {};
+  char.backpack = [];
+  for (let i = 0; i < 16; i++) {
+    char.backpack.push({ uid: `f_${i}`, itemId: 'iron_helmet', qty: 1 });
+  }
+  const res = unequipEquipmentSlot(char, { slotName: 'head', equipUids, genId });
+  assert.equal(res.changed, false);
+  assert.equal(res.messages[0], 'Not enough room in Backpack!');
+  assert.ok(char.equipment.head);
+});
+
+test('moveDepotSlot reorders, swaps, merges stacks up to maxStack, and enforces 40-slot bounds', () => {
+  const char = createStarterCharacter('hero_8', 'Nadia', 'druid');
+  char.depot = [
+    { uid: 'd1', itemId: 'mana_potion', qty: 65 },
+    { uid: 'd2', itemId: 'iron_helmet', qty: 1 },
+    { uid: 'd3', itemId: 'mana_potion', qty: 55 },
+  ];
+
+  // Merge d1 into d3 (capped at 100, leaves 20 in d1)
+  const mergeRes = moveDepotSlot(char, { fromUid: 'd1', toUid: 'd3' });
+  assert.equal(mergeRes.changed, true);
+  assert.deepEqual(char.depot, [
+    { uid: 'd1', itemId: 'mana_potion', qty: 20 },
+    { uid: 'd2', itemId: 'iron_helmet', qty: 1 },
+    { uid: 'd3', itemId: 'mana_potion', qty: 100 },
+  ]);
+
+  // Swap d2 with d1
+  const swapRes = moveDepotSlot(char, { fromUid: 'd2', toUid: 'd1' });
+  assert.equal(swapRes.changed, true);
+  assert.deepEqual(
+    char.depot.map((s) => s.uid),
+    ['d2', 'd1', 'd3']
+  );
+
+  // Move to trailing index moves to end; out-of-range index >= 40 ignored
+  const moveEnd = moveDepotSlot(char, { fromUid: 'd2', toIndex: 15 });
+  assert.equal(moveEnd.changed, true);
+  assert.deepEqual(
+    char.depot.map((s) => s.uid),
+    ['d1', 'd3', 'd2']
+  );
+  const outOfRange = moveDepotSlot(char, { fromUid: 'd1', toIndex: 40 });
+  assert.equal(outOfRange.changed, false);
+});
+
+test('isHotbarAssignableItem allows potions, foods, and tools while excluding gear and trophies', () => {
+  assert.equal(isHotbarAssignableItem(ITEMS.health_potion), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.supreme_mana_potion), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.ham), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.bread), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.shovel), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.rope), true);
+  assert.equal(isHotbarAssignableItem(ITEMS.fishing_rod), true);
+
+  assert.equal(isHotbarAssignableItem(ITEMS.iron_helmet), false);
+  assert.equal(isHotbarAssignableItem(ITEMS.dragonhide_backpack), false);
+  assert.equal(isHotbarAssignableItem(ITEMS.scarab_gem), false);
+  assert.equal(isHotbarAssignableItem(ITEMS.arrows), false);
+  assert.equal(isHotbarAssignableItem(undefined), false);
+});
+

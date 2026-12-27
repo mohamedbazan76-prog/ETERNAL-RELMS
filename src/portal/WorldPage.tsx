@@ -618,12 +618,19 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
               {summary?.worldName || 'Eldoria'}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
-            <div className="text-xs text-slate-400">PvP Ruleset</div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/pvp')}
+            className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5 text-left transition-colors hover:border-[#c5a059]/60"
+          >
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>PvP Ruleset</span>
+              <span className="text-[#c5a059]">Guide</span>
+            </div>
             <div className="mt-0.5 font-display text-lg font-bold text-[#fff7e6]">
               {summary?.pvpMode || 'Open PvP'}
             </div>
-          </div>
+          </button>
           <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-3.5">
             <div className="text-xs text-slate-400">Experience / Loot</div>
             <div className="mt-0.5 font-mono-num text-lg font-bold text-emerald-300">

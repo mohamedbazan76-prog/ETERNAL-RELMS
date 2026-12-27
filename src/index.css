@@ -118,6 +118,34 @@
   background-color: rgba(34, 29, 20, 0.94);
 }
 
+@keyframes er-item-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes er-item-aura {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.04);
+  }
+}
+
+.er-item-float {
+  animation: er-item-float 4.2s ease-in-out infinite;
+}
+
+.er-item-aura {
+  animation: er-item-aura 3.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html.website-mode {
     scroll-behavior: auto;
@@ -127,6 +155,11 @@
   .er-surface-interactive:hover {
     transition: none;
     transform: none;
+  }
+
+  .er-item-float,
+  .er-item-aura {
+    animation: none;
   }
 }
 

@@ -104,6 +104,13 @@ import {
 import { isPremiumActive } from './src/shared/housingPremium.ts';
 import { getShopRejectionReason } from './src/shared/shopPolicy.ts';
 import {
+  computePlayerCombatStats,
+  computeTieredMonsterPower,
+  getMonsterCombatProfile,
+  resolveIncomingDamageOnPlayer,
+  resolvePlayerAttackOnMonster,
+} from './src/shared/tibiaCombat.ts';
+import {
   SKILL_RATE_LIMITS,
   checkSkillTrainRateLimit,
   formatSkillBonusLabel,
@@ -115,6 +122,7 @@ import {
   canFitItemsInList,
   equipBackpackItem,
   moveBackpackSlot,
+  moveDepotSlot,
   splitBackpackStack,
   unequipEquipmentSlot,
 } from './src/shared/inventoryOps.ts';
@@ -578,11 +586,22 @@ function loadWorldStateSync() {
           }
           const totalBagGold = Math.max(0, Math.floor(Number(bag.gold) || 0));
           if (totalBagGold <= 0 && validItems.length === 0) continue;
+          const isPersistedDrop =
+            validItems.length === 1 &&
+            totalBagGold === 0 &&
+            (Boolean(bag.isDroppedItem) || Boolean(bag.droppedItemId) || bag.id.startsWith('drop_'));
+          const resolvedDroppedItemId = isPersistedDrop
+            ? bag.droppedItemId && ITEMS[bag.droppedItemId]
+              ? bag.droppedItemId
+              : validItems[0].itemId
+            : bag.droppedItemId;
           lootBags.set(bag.id, {
             ...bag,
             gold: totalBagGold,
             floor: normalizeFloor((bag as WorldLootBag).floor),
             items: validItems,
+            isDroppedItem: isPersistedDrop ? true : bag.isDroppedItem,
+            droppedItemId: resolvedDroppedItemId,
             hasRare: validItems.some((it) => isHighRarity(ITEMS[it.itemId]?.rarity)),
           });
         }
@@ -1471,6 +1490,8 @@ function initMonsters() {
     const id = `mob-${idx + 1}`;
     const isNocturnal = Boolean(sp.nocturnalOnly);
     const startHidden = isNocturnal && !initialNocturnalActive;
+    const tierPow = computeTieredMonsterPower(tpl);
+    const scaledMaxHp = Math.max(tpl.maxHp, Math.round(tpl.maxHp * tierPow.hpMult));
     const mob: ServerMonster = {
       id,
       templateId: sp.templateId,
@@ -1480,8 +1501,8 @@ function initMonsters() {
       x: safePos.x,
       z: safePos.z,
       rotY: Math.random() * Math.PI * 2,
-      hp: startHidden ? 0 : tpl.maxHp,
-      maxHp: tpl.maxHp,
+      hp: startHidden ? 0 : scaledMaxHp,
+      maxHp: scaledMaxHp,
       state: startHidden ? 'dead' : 'idle',
       targetPlayerId: null,
       lastAttackAt: 0,
@@ -3014,16 +3035,50 @@ function applyDamageToPlayer(
   }
 
   const pvpScaledRaw = meta?.attackerPlayer ? rawDmg * PVP_CONFIG.pvpDamageScale : rawDmg;
-  const def = meta?.bypassArmor ? 0 : getPlayerDefense(victim);
-  const dmg = meta?.bypassArmor
-    ? Math.max(1, Math.round(pvpScaledRaw))
-    : Math.max(1, Math.round(pvpScaledRaw - def * 0.42 + randRange(-2, 3)));
-  const hasShield = Boolean(victim.char.equipment.shield);
-  const shieldDef = victim.char.equipment.shield ? (ITEMS[victim.char.equipment.shield]?.defense ?? 0) : 0;
-  const blocked = !meta?.bypassArmor && hasShield && element === 'physical' && Math.random() < Math.min(0.45, 0.16 + shieldDef * 0.007);
+  const victimStats = computePlayerCombatStats(victim.char);
+  const attackerHitChance = meta?.attackerTemplateId && MONSTER_TEMPLATES[meta.attackerTemplateId]
+    ? getMonsterCombatProfile(meta.attackerTemplateId, MONSTER_TEMPLATES[meta.attackerTemplateId]).hitChance
+    : meta?.attackerPlayer
+    ? computePlayerCombatStats(meta.attackerPlayer.char).hitChance
+    : undefined;
+  const resolvedIncoming = resolveIncomingDamageOnPlayer({
+    rawDamage: pvpScaledRaw,
+    element,
+    defender: victimStats,
+    attackerHitChance: meta?.spellId ? undefined : attackerHitChance,
+    isCrit: meta?.isCrit,
+    bypassArmor: meta?.bypassArmor,
+  });
   if (!meta?.bypassArmor) {
     advanceSkill(victim, 'shielding', 1);
   }
+  if (resolvedIncoming.isMiss) {
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind: 'hit',
+      floor: victim.floor,
+      fromX,
+      fromZ,
+      toX: victim.x,
+      toZ: victim.z,
+      element,
+      amount: 0,
+      text: 'MISS',
+      targetId: victim.id,
+      combatSource: meta?.attackerPlayer ? 'player_hit' : 'monster_hit',
+      attackerTemplateId: meta?.attackerTemplateId,
+      weaponCategory: meta?.weaponCategory,
+      isCrit: false,
+      blocked: false,
+      armorTier: getArmorAudioTier(victim),
+      spellId: meta?.spellId,
+      isKill: false,
+    });
+    return;
+  }
+  const dmg = resolvedIncoming.finalDamage;
+  const blocked = resolvedIncoming.blocked || resolvedIncoming.parried;
+  const incomingTag = resolvedIncoming.combatTag;
 
   let effectiveDmg = dmg;
   if (!meta?.bypassArmor && victim.ironStanceUntil > now) {
@@ -3078,8 +3133,9 @@ function applyDamageToPlayer(
     combatSource: meta?.attackerPlayer ? 'player_hit' : 'monster_hit',
     attackerTemplateId: meta?.attackerTemplateId,
     weaponCategory: meta?.weaponCategory,
-    isCrit: meta?.isCrit,
+    isCrit: resolvedIncoming.isCrit,
     blocked,
+    text: incomingTag || undefined,
     armorTier: getArmorAudioTier(victim),
     spellId: meta?.spellId,
     isKill: victim.char.hp <= 0,
@@ -3111,15 +3167,67 @@ function applyDamageToMonster(
   dmg: number,
   element: CombatEffectEvent['element'],
   kind: CombatEffectEvent['kind'] = 'hit',
-  meta?: { weaponCategory?: CombatEffectEvent['weaponCategory']; isCrit?: boolean; spellId?: string }
+  meta?: {
+    weaponCategory?: CombatEffectEvent['weaponCategory'];
+    isCrit?: boolean;
+    spellId?: string;
+    hitChance?: number;
+    critChance?: number;
+    critMultiplier?: number;
+    skipMissCheck?: boolean;
+  }
 ) {
   if (m.state === 'dead' || m.floor !== attacker.floor) return;
-  const finalDmg = Math.max(1, Math.round(dmg));
-  m.hp = Math.max(0, m.hp - finalDmg);
+  const tpl = MONSTER_TEMPLATES[m.templateId];
+  const mProfile = tpl
+    ? getMonsterCombatProfile(m.templateId, tpl)
+    : {
+        defense: 2,
+        armor: 0,
+        blockChance: 0.02,
+        hitChance: 0.85,
+        critChance: 0.05,
+        resistances: { physical: 0, fire: 0, ice: 0, energy: 0, earth: 0, death: 0, holy: 0, heal: 0 },
+      };
+  const resolved = resolvePlayerAttackOnMonster({
+    rawDamage: dmg,
+    element,
+    monster: mProfile,
+    attackerHitChance: meta?.hitChance,
+    attackerCritChance: meta?.isCrit ? 1 : (meta?.critChance ?? 0),
+    critMultiplier: meta?.isCrit ? 1.0 : meta?.critMultiplier,
+    skipMissCheck: meta?.skipMissCheck ?? Boolean(meta?.spellId),
+  });
   if (!m.targetPlayerId) {
     m.targetPlayerId = attacker.id;
     m.state = 'chase';
   }
+  if (resolved.isMiss) {
+    pendingEffects.push({
+      id: nextId('fx'),
+      kind,
+      floor: m.floor,
+      fromX: attacker.x,
+      fromZ: attacker.z,
+      toX: m.x,
+      toZ: m.z,
+      element,
+      amount: 0,
+      text: 'MISS',
+      targetId: m.id,
+      combatSource: 'player_hit',
+      weaponCategory: meta?.weaponCategory,
+      attackerTemplateId: m.templateId,
+      isCrit: false,
+      blocked: false,
+      spellId: meta?.spellId,
+      isKill: false,
+    });
+    return;
+  }
+  const finalDmg = resolved.finalDamage;
+  const finalIsCrit = Boolean(meta?.isCrit) || resolved.isCrit;
+  m.hp = Math.max(0, m.hp - finalDmg);
   if (attacker.sacredWardUntil > Date.now() && attacker.char.hp < attacker.char.maxHp) {
     const steal = Math.max(2, Math.round(finalDmg * 0.08));
     attacker.char.hp = Math.min(attacker.char.maxHp, attacker.char.hp + steal);
@@ -3136,11 +3244,13 @@ function applyDamageToMonster(
     toZ: m.z,
     element,
     amount: finalDmg,
+    text: resolved.combatTag || undefined,
     targetId: m.id,
     combatSource: 'player_hit',
     weaponCategory: meta?.weaponCategory,
     attackerTemplateId: m.templateId,
-    isCrit: meta?.isCrit,
+    isCrit: finalIsCrit,
+    blocked: resolved.blocked,
     spellId: meta?.spellId,
     isKill,
   });
@@ -4263,10 +4373,10 @@ function serverTick() {
           postDist <= wStats.range + 0.35 &&
           postLos
         ) {
-          const skillLvl = p.char.skills[wStats.skillKey]?.level ?? 10;
-          const roll = randRange(0.82, 1.2);
-          const isCrit = roll >= 1.14;
-          const baseDmg = (wStats.attack * 0.95 + skillLvl * 1.15 + p.char.level * 0.85) * roll;
+          const pCombat = computePlayerCombatStats(p.char);
+          const rolledAtk = randRange(pCombat.attackMin, pCombat.attackMax);
+          const isCrit = Math.random() < pCombat.critChance;
+          const baseDmg = isCrit ? rolledAtk * pCombat.critMultiplier : rolledAtk;
 
           if (targetMonster && !isInSafeZone(p.x, p.z, p.floor)) {
             p.lastAttackAt = now;
@@ -4312,6 +4422,10 @@ function serverTick() {
             applyDamageToMonster(targetMonster, p, baseDmg, wStats.element, fxKind, {
               weaponCategory: wStats.weaponCategory,
               isCrit,
+              hitChance: pCombat.hitChance,
+              critChance: 0,
+              critMultiplier: 1.0,
+              skipMissCheck: false,
             });
             p.dirtySync = true;
           } else if (targetPlayer) {
@@ -4613,7 +4727,11 @@ function serverTick() {
         m.chasePath = [];
         if (now - m.lastAttackAt >= tpl.attackIntervalMs) {
           m.lastAttackAt = now;
-          const dmg = randRange(tpl.attackMin, tpl.attackMax);
+          const mTierPow = computeTieredMonsterPower(tpl);
+          const mProf = getMonsterCombatProfile(m.templateId, tpl);
+          const rawMonDmg = randRange(tpl.attackMin, tpl.attackMax) * mTierPow.dmgMult;
+          const monIsCrit = Math.random() < mProf.critChance;
+          const dmg = monIsCrit ? rawMonDmg * 1.28 : rawMonDmg;
           const elem =
             m.templateId === 'dragon_hatchling' ||
             m.templateId === 'shadow_demon' ||
@@ -4659,7 +4777,7 @@ function serverTick() {
               : 'physical';
           applyDamageToPlayer(target, dmg, tpl.name, elem, m.x, m.z, {
             attackerTemplateId: m.templateId,
-            isCrit: dmg >= tpl.attackMax * 0.94,
+            isCrit: monIsCrit,
           });
 
           // Boss cleave / burst to other nearby players on same floor
@@ -6571,12 +6689,17 @@ export class ErrorOverlay {}
               }
             }
             p.dirtySync = true;
-          } else if (def.slot) {
+          } else if (def.slot || msg.type === 'equip_item') {
             const equipUids = getOrInitEquipUids(p.id, p.char);
+            const rawTargetSlot =
+              msg.type === 'equip_item' && typeof msg.targetSlot === 'string'
+                ? (msg.targetSlot as EquipSlot)
+                : undefined;
             const result = equipBackpackItem(p.char, {
               backpackIdx: idx,
               equipUids,
               genId: nextId,
+              targetSlot: rawTargetSlot,
             });
             for (const m of result.messages) {
               sendSystemMessage(p, m, 'system');
@@ -7760,6 +7883,37 @@ export class ErrorOverlay {}
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
           scheduleWorldPersist();
+          break;
+        }
+
+        case 'move_depot_slot': {
+          const keeper = resolveNpcById('npc-depot');
+          const solisKeeper = resolveNpcById('npc-solis-depot');
+          const aetherKeeper = resolveNpcById('npc-aether-depot');
+          const egyptKeeper = resolveNpcById('npc-egypt-depot');
+          const frozenKeeper = resolveNpcById('npc-frozen-depot');
+          const nearKeeper =
+            (keeper && keeper.floor === p.floor && Math.hypot(keeper.x - p.x, keeper.z - p.z) <= 7.5) ||
+            (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
+            (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
+            (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
+          if (!nearKeeper) {
+            sendSystemMessage(p, 'Visit a Vaultkeeper to organize your Depot.', 'system');
+            return;
+          }
+          const fromUid = typeof msg.fromUid === 'string' ? msg.fromUid : '';
+          const toUid = typeof msg.toUid === 'string' ? msg.toUid : undefined;
+          const toIndex = msg.toIndex !== undefined ? Number(msg.toIndex) : undefined;
+          const result = moveDepotSlot(p.char, { fromUid, toUid, toIndex });
+          for (const m of result.messages) {
+            sendSystemMessage(p, m, 'system');
+          }
+          if (result.changed) {
+            p.dirtySync = true;
+            savedSessions.set(p.id, cloneCharacterData(p.char));
+            scheduleWorldPersist();
+          }
           break;
         }
 

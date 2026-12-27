@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Menu,
@@ -23,6 +23,7 @@ export interface PortalNavProps {
 }
 
 const COMMUNITY_LINKS = [
+  { path: '/pvp', label: 'PvP Rules & Arena' },
   { path: '/characters', label: 'Characters' },
   { path: '/highscores', label: 'Highscores' },
   { path: '/guilds', label: 'Guilds' },
@@ -53,6 +54,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'community' | 'library' | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const navRef = useRef<HTMLElement | null>(null);
 
   const isCommunityActive = COMMUNITY_LINKS.some(
     (l) => currentPath === l.path || currentPath.startsWith(`${l.path}/`)
@@ -67,6 +69,11 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   }, [currentPath]);
 
   useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenu(null);
@@ -80,8 +87,12 @@ export const PortalShell: React.FC<PortalNavProps> = ({
         setSearchOpen(true);
       }
     };
+    window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   const go = (path: string) => {
@@ -106,6 +117,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
 
           {/* Zone 2: Concise Single-Line Navigation Links */}
           <nav
+            ref={navRef}
             aria-label="Primary Navigation"
             className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#cbbda4]"
           >
@@ -323,6 +335,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               {[
                 { path: '/', label: 'Home' },
                 { path: '/news', label: 'News' },
+                { path: '/pvp', label: 'PvP Rules & Arena' },
                 { path: '/highscores', label: 'Highscores' },
                 { path: '/characters', label: 'Characters' },
                 { path: '/guilds', label: 'Guilds' },
@@ -463,6 +476,11 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                 <li>
                   <button type="button" onClick={() => go('/news')} className="hover:text-[#f6d365]">
                     News &amp; Chronicles
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => go('/pvp')} className="hover:text-[#f6d365]">
+                    PvP Rules &amp; Arena
                   </button>
                 </li>
                 <li>

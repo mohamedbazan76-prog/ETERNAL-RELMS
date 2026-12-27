@@ -20,8 +20,10 @@ import type {
   PaymentOrder,
   PaymentTransaction,
 } from '../shared/commercialSystems';
+import { ITEMS, type ItemDef } from '../shared/gameData';
 import { portalApi } from '../services/portalApi';
 import { formatDateTime, PageBannerHeader } from './portalHelpers';
+import { ItemInspectModal, ItemPreviewImage } from './ItemPreview3D';
 
 interface StorePageProps {
   account: PublicAccount | null;
@@ -340,20 +342,23 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
             return (
               <div
                 key={c.id}
-                className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b1018] p-4 space-y-3"
+                className="flex flex-col justify-between rounded-xl border border-[#c5a059]/35 bg-gradient-to-b from-[#111724] via-[#0c111b] to-[#080b11] p-5 space-y-4 transition-colors hover:border-[#f6d365]/70"
               >
-                <div>
-                  <span className="inline-block rounded-full border border-[#c5a059]/30 bg-[#c5a059]/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#f6d365]">
+                <div className="space-y-3">
+                  <div className="flex h-20 items-center justify-center rounded-lg border border-slate-800/80 bg-[#080b11]">
+                    <Crown className="h-9 w-9 text-[#f6d365] drop-shadow-[0_0_12px_rgba(246,211,101,0.35)]" />
+                  </div>
+                  <div className="text-[11px] font-semibold tracking-wide text-[#c5a059]">
                     {c.previewBadge}
-                  </span>
-                  <h4 className="mt-2 font-bold text-white text-sm">{c.name}</h4>
-                  <p className="mt-1 text-xs text-[#a8a092]">{c.description}</p>
+                  </div>
+                  <h4 className="font-display font-bold text-white text-base">{c.name}</h4>
+                  <p className="text-xs leading-relaxed text-[#b9b2a4]">{c.description}</p>
                 </div>
                 <button
                   type="button"
                   disabled={busy || owned || !account}
                   onClick={() => handleBuyCosmetic(c.id)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#151c29] py-2 text-xs font-bold text-[#f6d365] hover:border-[#c5a059]/60 disabled:opacity-55"
+                  className="w-full min-h-[40px] rounded-lg border border-[#c5a059]/40 bg-[#151c29] py-2 text-xs font-bold text-[#f6d365] hover:border-[#f6d365] disabled:opacity-55"
                 >
                   {owned ? 'Owned' : `${c.priceGold.toLocaleString()} gold`}
                 </button>
@@ -639,6 +644,7 @@ export const MarketAndHubPage: React.FC<{
   const [priceGold, setPriceGold] = useState(250);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
 
   useEffect(() => {
     if (!selectedCharId && characters.length > 0) setSelectedCharId(characters[0].id);
@@ -767,16 +773,28 @@ export const MarketAndHubPage: React.FC<{
                 {listings.map((l) => (
                   <div
                     key={l.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0b1018] p-3"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 hover:border-[#c5a059]/45 bg-[#0b1018] p-3 transition-colors"
                   >
-                    <div>
-                      <div className="font-bold text-sm text-white">
-                        {l.qty}× {l.itemName}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const def = ITEMS[l.itemId];
+                        if (def) setInspectedItem(def);
+                      }}
+                      className="flex items-center gap-3 text-left min-w-0"
+                    >
+                      <div className="rounded-lg border border-slate-700/75 bg-[#080b11] p-1 shrink-0">
+                        <ItemPreviewImage itemId={l.itemId} size={52} showIdleEffect />
                       </div>
-                      <div className="text-[11px] text-[#9e9689]">
-                        Seller: {l.sellerName} • Fee sink: {l.feeGold}g
+                      <div className="min-w-0">
+                        <div className="font-display font-bold text-sm text-white truncate">
+                          {l.qty}× {l.itemName}
+                        </div>
+                        <div className="text-[11px] text-[#9e9689]">
+                          Seller: {l.sellerName} · Fee sink: {l.feeGold}g
+                        </div>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-[#f6d365] text-sm">{l.priceGold.toLocaleString()} g</span>
                       {account && l.sellerAccountId === account.id ? (
@@ -904,9 +922,18 @@ export const MarketAndHubPage: React.FC<{
       {tab === 'arena' && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="rounded-2xl border border-slate-800 bg-[#10151f] p-5 space-y-3">
-            <div className="flex items-center gap-2 text-[#f6d365] font-bold">
-              <Trophy className="h-5 w-5" />
-              <span>Ranked PvP ELO Standings</span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[#f6d365] font-bold">
+                <Trophy className="h-5 w-5" />
+                <span>Ranked PvP ELO Standings</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/pvp')}
+                className="text-xs font-semibold text-[#c5a059] hover:text-[#f6d365] hover:underline whitespace-nowrap"
+              >
+                PvP Rules &amp; Calculator
+              </button>
             </div>
             {leaderboard.length === 0 ? (
               <p className="text-xs text-[#9e9689]">No ranked matches recorded yet this season.</p>
@@ -943,6 +970,12 @@ export const MarketAndHubPage: React.FC<{
           </div>
         </div>
       )}
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

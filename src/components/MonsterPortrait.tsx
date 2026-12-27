@@ -14,12 +14,14 @@ export interface MonsterPortraitProps {
   monsterId: string;
   size?: number;
   className?: string;
+  disableAutoBake?: boolean;
 }
 
 export const MonsterPortrait: React.FC<MonsterPortraitProps> = ({
   monsterId,
   size = 56,
   className = '',
+  disableAutoBake = false,
 }) => {
   const m = MONSTER_TEMPLATES[monsterId];
   const primary = m ? hex(m.primaryColor) : '#94a3b8';
@@ -34,11 +36,11 @@ export const MonsterPortrait: React.FC<MonsterPortraitProps> = ({
     typeof IntersectionObserver === 'undefined' ? true : false
   );
   const [bakedUrl, setBakedUrl] = useState<string | null>(() =>
-    isRedesigned ? getCachedMonsterPortrait(id) : null
+    !disableAutoBake && isRedesigned ? getCachedMonsterPortrait(id) : null
   );
 
   useEffect(() => {
-    if (!isRedesigned || bakedUrl) {
+    if (disableAutoBake || !isRedesigned || bakedUrl) {
       setInView(true);
       return;
     }
@@ -61,7 +63,7 @@ export const MonsterPortrait: React.FC<MonsterPortraitProps> = ({
   }, [id, isRedesigned, bakedUrl]);
 
   useEffect(() => {
-    if (!isRedesigned) {
+    if (disableAutoBake || !isRedesigned) {
       setBakedUrl(null);
       return;
     }
@@ -74,7 +76,7 @@ export const MonsterPortrait: React.FC<MonsterPortraitProps> = ({
     return requestMonsterPortraitBake(id, (url) => {
       if (url) setBakedUrl(url);
     });
-  }, [id, isRedesigned, inView]);
+  }, [id, isRedesigned, inView, disableAutoBake]);
 
   const isRat = id === 'rat';
   const isOrcOrTroll =

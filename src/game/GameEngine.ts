@@ -50,6 +50,7 @@ import {
   CAMERA_ZOOM_MAX_DIST,
   CAMERA_ZOOM_MIN_DIST,
   DEFAULT_CAMERA_SETTINGS,
+  ITEMS,
   MONSTER_TEMPLATES,
   SCENE_BUDGETS,
   VOCATIONS,
@@ -66,6 +67,7 @@ import {
   type FloorId,
   type FpsCapOption,
   type GraphicsQuality,
+  type ItemRarity,
   type NetworkMonster,
   type NetworkPlayer,
   type SkullTier,
@@ -87,6 +89,7 @@ import {
   normalizeFloor,
   setSecretPassageState,
   tileElevationY,
+  type TileKind,
 } from '../shared/worldGrid';
 import { isInsideForgottenCathedral } from '../shared/forgottenCathedral';
 import type { CaveLightNode } from '../shared/caveDecorationPlan';
@@ -97,10 +100,20 @@ import {
   createLootBagModel,
   createMonsterModel,
   disposeActorRig,
+  ITEM_RARITY_COLOR,
   prewarmMonsterPrototype,
   setGlobalMonsterStyle,
   type AnimatedActorRig,
 } from './models';
+import {
+  animateItemRarityAura,
+  getRarityVisualConfig,
+} from './itemPbrMaterials';
+import {
+  UNIFIED_GAME_CAMERA,
+  UNIFIED_GAME_LIGHTING,
+  UNIFIED_GAME_RENDERER_CONFIG,
+} from './unifiedItemLighting';
 import { BackgroundPreloadScheduler, type PreloadTask } from './preloadQueue';
 import {
   createPlayerMovementState,
@@ -413,13 +426,13 @@ const ELEMENT_CSS: Record<DamageElement, string> = {
   heal: '#34d399',
 };
 
-const ML_CAM_YAW = 0;
-const ML_CAM_PITCH = 0.98;
-const ML_CAM_COS_PITCH = Math.cos(ML_CAM_PITCH);
-const ML_CAM_SIN_PITCH = Math.sin(ML_CAM_PITCH);
-const ML_CAM_FOV_BASE = 56;
-const ML_CAM_FOV_NARROW_MAX = 68;
-const SHOWCASE_FOV = 48;
+const ML_CAM_YAW = UNIFIED_GAME_CAMERA.yaw;
+const ML_CAM_PITCH = UNIFIED_GAME_CAMERA.pitch;
+const ML_CAM_COS_PITCH = UNIFIED_GAME_CAMERA.cosPitch;
+const ML_CAM_SIN_PITCH = UNIFIED_GAME_CAMERA.sinPitch;
+const ML_CAM_FOV_BASE = UNIFIED_GAME_CAMERA.fovBase;
+const ML_CAM_FOV_NARROW_MAX = UNIFIED_GAME_CAMERA.fovNarrowMax;
+const SHOWCASE_FOV = UNIFIED_GAME_CAMERA.showcaseFov;
 
 function getAdaptiveGameplayFov(aspect: number): number {
   const safeAspect = Number.isFinite(aspect) && aspect > 0.2 ? aspect : 16 / 9;
@@ -903,8 +916,32 @@ export class GameEngine {
   private monsterBatchKeys: string[] = [];
   private lootMeshes = new Map<
     string,
-    { group: THREE.Group; hitProxy: THREE.Mesh; ring: THREE.Mesh; data: WorldLootBag }
+    {
+      group: THREE.Group;
+      hitProxy: THREE.Mesh;
+      ring: THREE.Mesh;
+      itemVisual: THREE.Group;
+      beam: THREE.Mesh;
+      baseVisualY: number;
+      popTimer: number;
+      data: WorldLootBag;
+    }
   >();
+  private lootBeamCandidates: Array<{
+    beam: THREE.Mesh;
+    dSq: number;
+    hasItemOrRare: boolean;
+  }> = [];
+  private nearbyLootOverlayCandidates: Array<{
+    id: string;
+    name: string;
+    rarity: ItemRarity | undefined;
+    gx: number;
+    gy: number;
+    gz: number;
+    dSq: number;
+    isHovered: boolean;
+  }> = [];
   private targetRing: THREE.Group;
   private targetOuterMat: THREE.MeshBasicMaterial;
   private targetInnerMat: THREE.MeshBasicMaterial;
@@ -976,6 +1013,8 @@ export class GameEngine {
   private combatShakeEnabled = false;
   private showDamageNumbers = true;
   private shakeIntensity = 0;
+  private camKickX = 0;
+  private camKickZ = 0;
   private screenFlashOpacity = 0;
   private screenFlashEl: HTMLDivElement | null = null;
   private biomeGradeEl: HTMLDivElement | null = null;
@@ -983,6 +1022,9 @@ export class GameEngine {
   private bossDeathSlowMoTimer = 0;
   private lootSparkleAccum = 0;
   private smoothedDt = 1 / 60;
+  private openedChestIds = new Set<string>();
+  private chestsInitialized = false;
+  private lastFootTileKind: TileKind = 'cobble';
 
   // Pooled Combat VFX System, Auto-Quality Escalation, Resolution Scaling & FPS Cap
   private effectsQuality: EffectsQuality = 'high';
@@ -1108,9 +1150,9 @@ export class GameEngine {
       this.autoShadowsDisabled = true;
     }
 
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = UNIFIED_GAME_RENDERER_CONFIG.outputColorSpace;
+    this.renderer.toneMapping = UNIFIED_GAME_RENDERER_CONFIG.toneMapping;
+    this.renderer.toneMappingExposure = UNIFIED_GAME_RENDERER_CONFIG.toneMappingExposure;
     this.renderer.debug.checkShaderErrors = !this.isSoftwareGl;
     this.renderer.debug.onShaderError = (gl, _program, vs, fs) => {
       if (this.shaderErrorLogCount < 4) {
@@ -1238,15 +1280,29 @@ export class GameEngine {
     this.camera.lookAt(this.camLookAt);
 
     // 3-Point Stylized Fantasy Outdoor Rig + Dedicated Cave Ambient & Pooled PointLight Rig
-    this.hemiLight = new THREE.HemisphereLight(0x9cc5f4, 0x424d3b, 0.86);
+    this.hemiLight = new THREE.HemisphereLight(
+      UNIFIED_GAME_LIGHTING.hemiSkyHex,
+      UNIFIED_GAME_LIGHTING.hemiGroundHex,
+      UNIFIED_GAME_LIGHTING.hemiIntensity
+    );
     this.scene.add(this.hemiLight);
 
     // Readable dark-slate cave ambient fill (0 during surface day, lifts shadow faces underground & at night)
-    this.caveAmbientLight = new THREE.AmbientLight(0x557396, 0);
+    this.caveAmbientLight = new THREE.AmbientLight(
+      UNIFIED_GAME_LIGHTING.ambientHex,
+      UNIFIED_GAME_LIGHTING.ambientIntensity
+    );
     this.scene.add(this.caveAmbientLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffe7bf, 2.3);
-    this.sunLight.position.set(28, 38, 22);
+    this.sunLight = new THREE.DirectionalLight(
+      UNIFIED_GAME_LIGHTING.sunHex,
+      UNIFIED_GAME_LIGHTING.sunIntensity
+    );
+    this.sunLight.position.set(
+      UNIFIED_GAME_LIGHTING.sunPosition[0],
+      UNIFIED_GAME_LIGHTING.sunPosition[1],
+      UNIFIED_GAME_LIGHTING.sunPosition[2]
+    );
     this.sunLight.castShadow = shadowsOn;
     this.sunLight.shadow.mapSize.set(this.profile.shadowMapSize, this.profile.shadowMapSize);
     const d = this.profile.shadowFrustum;
@@ -1261,8 +1317,15 @@ export class GameEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x74a4e8, 0.55);
-    this.rimLight.position.set(-30, 18, -26);
+    this.rimLight = new THREE.DirectionalLight(
+      UNIFIED_GAME_LIGHTING.rimHex,
+      UNIFIED_GAME_LIGHTING.rimIntensity
+    );
+    this.rimLight.position.set(
+      UNIFIED_GAME_LIGHTING.rimPosition[0],
+      UNIFIED_GAME_LIGHTING.rimPosition[1],
+      UNIFIED_GAME_LIGHTING.rimPosition[2]
+    );
     this.rimLight.visible = !this.safeModeActive && this.profile.rimLight;
     this.scene.add(this.rimLight);
 
@@ -1640,7 +1703,7 @@ export class GameEngine {
         let pmrem: THREE.PMREMGenerator | null = null;
         try {
           pmrem = new THREE.PMREMGenerator(this.renderer);
-          this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+          this.scene.environment = pmrem.fromScene(new RoomEnvironment(), UNIFIED_GAME_RENDERER_CONFIG.pmremBlur).texture;
           this.pmremGenerated = true;
         } catch (err) {
           console.warn('Skipped deferred RoomEnvironment PMREM:', err);
@@ -2350,14 +2413,14 @@ export class GameEngine {
       this.shakeIntensity = 0;
     }
     const cinematicOn = this.manualGraphics.cinematicToneAndVignette !== false;
-    this.renderer.toneMapping = cinematicOn ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    this.renderer.toneMapping = cinematicOn ? UNIFIED_GAME_RENDERER_CONFIG.toneMapping : THREE.NoToneMapping;
     this.renderer.toneMappingExposure =
       this.selfFloor < 0
         ? cinematicOn
           ? 1.28
-          : 1.12
+          : UNIFIED_GAME_RENDERER_CONFIG.toneMappingExposure
         : cinematicOn
-        ? 1.12
+        ? UNIFIED_GAME_RENDERER_CONFIG.toneMappingExposure
         : 1.0;
     if (this.vignettePass?.uniforms?.darkness) {
       this.vignettePass.uniforms.darkness.value = cinematicOn ? (this.selfFloor < 0 ? 0.08 : 0.14) : 0;
@@ -3071,6 +3134,9 @@ export class GameEngine {
     this.moveMarkerTimer = 0;
     this.floaters.length = 0;
     this.pendingMeleeImpacts.length = 0;
+    this.camKickX = 0;
+    this.camKickZ = 0;
+    this.lastFootTileKind = getTileAtWorld(this.selfPos.x, this.selfPos.z, nextFloor).kind;
     this.updateWorldFloorVisibility();
     this.forceShadowUpdate = true;
     if (nextFloor < 0 && isInsideForgottenCathedral(this.selfPos.x, this.selfPos.z, nextFloor)) {
@@ -3372,6 +3438,33 @@ export class GameEngine {
         ? 'ammo'
         : 'ring';
     soundEngine.playEquip(changedSlot);
+    const equippedId =
+      changedSlot === 'weapon'
+        ? nextPlayer.weaponId
+        : changedSlot === 'shield'
+        ? nextPlayer.shieldId
+        : changedSlot === 'armor'
+        ? nextPlayer.armorId
+        : changedSlot === 'head'
+        ? nextPlayer.headId
+        : changedSlot === 'legs'
+        ? nextPlayer.legsId
+        : changedSlot === 'boots'
+        ? nextPlayer.bootsId
+        : changedSlot === 'amulet'
+        ? nextPlayer.amuletId
+        : changedSlot === 'backpack'
+        ? nextPlayer.backpackId
+        : changedSlot === 'ammo'
+        ? nextPlayer.ammoId
+        : nextPlayer.ringId;
+    const eqRarity = equippedId ? ITEMS[equippedId]?.rarity : undefined;
+    this.vfx.spawnEquipGlint(
+      prevPos.x,
+      prevPos.y,
+      prevPos.z,
+      eqRarity ? (ITEM_RARITY_COLOR[eqRarity] ?? 0xe2e8f0) : 0xe2e8f0
+    );
     this.scene.remove(entry.rig.group);
     this.unregisterCsmMaterials(entry.rig.group);
     disposeActorRig(entry.rig, this.libs);
@@ -3453,6 +3546,35 @@ export class GameEngine {
                 ? 'ammo'
                 : 'ring';
             soundEngine.playEquip(changedSlot);
+            const eqId =
+              changedSlot === 'weapon'
+                ? p.weaponId
+                : changedSlot === 'shield'
+                ? p.shieldId
+                : changedSlot === 'armor'
+                ? p.armorId
+                : changedSlot === 'head'
+                ? p.headId
+                : changedSlot === 'legs'
+                ? p.legsId
+                : changedSlot === 'boots'
+                ? p.bootsId
+                : changedSlot === 'amulet'
+                ? p.amuletId
+                : changedSlot === 'backpack'
+                ? p.backpackId
+                : changedSlot === 'ammo'
+                ? p.ammoId
+                : p.ringId;
+            const eqRar = eqId ? ITEMS[eqId]?.rarity : undefined;
+            if (prevPos) {
+              this.vfx.spawnEquipGlint(
+                prevPos.x,
+                prevPos.y,
+                prevPos.z,
+                eqRar ? (ITEM_RARITY_COLOR[eqRar] ?? 0xe2e8f0) : 0xe2e8f0
+              );
+            }
           }
           this.scene.remove(entry.rig.group);
           this.unregisterCsmMaterials(entry.rig.group);
@@ -3702,20 +3824,112 @@ export class GameEngine {
     });
   }
 
+  private resolveBagDropItemId(bag: WorldLootBag): string | undefined {
+    if (bag.droppedItemId && ITEMS[bag.droppedItemId]) return bag.droppedItemId;
+    if ((bag.isDroppedItem || bag.id.startsWith('drop_')) && bag.items?.[0]?.itemId && ITEMS[bag.items[0].itemId]) {
+      return bag.items[0].itemId;
+    }
+    return undefined;
+  }
+
+  private resolveArmorTier(armorId?: string): ArmorAudioTier {
+    if (
+      armorId === 'scale_armor' ||
+      armorId === 'plate_armor' ||
+      armorId === 'knight_armor' ||
+      armorId === 'dragon_armor' ||
+      armorId === 'dragon_scale_mail' ||
+      armorId === 'sovereign_plate' ||
+      armorId === 'aetherforged_plate' ||
+      armorId === 'shadow_mail' ||
+      armorId === 'sunfire_cuirass'
+    ) {
+      return 'plate';
+    }
+    if (
+      armorId === 'leather_armor' ||
+      armorId === 'studded_armor' ||
+      armorId === 'chain_armor' ||
+      armorId === 'ranger_scale_hauberk' ||
+      armorId === 'celestial_hunter_mail' ||
+      armorId === 'darkwood_warden_mantle'
+    ) {
+      return 'leather';
+    }
+    return 'cloth';
+  }
+
+  public syncOpenedChests(quests?: Record<string, { claimed?: boolean }> | null) {
+    if (!quests) return;
+    const chests = this.world.treasureChests;
+    let openedAnyNew = false;
+    for (let i = 0; i < chests.length; i++) {
+      const ch = chests[i];
+      const claimed = Boolean(quests[`chest_${ch.id}`]?.claimed);
+      if (claimed && !this.openedChestIds.has(ch.id)) {
+        this.openedChestIds.add(ch.id);
+        ch.opened = true;
+        if (!this.chestsInitialized) {
+          ch.openProgress = 1;
+          ch.lidPivot.rotation.x = -1.22;
+          ch.glowMesh.visible = true;
+          (ch.glowMesh.material as THREE.MeshBasicMaterial).opacity = 0.42;
+        } else {
+          openedAnyNew = true;
+          if (ch.floor === this.selfFloor) {
+            const gy = groundHeightAt(ch.x, ch.z, ch.floor);
+            this.vfx.spawnStatusFlash(ch.x, gy, ch.z, 0xfacc15, 0xfef08a, 2.2, 16);
+          }
+        }
+      }
+    }
+    if (openedAnyNew) {
+      soundEngine.playChestOpen();
+    }
+    this.chestsInitialized = true;
+  }
+
+  public triggerEatConsumeEffect() {
+    if (!this.selfId) return;
+    const gy = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
+    this.vfx.spawnStatusFlash(this.selfPos.x, gy, this.selfPos.z, 0x34d399, 0xfde047, 1.45, 9);
+  }
+
+  public triggerPotionVisual(kind: 'health' | 'mana') {
+    if (!this.selfId) return;
+    const gy = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
+    if (kind === 'mana') {
+      this.vfx.spawnStatusFlash(this.selfPos.x, gy, this.selfPos.z, 0x38bdf8, 0xa5f3fc, 1.75, 12);
+      this.triggerScreenFlash(0x38bdf8, 0.08);
+    } else {
+      this.vfx.spawnStatusFlash(this.selfPos.x, gy, this.selfPos.z, 0xf43f5e, 0xfca5a5, 1.75, 12);
+      this.triggerScreenFlash(0xf43f5e, 0.08);
+    }
+  }
+
+  public triggerLevelUpVisual() {
+    if (!this.selfId) return;
+    const gy = groundHeightAt(this.selfPos.x, this.selfPos.z, this.selfFloor);
+    this.vfx.spawnStatusFlash(this.selfPos.x, gy, this.selfPos.z, 0xfacc15, 0xfef9c3, 3.2, 22);
+    this.triggerScreenFlash(0xfacc15, 0.16);
+  }
+
   public addLootBag(bag: WorldLootBag) {
     if (this.lootMeshes.has(bag.id)) return;
+    const resolvedDropItemId = this.resolveBagDropItemId(bag);
     const built = createLootBagModel(
       this.libs,
       bag.id,
       Boolean(bag.hasRare),
-      bag.droppedItemId,
+      resolvedDropItemId,
       Boolean(bag.isPlayerCorpse)
     );
     const bagFloor = normalizeFloor(bag.floor);
     built.group.position.set(bag.x, groundHeightAt(bag.x, bag.z, bagFloor), bag.z);
     built.group.visible = bagFloor === this.selfFloor;
     this.scene.add(built.group);
-    this.lootMeshes.set(bag.id, { ...built, data: bag });
+    const shouldPop = !bag.isPlayerCorpse && this.frameCount > 8 && bagFloor === this.selfFloor;
+    this.lootMeshes.set(bag.id, { ...built, popTimer: shouldPop ? 0.36 : 0, data: bag });
   }
 
   public updateLootBag(bag: WorldLootBag) {
@@ -3724,22 +3938,43 @@ export class GameEngine {
       this.addLootBag(bag);
       return;
     }
+    const prevDropId = this.resolveBagDropItemId(existing.data);
+    const nextDropId = this.resolveBagDropItemId(bag);
     if (
       Boolean(existing.data.hasRare) !== Boolean(bag.hasRare) ||
       Boolean(existing.data.isPlayerCorpse) !== Boolean(bag.isPlayerCorpse) ||
-      existing.data.droppedItemId !== bag.droppedItemId ||
+      prevDropId !== nextDropId ||
       normalizeFloor(existing.data.floor) !== normalizeFloor(bag.floor)
     ) {
-      this.removeLootBag(bag.id);
+      this.removeLootBag(bag.id, true);
       this.addLootBag(bag);
     } else {
       existing.data = bag;
     }
   }
 
-  public removeLootBag(bagId: string) {
+  public removeLootBag(bagId: string, suppressMagnet = false) {
     const existing = this.lootMeshes.get(bagId);
     if (!existing) return;
+    if (!suppressMagnet && normalizeFloor(existing.data.floor) === this.selfFloor) {
+      const bx = existing.group.position.x;
+      const by = existing.group.position.y;
+      const bz = existing.group.position.z;
+      const dx = bx - this.selfPos.x;
+      const dz = bz - this.selfPos.z;
+      if (dx * dx + dz * dz < 36) {
+        this.vfx.spawnPickupMagnet(
+          bx,
+          by,
+          bz,
+          this.selfPos.x,
+          this.selfPos.y,
+          this.selfPos.z,
+          Boolean(existing.data.hasRare)
+        );
+        soundEngine.playPickupPop();
+      }
+    }
     this.scene.remove(existing.group);
     this.disposeLootGroup(existing.group);
     this.lootMeshes.delete(bagId);
@@ -3862,6 +4097,14 @@ export class GameEngine {
               entry.hitStopTimer = Math.max(entry.hitStopTimer, hitStopSec);
               freezeAttacker();
             }
+            if (fx.blocked) {
+              this.vfx.spawnShieldBlockFlash(
+                entry.rig.group.position.x,
+                entry.rig.group.position.y + 1.15,
+                entry.rig.group.position.z,
+                fx.text === 'PARRY'
+              );
+            }
           }
           break;
         }
@@ -3922,13 +4165,20 @@ export class GameEngine {
       }
     }
 
-    // Subtle screen shake ONLY on heavy hits, crits, and kills, controlled by manual setting
-    if ((heavy || fx.isCrit) && (isSelfSource || isSelfTarget) && this.manualGraphics.screenShake !== 'off') {
+    // Subtle screen shake + directional camera kick ONLY on heavy hits, crits, and kills, controlled by manual setting
+    if ((isSelfSource || isSelfTarget) && this.manualGraphics.screenShake !== 'off') {
       const weight = computeAudioImpactWeight(dmgRatio, Boolean(fx.isCrit));
-      this.shakeIntensity = Math.min(
-        0.42,
-        this.shakeIntensity + (fx.isCrit ? 0.24 : 0.14) * weight.gainScale
-      );
+      if (heavy || fx.isCrit) {
+        this.shakeIntensity = Math.min(
+          0.42,
+          this.shakeIntensity + (fx.isCrit ? 0.24 : 0.14) * weight.gainScale
+        );
+      }
+      if (heavy || fx.isCrit || this.manualGraphics.combatStyle === 'enhanced') {
+        const kickMag = (fx.isCrit ? 0.16 : heavy ? 0.11 : 0.055) * (isSelfTarget ? 1.15 : 0.85);
+        this.camKickX = THREE.MathUtils.clamp(this.camKickX + nx * kickMag, -0.24, 0.24);
+        this.camKickZ = THREE.MathUtils.clamp(this.camKickZ + nz * kickMag, -0.24, 0.24);
+      }
     }
   }
 
@@ -3955,9 +4205,12 @@ export class GameEngine {
     if (variant === 'miss') {
       labelText = 'MISS';
     } else if (variant === 'blocked' && typeof fx.amount === 'number') {
-      labelText = fx.amount > 0 ? `-${fx.amount} BLK` : 'BLOCK';
-    } else if (variant === 'crit' && typeof fx.amount === 'number' && !fx.text) {
-      labelText = `${fx.amount}!`;
+      const tag = fx.text === 'PARRY' ? 'PARRY' : 'BLK';
+      labelText = fx.amount > 0 ? `-${fx.amount} ${tag}` : tag;
+    } else if (variant === 'crit' && typeof fx.amount === 'number') {
+      labelText = `-${fx.amount} CRIT!`;
+    } else if (fx.text === 'WEAK' && typeof fx.amount === 'number') {
+      labelText = `-${fx.amount} WEAK`;
     }
 
     if (!labelText) return;
@@ -4016,7 +4269,17 @@ export class GameEngine {
     const aimYaw = Math.atan2(impactX - fx.fromX, impactZ - fx.fromZ);
     const { isSelfSource, isSelfTarget } = this.getSelfRelation(fx);
 
-    this.vfx.spawnImpactBurst(fx, toGroundY, impactY, aimYaw);
+    const isMiss =
+      fx.text === 'MISS' || (fx.amount === 0 && !fx.blocked && fx.kind !== 'heal' && fx.kind !== 'aoe');
+    if (isMiss) {
+      if (fromProjectile) {
+        this.pushFloatingCombatText(fx, impactY);
+      }
+      return;
+    }
+
+    const targetTemplateId = fx.targetId ? this.monsterRigs.get(fx.targetId)?.data.templateId : undefined;
+    this.vfx.spawnImpactBurst(fx, toGroundY, impactY, aimYaw, targetTemplateId);
     soundEngine.playSpellImpact(fx, isSelfSource, isSelfTarget);
 
     if (fromProjectile) {
@@ -4071,6 +4334,21 @@ export class GameEngine {
       if (bestPlayer) {
         bestPlayer.rig.attackAnim = 1.0;
         bestPlayer.rig.attackVariant = ((bestPlayer.rig.attackVariant ?? 0) + 1) & 1;
+        if (!fx.spellId && fx.weaponCategory !== 'bow' && fx.weaponCategory !== 'wand') {
+          const swingYaw = Math.atan2(fx.toX - fx.fromX, fx.toZ - fx.fromZ);
+          const attackerData = (bestPlayer as { data?: NetworkPlayer }).data;
+          const wepRarity = attackerData?.weaponId ? ITEMS[attackerData.weaponId]?.rarity : undefined;
+          const rarityTrailHex = wepRarity ? getRarityVisualConfig(wepRarity).swingTrailHex : undefined;
+          this.vfx.spawnSwingTrail(
+            bestPlayer.rig.group.position.x,
+            bestPlayer.rig.group.position.y + 1.15,
+            bestPlayer.rig.group.position.z,
+            swingYaw,
+            fx.weaponCategory,
+            Boolean(fx.isCrit),
+            rarityTrailHex
+          );
+        }
       }
     }
     if (checkMonsters) {
@@ -4088,6 +4366,19 @@ export class GameEngine {
       if (bestMonster) {
         bestMonster.rig.attackAnim = 1.0;
         bestMonster.rig.attackVariant = ((bestMonster.rig.attackVariant ?? 0) + 1) & 1;
+        const isBoss = isBossTemplateId(
+          bestMonster.data.templateId,
+          Boolean(bestMonster.data.isBoss || MONSTER_TEMPLATES[bestMonster.data.templateId]?.isBoss)
+        );
+        const targetGy = groundHeightAt(fx.toX, fx.toZ, this.selfFloor);
+        this.vfx.spawnMonsterWindupTelegraph(fx.toX, targetGy, fx.toZ, isBoss ? 2.3 : 1.25, isBoss);
+        if (
+          isBoss &&
+          this.manualGraphics.screenShake !== 'off' &&
+          Math.hypot(this.selfPos.x - fx.fromX, this.selfPos.z - fx.fromZ) < 12
+        ) {
+          this.shakeIntensity = Math.min(0.35, this.shakeIntensity + 0.1);
+        }
         soundEngine.playMonsterAttack(
           bestMonster.data.templateId,
           bestMonster.rig.group.position.x,
@@ -4422,19 +4713,22 @@ export class GameEngine {
       return;
     }
 
-    // Lightweight throttled hover detection for "Show on Hover" nameplates
+    // Lightweight throttled hover detection for nameplates & interactive ground items
     if (this.showcaseActive || this.nameplateSettings.mode === 'off') {
       this.hoveredEntityId = null;
+      this.renderer.domElement.style.cursor = '';
       return;
     }
     const now = performance.now();
     if (now - this.lastHoverCastAt < 65) return;
     this.lastHoverCastAt = now;
     this.hoveredEntityId = this.pickHoveredEntityId(e.clientX, e.clientY);
+    this.renderer.domElement.style.cursor = this.hoveredEntityId ? 'pointer' : '';
   };
 
   private onMouseLeave = () => {
     this.hoveredEntityId = null;
+    this.renderer.domElement.style.cursor = '';
   };
 
   private pickHoveredEntityId(clientX: number, clientY: number): string | null {
@@ -4458,6 +4752,11 @@ export class GameEngine {
     for (const m of this.monsterRigs.values()) {
       if (m.data.state !== 'dead' && normalizeFloor(m.data.floor) === this.selfFloor && m.rig.group.visible) {
         targets.push(m.rig.hitProxy);
+      }
+    }
+    for (const l of this.lootMeshes.values()) {
+      if (normalizeFloor(l.data.floor) === this.selfFloor && l.group.visible) {
+        targets.push(l.hitProxy);
       }
     }
     for (const p of this.playerRigs.values()) {
@@ -4533,7 +4832,8 @@ export class GameEngine {
     dt: number,
     hitFlashColor: [number, number, number] = [0.65, 0.06, 0.04],
     hpRatio = 1,
-    wetnessTarget = 0
+    wetnessTarget = 0,
+    armorTier: ArmorAudioTier = 'cloth'
   ) {
     const blendDamp = 1 - Math.exp(-12 * dt);
 
@@ -5256,7 +5556,16 @@ export class GameEngine {
           : sp === 'demon'
           ? atkSin * 0.2 + Math.sin(time * 2.4) * 0.04
           : 0;
-      const walkBobAmp = sp === 'rat' ? 0.085 : sp === 'troll' ? 0.09 : isQuad || isArachnid ? 0.055 : 0.065 + rig.runBlend * 0.045;
+      const armorBobMult = rig.vocation
+        ? armorTier === 'plate'
+          ? 0.82
+          : armorTier === 'leather'
+          ? 0.96
+          : 1.06
+        : 1.0;
+      const walkBobAmp =
+        (sp === 'rat' ? 0.085 : sp === 'troll' ? 0.09 : isQuad || isArachnid ? 0.055 : 0.065 + rig.runBlend * 0.045) *
+        armorBobMult;
       const walkBob = Math.abs(Math.sin(rig.animPhase)) * walkBobAmp * rig.moveBlend;
       const idleBob = breath * (isQuad ? 0.015 : 0.018);
       rig.body.position.y = walkBob + idleBob + speciesLeapY - spawnFactor * 0.08;
@@ -5572,6 +5881,10 @@ export class GameEngine {
       } else if (prop.name === 'beaconPivot') {
         if (!egyptVis) continue;
         prop.rotation.y = elapsed * 0.75;
+      } else if (prop.name === 'bannerSway') {
+        const phase = (prop.userData.phase as number) || 0;
+        prop.rotation.x = Math.sin(elapsed * 2.3 + phase) * 0.085;
+        prop.rotation.z = Math.cos(elapsed * 1.85 + phase) * 0.055;
       } else if (prop.name === 'stairBeacon' && prop.userData.isRingMarker) {
         const pulse = 1 + Math.sin(elapsed * 2.4 + i) * 0.065;
         prop.scale.set(pulse, pulse, 1);
@@ -5588,6 +5901,21 @@ export class GameEngine {
             : ((prop.userData.baseY = prop.position.y) as number);
         prop.position.y = baseY + Math.sin(elapsed * 2.8 + i * 0.7) * 0.08;
       }
+    }
+
+    // Smoothly animate opened treasure chest lids & interior golden glow
+    const chests = this.world.treasureChests;
+    for (let i = 0; i < chests.length; i++) {
+      const ch = chests[i];
+      if (!ch.opened || ch.floor !== this.selfFloor) continue;
+      if (ch.openProgress < 1) {
+        ch.openProgress = Math.min(1, ch.openProgress + dt * 2.8);
+        const ease = 1 - Math.pow(1 - ch.openProgress, 3);
+        ch.lidPivot.rotation.x = -ease * 1.22;
+        ch.glowMesh.visible = true;
+      }
+      const gMat = ch.glowMesh.material as THREE.MeshBasicMaterial;
+      gMat.opacity = (0.34 + Math.sin(elapsed * 3.8 + i) * 0.1) * ch.openProgress;
     }
 
     // SHOWCASE MODE (Character Selection over Live 3D Eldoria Courtyard)
@@ -5852,12 +6180,25 @@ export class GameEngine {
       this.screenFlashEl.style.opacity = '0';
     }
 
+    if (Math.abs(this.camKickX) > 0.001 || Math.abs(this.camKickZ) > 0.001) {
+      const kickDecay = Math.exp(-18 * rawDt);
+      this.camKickX *= kickDecay;
+      this.camKickZ *= kickDecay;
+    } else {
+      this.camKickX = 0;
+      this.camKickZ = 0;
+    }
+
     this.camera.position.set(
-      this.camLookAt.x + dirX * this.camDist + shakeX,
+      this.camLookAt.x + dirX * this.camDist + shakeX + this.camKickX,
       this.camLookAt.y + dirY * this.camDist + shakeY,
-      this.camLookAt.z + dirZ * this.camDist
+      this.camLookAt.z + dirZ * this.camDist + this.camKickZ
     );
-    _desiredCam.set(this.camLookAt.x + shakeX, this.camLookAt.y + shakeY, this.camLookAt.z);
+    _desiredCam.set(
+      this.camLookAt.x + shakeX + this.camKickX,
+      this.camLookAt.y + shakeY,
+      this.camLookAt.z + this.camKickZ
+    );
     this.camera.lookAt(_desiredCam);
     this.camera.updateMatrixWorld();
     _projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
@@ -6252,9 +6593,9 @@ export class GameEngine {
     const desiredExposure = inUnderground
       ? cinematicOnNow
         ? 1.28
-        : 1.12
+        : UNIFIED_GAME_RENDERER_CONFIG.toneMappingExposure
       : cinematicOnNow
-      ? 1.12
+      ? UNIFIED_GAME_RENDERER_CONFIG.toneMappingExposure
       : 1.0;
     if (Math.abs(this.renderer.toneMappingExposure - desiredExposure) > 0.005) {
       this.renderer.toneMappingExposure = desiredExposure;
@@ -6582,7 +6923,19 @@ export class GameEngine {
           entry.hitStopTimer = Math.max(0, entry.hitStopTimer - dt);
         }
         const animDt = entry.hitStopTimer > 0 ? 0 : dt;
-        this.animateRig(entry.rig, selfAnimMoving, selfMoveSpeed, isDead, elapsed, animDt, entry.hitFlashColor);
+        const selfArmorTier = this.resolveArmorTier(entry.data.armorId);
+        this.animateRig(
+          entry.rig,
+          selfAnimMoving,
+          selfMoveSpeed,
+          isDead,
+          elapsed,
+          animDt,
+          entry.hitFlashColor,
+          1,
+          0,
+          selfArmorTier
+        );
         if (!isDead && (Math.abs(entry.knockbackX) > 0.002 || Math.abs(entry.knockbackZ) > 0.002)) {
           const decay = Math.exp(-16 * dt);
           entry.knockbackX *= decay;
@@ -6601,34 +6954,63 @@ export class GameEngine {
         if (!isDead && entry.rig.moveBlend > 0.25 && stepIdx !== entry.lastStepIndex) {
           entry.lastStepIndex = stepIdx;
           const tile = getTileAtWorld(this.selfPos.x, this.selfPos.z, this.selfFloor);
-          const armorId = entry.data.armorId;
-          const armorTier: ArmorAudioTier =
-            armorId === 'scale_armor' ||
-            armorId === 'plate_armor' ||
-            armorId === 'knight_armor' ||
-            armorId === 'dragon_armor' ||
-            armorId === 'dragon_scale_mail' ||
-            armorId === 'sovereign_plate' ||
-            armorId === 'aetherforged_plate' ||
-            armorId === 'shadow_mail' ||
-            armorId === 'sunfire_cuirass'
-              ? 'plate'
-              : armorId === 'leather_armor' ||
-                armorId === 'studded_armor' ||
-                armorId === 'chain_armor' ||
-                armorId === 'ranger_scale_hauberk' ||
-                armorId === 'celestial_hunter_mail' ||
-                armorId === 'darkwood_warden_mantle'
-              ? 'leather'
-              : 'cloth';
+          if (
+            tile.kind !== this.lastFootTileKind &&
+            (tile.kind === 'floor_wood' || this.lastFootTileKind === 'floor_wood')
+          ) {
+            soundEngine.playDoorCreak();
+          }
+          this.lastFootTileKind = tile.kind;
+          const zId = this.cachedAudioZone;
+          const isFrostBiome =
+            zId === 'frostpeak' ||
+            zId === 'frozen_harbor' ||
+            zId === 'glacial_ridge' ||
+            zId === 'frostwood_forest' ||
+            zId === 'frozen_citadel_ruins' ||
+            zId === 'rimepeak_caverns' ||
+            zId === 'frost_sanctum';
+          const isDesertBiome = zId === 'north_desert' || zId === 'egypt';
+          const isShoreWater =
+            tile.kind === 'water' ||
+            ((zId === 'solis_shores' || zId === 'solis_cove' || zId === 'eldoria_harbor') &&
+              (getTileAtWorld(this.selfPos.x + 1.2, this.selfPos.z, this.selfFloor).kind === 'water' ||
+                getTileAtWorld(this.selfPos.x - 1.2, this.selfPos.z, this.selfFloor).kind === 'water' ||
+                getTileAtWorld(this.selfPos.x, this.selfPos.z + 1.2, this.selfFloor).kind === 'water' ||
+                getTileAtWorld(this.selfPos.x, this.selfPos.z - 1.2, this.selfFloor).kind === 'water'));
+          const surfaceHint: 'snow' | 'water' | undefined = isShoreWater
+            ? 'water'
+            : isFrostBiome && tile.kind !== 'floor_wood' && tile.kind !== 'cobble'
+            ? 'snow'
+            : undefined;
+          const puffSurface =
+            surfaceHint === 'water'
+              ? 'water'
+              : surfaceHint === 'snow'
+              ? 'snow'
+              : tile.kind === 'sandstone' || (isDesertBiome && tile.kind === 'dirt')
+              ? 'sand'
+              : tile.kind === 'grass'
+              ? 'grass'
+              : tile.kind === 'dirt' || tile.kind === 'basalt'
+              ? 'dirt'
+              : 'stone';
+          this.vfx.spawnFootstepPuff(
+            this.selfPos.x,
+            this.selfPos.y,
+            this.selfPos.z,
+            puffSurface,
+            selfArmorTier
+          );
           soundEngine.playFootstep(
             tile.kind,
             entry.rig.runBlend > 0.3,
-            armorTier,
+            selfArmorTier,
             Boolean(entry.data.shieldId),
             this.selfPos.x,
             this.selfPos.z,
-            true
+            true,
+            surfaceHint
           );
         }
         visibleCount++;
@@ -7100,15 +7482,17 @@ export class GameEngine {
       shadowIdx = this.pushPooledContactShadow(shadowIdx, npc.x, npc.group.position.y, npc.z, 0.78);
     }
 
-    // Distance-cull, floor-filter, spin world loot bags & emit subtle pooled loot sparkles
+    // Distance-cull, floor-filter, bob/rotate dropped items, cap active beams & emit subtle loot sparkles
     this.lootSparkleAccum += dt;
     const emitSparkleNow = this.lootSparkleAccum >= 0.28;
     if (emitSparkleNow) {
       this.lootSparkleAccum = 0;
     }
+    this.lootBeamCandidates.length = 0;
     for (const bag of this.lootMeshes.values()) {
       if (normalizeFloor(bag.data.floor) !== this.selfFloor) {
         bag.group.visible = false;
+        bag.beam.visible = false;
         continue;
       }
       const dx = bag.group.position.x - focusX;
@@ -7117,22 +7501,72 @@ export class GameEngine {
       const inRange = dSq <= cullDistSq;
       bag.group.visible = inRange;
       if (inRange) {
-        bag.ring.rotation.z = elapsed * 1.8;
-        const rs = (this.selfFloor < 0 ? 1.06 : 0.96) + Math.sin(elapsed * 3.8 + bag.group.position.x * 0.4) * 0.09;
+        const isHovered = bag.data.id === this.hoveredEntityId;
+        const resolvedDropId = this.resolveBagDropItemId(bag.data);
+        const isDroppedVisual = Boolean(resolvedDropId || bag.data.isDroppedItem);
+        const phase = bag.group.position.x * 0.43 + bag.group.position.z * 0.31;
+
+        bag.ring.rotation.z = elapsed * (isHovered ? 2.8 : 1.8);
+        const rs =
+          ((this.selfFloor < 0 ? 1.06 : 0.96) + Math.sin(elapsed * 3.8 + phase) * 0.09) *
+          (isHovered ? 1.18 : 1.0);
         bag.ring.scale.set(rs, rs, 1);
         const rMat = bag.ring.material as THREE.MeshBasicMaterial;
         if (rMat && typeof rMat.opacity === 'number') {
-          rMat.opacity = this.selfFloor < 0 ? 0.95 : bag.data.items.length >= 2 || bag.data.gold >= 40 ? 0.94 : 0.84;
+          rMat.opacity = isHovered
+            ? 1.0
+            : this.selfFloor < 0
+            ? 0.95
+            : bag.data.hasRare || bag.data.items.length >= 2 || bag.data.gold >= 40
+            ? 0.94
+            : 0.84;
         }
+
+        let popY = 0;
+        let popScale = 1;
+        if (bag.popTimer > 0) {
+          bag.popTimer = Math.max(0, bag.popTimer - dt);
+          const t = 1 - bag.popTimer / 0.36;
+          popY = Math.sin(t * Math.PI) * 0.42;
+          popScale = 1 + Math.sin(t * Math.PI) * 0.24;
+        }
+        if (isDroppedVisual) {
+          bag.itemVisual.position.y = bag.baseVisualY + popY + Math.sin(elapsed * 2.5 + phase) * 0.055;
+          bag.itemVisual.rotation.y = elapsed * 0.85 + phase;
+          bag.itemVisual.scale.setScalar((isHovered ? 1.14 : 1.0) * popScale);
+          animateItemRarityAura(bag.itemVisual, elapsed + phase);
+        } else {
+          bag.itemVisual.position.y = bag.baseVisualY + popY;
+          bag.itemVisual.rotation.y = 0;
+          bag.itemVisual.scale.setScalar((isHovered ? 1.1 : 1.0) * popScale);
+        }
+
+        const hasItemOrRare = Boolean(resolvedDropId || bag.data.isPlayerCorpse || bag.data.hasRare);
+        bag.beam.visible = false;
+        if (hasItemOrRare) {
+          this.lootBeamCandidates.push({ beam: bag.beam, dSq, hasItemOrRare });
+        }
+
         if (emitSparkleNow && dSq < 900 && Math.random() < 0.65) {
           this.vfx.spawnLootSparkle(
             bag.group.position.x,
             bag.group.position.y,
             bag.group.position.z,
-            bag.data.items.length >= 2 || bag.data.gold >= 40
+            Boolean(bag.data.hasRare) || bag.data.items.length >= 2 || bag.data.gold >= 40
           );
         }
         visibleCount++;
+      } else {
+        bag.beam.visible = false;
+      }
+    }
+    if (this.lootBeamCandidates.length > 0) {
+      if (this.lootBeamCandidates.length > 24) {
+        this.lootBeamCandidates.sort((a, b) => a.dSq - b.dSq);
+      }
+      const beamLimit = Math.min(24, this.lootBeamCandidates.length);
+      for (let i = 0; i < beamLimit; i++) {
+        this.lootBeamCandidates[i].beam.visible = true;
       }
     }
 
@@ -7257,7 +7691,8 @@ export class GameEngine {
         if (item.remainingS <= 0) {
           if (item.floor === this.selfFloor) {
             const { isSelfSource, isSelfTarget } = this.getSelfRelation(item.fx);
-            this.vfx.spawnImpactBurst(item.fx, item.toGroundY, item.toY, item.aimYaw);
+            const targetTpl = item.fx.targetId ? this.monsterRigs.get(item.fx.targetId)?.data.templateId : undefined;
+            this.vfx.spawnImpactBurst(item.fx, item.toGroundY, item.toY, item.aimYaw, targetTpl);
             soundEngine.playCombatEffect(item.fx, isSelfSource, isSelfTarget);
             this.applyTargetHitReaction(item.fx, isSelfSource, isSelfTarget);
             this.pushFloatingCombatText(item.fx, item.toY);
@@ -7411,6 +7846,7 @@ export class GameEngine {
         slot.id = id;
         slot.kind = kind;
         slot.name = entry.data.name;
+        slot.vocation = undefined;
         slot.guildTag = undefined;
         slot.sub = undefined;
         slot.level = entry.data.level;
@@ -7457,6 +7893,7 @@ export class GameEngine {
         slot.id = id;
         slot.kind = kind;
         slot.name = entry.data.name;
+        slot.vocation = entry.data.vocation;
         slot.guildTag = entry.data.guildTag || undefined;
         slot.sub = undefined;
         slot.level = entry.data.level;
@@ -7498,6 +7935,7 @@ export class GameEngine {
         slot.id = npc.id;
         slot.kind = 'npc';
         slot.name = npc.name;
+        slot.vocation = undefined;
         slot.guildTag = undefined;
         slot.sub = npc.sub;
         slot.level = undefined;
@@ -7515,6 +7953,77 @@ export class GameEngine {
         slot.screenY = ((-_projVec.y + 1) * 0.5) * h;
         slot.camDist = Math.hypot(npc.x - camX, npc.y - camY, npc.z - camZ);
         activeItems.push(slot);
+      }
+
+      // Ground Dropped Items & Rare Loot Bags (hovered + nearest 4 within 6.5m, no clutter)
+      this.nearbyLootOverlayCandidates.length = 0;
+      for (const [id, bag] of this.lootMeshes) {
+        if (!bag.group.visible || normalizeFloor(bag.data.floor) !== this.selfFloor) continue;
+        const resolvedDropId = this.resolveBagDropItemId(bag.data);
+        const isHovered = id === this.hoveredEntityId;
+        if (!resolvedDropId && !isHovered && !bag.data.hasRare && !bag.data.isPlayerCorpse) continue;
+        const gx = bag.group.position.x;
+        const gy = bag.group.position.y;
+        const gz = bag.group.position.z;
+        const dx = gx - this.selfPos.x;
+        const dz = gz - this.selfPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (!isHovered && dSq > 42.25) continue;
+        if (isHovered && dSq > 576) continue;
+        const itemDef = resolvedDropId ? ITEMS[resolvedDropId] : undefined;
+        const labelName = itemDef
+          ? bag.data.items?.[0]?.qty && bag.data.items[0].qty > 1
+            ? `${itemDef.name} x${bag.data.items[0].qty}`
+            : itemDef.name
+          : bag.data.monsterName || 'Loot Bag';
+        const rarity: ItemRarity | undefined = itemDef?.rarity ?? (bag.data.hasRare ? 'epic' : undefined);
+        this.nearbyLootOverlayCandidates.push({
+          id,
+          name: labelName,
+          rarity,
+          gx,
+          gy,
+          gz,
+          dSq,
+          isHovered,
+        });
+      }
+      if (this.nearbyLootOverlayCandidates.length > 0) {
+        this.nearbyLootOverlayCandidates.sort((a, b) => {
+          if (a.isHovered !== b.isHovered) return a.isHovered ? -1 : 1;
+          return a.dSq - b.dSq;
+        });
+        const lootLabelCap = Math.min(5, this.nearbyLootOverlayCandidates.length);
+        for (let i = 0; i < lootLabelCap; i++) {
+          const lc = this.nearbyLootOverlayCandidates[i];
+          if (!lc.isHovered && i >= 4) break;
+          _projVec.set(lc.gx, lc.gy + 1.08, lc.gz);
+          _projVec.project(this.camera);
+          if (_projVec.z > 1 || _projVec.z < -1) continue;
+          const slot = this.acquireNameplateSlot(poolIdx++);
+          slot.id = lc.id;
+          slot.kind = 'loot';
+          slot.name = lc.name;
+          slot.vocation = undefined;
+          slot.rarity = lc.rarity;
+          slot.guildTag = undefined;
+          slot.sub = undefined;
+          slot.level = undefined;
+          slot.hpRatio = 1;
+          slot.displayHpRatio = 1;
+          slot.hitFlash = 0;
+          slot.isElite = false;
+          slot.isTarget = false;
+          slot.isHovered = lc.isHovered;
+          slot.isPartyMember = false;
+          slot.skull = 'none';
+          slot.respawnProtected = false;
+          slot.disconnected = false;
+          slot.screenX = ((_projVec.x + 1) * 0.5) * w;
+          slot.screenY = ((-_projVec.y + 1) * 0.5) * h;
+          slot.camDist = Math.hypot(lc.gx - camX, lc.gy - camY, lc.gz - camZ);
+          activeItems.push(slot);
+        }
       }
 
       solveNameplateLayout(activeItems, w, h, refDist, largeMobile);

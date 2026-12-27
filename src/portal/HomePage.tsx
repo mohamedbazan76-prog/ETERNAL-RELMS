@@ -3,10 +3,13 @@ import { ArrowUpRight, ChevronRight, Compass, Expand, Lock, Trophy, Users } from
 import {
   ITEMS,
   MONSTER_TEMPLATES,
+  PVP_CONFIG,
   QUESTS,
   SPELLS,
   VOCATIONS,
   ZONES,
+  type ItemDef,
+  type MonsterTemplate,
   type VocationId,
 } from '../shared/gameData';
 import { FLOOR_IDS, GRID_HEIGHT, GRID_WIDTH } from '../shared/worldGrid';
@@ -30,6 +33,8 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { PORTAL_MEDIA, type PortalMediaAsset } from './mediaLibrary';
 import { ArtworkFrame, VocationIllustration } from './PortalArtwork';
 import { MediaLightbox } from './MediaLightbox';
+import { ItemInspectModal, ItemShowcaseCard } from './ItemPreview3D';
+import { MonsterInspectModal, MonsterShowcaseCard } from './MonsterPreview3D';
 import { formatShortDate, VocationGlyph } from './portalHelpers';
 
 interface HomePageProps {
@@ -90,6 +95,7 @@ const HOME_LIGHTBOX_GALLERY: PortalMediaAsset[] = [
   PORTAL_MEDIA.deepCrystalGrotto,
   PORTAL_MEDIA.abyssVolcanicCavern,
   PORTAL_MEDIA.portSolisHarbor,
+  PORTAL_MEDIA.pvpDuelPhoto,
   PORTAL_MEDIA.guildBattleCamp,
   PORTAL_MEDIA.cathedralExterior,
   PORTAL_MEDIA.ironfistPanorama,
@@ -109,6 +115,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [topPlayers, setTopPlayers] = useState<HighscoreEntry[]>([]);
   const [topGuilds, setTopGuilds] = useState<PortalGuild[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
+  const [inspectedMonster, setInspectedMonster] = useState<MonsterTemplate | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -854,36 +862,16 @@ export const HomePage: React.FC<HomePageProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {FEATURED_MONSTER_IDS.map((mid) => {
                 const m = MONSTER_TEMPLATES[mid];
                 if (!m) return null;
-                const region = getMonsterRegionInfo(m.id, m.zone);
                 return (
-                  <button
+                  <MonsterShowcaseCard
                     key={m.id}
-                    type="button"
-                    onClick={() => onNavigate(region.locationPath || '/creatures')}
-                    className="rounded-xl er-surface-interactive p-4 flex items-center gap-3.5 text-left"
-                  >
-                    <MonsterPortrait monsterId={m.id} size={58} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-bold text-[#fff7e6] truncate">
-                          {m.name}
-                        </span>
-                        {m.isBoss && (
-                          <span className="text-[11px] font-semibold text-rose-300 shrink-0">
-                            Boss
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-[#cbbda4] font-mono-num">
-                        Lv.{m.level} · {m.maxHp.toLocaleString()} HP · {m.xpReward.toLocaleString()} XP
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate">{region.label}</div>
-                    </div>
-                  </button>
+                    monster={m}
+                    onInspect={setInspectedMonster}
+                  />
                 );
               })}
             </div>
@@ -908,34 +896,16 @@ export const HomePage: React.FC<HomePageProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {FEATURED_ITEM_IDS.map((iid) => {
                 const it = ITEMS[iid];
                 if (!it) return null;
-                const obt = getItemObtainability(it.id);
                 return (
-                  <button
+                  <ItemShowcaseCard
                     key={it.id}
-                    type="button"
-                    onClick={() => onNavigate(`/items?q=${encodeURIComponent(it.name)}`)}
-                    className="rounded-xl er-surface-interactive p-4 flex items-start gap-3 text-left"
-                  >
-                    <div className="rounded-lg border border-slate-700/80 bg-[#080b11] p-1.5 shrink-0">
-                      <ItemIcon itemId={it.id} size={36} />
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="font-display text-sm font-bold text-[#fff7e6] truncate">
-                        {it.name}
-                      </div>
-                      <div className="text-xs text-slate-400 capitalize">
-                        {it.rarity} · {it.minLevel ? `Lv.${it.minLevel}+` : 'All Levels'}
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] text-[#c5a059]">
-                        {!obt.canBuyInShop && <Lock className="h-3 w-3 shrink-0" />}
-                        <span className="truncate">{obt.mode}</span>
-                      </div>
-                    </div>
-                  </button>
+                    item={it}
+                    onInspect={(item) => setInspectedItem(item)}
+                  />
                 );
               })}
             </div>
@@ -1085,6 +1055,89 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
+      {/* Open PvP & Protection Zones Spotlight */}
+      <section className="border-t border-slate-800/80 bg-[#0a0e16]">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+            <div className="lg:col-span-6 overflow-hidden rounded-xl er-surface group">
+              <button
+                type="button"
+                onClick={() => openGalleryById('pvpDuelPhoto')}
+                aria-label="Inspect Open PvP duel photograph fullscreen"
+                className="relative block h-full w-full text-left focus:outline-none"
+              >
+                <ArtworkFrame
+                  src={PORTAL_MEDIA.pvpDuelPhoto.src}
+                  alt={PORTAL_MEDIA.pvpDuelPhoto.alt}
+                  mediaType="photo"
+                  showMediaTag
+                  scrim
+                  aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
+                  imgClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <span className="pointer-events-none absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#080b11]/75 text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Expand className="h-3.5 w-3.5" />
+                </span>
+              </button>
+            </div>
+
+            <div className="lg:col-span-6 flex flex-col justify-between gap-6 rounded-xl er-surface p-6 sm:p-8">
+              <div className="space-y-3">
+                <p className="text-xs font-medium text-[#c5a059]">
+                  {summary?.pvpMode || 'Open PvP'} · Classic Risk &amp; Consequence
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#fff7e6]">
+                  Skulls, Safe Havens &amp; Ranked Arena
+                </h2>
+                <p className="text-sm leading-relaxed text-[#d5cab6]">
+                  Cities and harbors remain sheltered Protection Zones, while every frontier road and dungeon floor enforces full skull tracking, unjustified kill timers, amulet safeguards, and anti-farm ranked ELO scrims.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border-y border-slate-800/90 py-5">
+                <div>
+                  <div className="text-xs text-slate-400">White Skull</div>
+                  <div className="mt-1 font-mono-num text-lg font-semibold text-[#f8fafc]">
+                    {Math.round(PVP_CONFIG.whiteSkullDurationMs / 60000)} min
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Red Skull</div>
+                  <div className="mt-1 font-mono-num text-lg font-semibold text-rose-300">
+                    {PVP_CONFIG.redSkullFragThreshold} frags / 24h
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <div className="text-xs text-slate-400">PvP Scaling</div>
+                  <div className="mt-1 font-mono-num text-lg font-semibold text-[#f6d365]">
+                    {Math.round(PVP_CONFIG.pvpDamageScale * 100)}% dmg
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  data-testid="home-pvp-guide-btn"
+                  onClick={() => onNavigate('/pvp')}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-gradient-to-b from-[#e6c16f] to-[#b4883b] px-5 py-2.5 font-display text-xs sm:text-sm font-bold text-[#0b0e14] hover:from-[#f0cd7e] hover:to-[#c59a4a] whitespace-nowrap"
+                >
+                  <span>Explore PvP Guide</span>
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/market')}
+                  className="min-h-[44px] rounded-lg border border-slate-700 bg-[#080b11] px-4 py-2 text-xs sm:text-sm font-medium text-[#e5dcc9] hover:border-[#c5a059]/50 whitespace-nowrap"
+                >
+                  Ranked Arena Hub
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Final Call-to-Action Band */}
       <section className="relative overflow-hidden border-t border-slate-800/80 bg-[#0b0f17]">
         <div className="absolute inset-0">
@@ -1136,6 +1189,19 @@ export const HomePage: React.FC<HomePageProps> = ({
         onChangeIndex={(idx) => setLightboxIndex(idx)}
         onClose={() => setLightboxIndex(null)}
         onNavigate={onNavigate}
+      />
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
+
+      <MonsterInspectModal
+        monster={inspectedMonster}
+        onClose={() => setInspectedMonster(null)}
+        onNavigate={onNavigate}
+        onInspectItem={(it) => setInspectedItem(it)}
       />
     </div>
   );

@@ -15,6 +15,7 @@ import abyssVolcanicCavernImg from '../assets/images/abyss_volcanic_cavern_17981
 import deepCrystalGrottoImg from '../assets/images/deep_crystal_grotto_1798148692646.jpg';
 import portSolisHarborImg from '../assets/images/port_solis_harbor_1798148692804.jpg';
 import guildBattleCampImg from '../assets/images/guild_battle_camp_1798148692898.jpg';
+import pvpDuelPhotoImg from '../assets/images/pvp_coliseum_duel_1798361882447.jpg';
 
 export type MediaKind = 'concept' | 'screenshot' | 'photo';
 
@@ -259,5 +260,15 @@ export const PORTAL_MEDIA: Record<string, PortalMediaAsset> = {
     mediaType: 'photo',
     aspectRatio: '16/9',
     locationPath: '/vocations',
+  },
+  pvpDuelPhoto: {
+    id: 'pvpDuelPhoto',
+    src: pvpDuelPhotoImg,
+    alt: 'Two armored warriors dueling with steel broadsword and kite shield on a torchlit stone bridge over misty canyon ruins',
+    title: 'Open PvP & Arena Combat',
+    caption: 'High-stakes steel clashes outside Protection Zones governed by skulls, frags, and blessings.',
+    mediaType: 'photo',
+    aspectRatio: '16/9',
+    locationPath: '/pvp',
   },
 };

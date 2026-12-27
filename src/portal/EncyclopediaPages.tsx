@@ -6,6 +6,7 @@ import {
   QUESTS,
   normalizeQuestProgress,
   type ItemDef,
+  type MonsterTemplate,
 } from '../shared/gameData';
 import {
   formatItemStatTokens,
@@ -25,6 +26,12 @@ import { portalApi } from '../services/portalApi';
 import { ItemIcon } from '../components/ItemIcon';
 import { MonsterPortrait } from '../components/MonsterPortrait';
 import { QuestEmblemIllustration } from './PortalArtwork';
+import { ItemInspectModal, ItemPreviewImage, ItemShowcaseCard } from './ItemPreview3D';
+import {
+  MonsterInspectModal,
+  MonsterPreviewImage,
+  getMonsterTierTheme,
+} from './MonsterPreview3D';
 import { PageBannerHeader } from './portalHelpers';
 
 // ==================== CREATURES BESTIARY ====================
@@ -43,6 +50,8 @@ const REGION_FILTER_OPTIONS: { id: PortalRegionFilterId; label: string }[] = [
 export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
   const [search, setSearch] = useState('');
   const [regionFilter, setRegionFilter] = useState<PortalRegionFilterId>('all');
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
+  const [inspectedMonster, setInspectedMonster] = useState<MonsterTemplate | null>(null);
   const [levelBracket, setLevelBracket] = useState<'all' | '1-19' | '20-39' | '40-74' | '75+'>('all');
   const [combatFilter, setCombatFilter] = useState<'all' | 'bosses' | 'ranged' | 'melee' | 'conditions'>('all');
   const [spawns, setSpawns] = useState<
@@ -203,39 +212,63 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
               const sp = spawns[m.id];
               const region = getMonsterRegionInfo(m.id, m.zone);
               const profile = getMonsterCombatProfile(m);
+              const tier = getMonsterTierTheme(m);
               return (
                 <article
                   key={m.id}
-                  className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4"
+                  style={{ boxShadow: tier.cardShadow }}
+                  className={`overflow-hidden rounded-xl border ${tier.borderClass} bg-gradient-to-b from-[#111724] via-[#0c111b] to-[#080b11] flex flex-col`}
                 >
-                  <div className="flex items-start gap-4">
-                    <MonsterPortrait monsterId={m.id} size={68} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-lg font-bold text-[#fff7e6] truncate">
-                          {m.name}
-                        </h2>
-                        {m.isBoss && (
-                          <span className="text-xs font-semibold text-rose-300 whitespace-nowrap">
-                            Realm Boss
-                          </span>
-                        )}
+                  <button
+                    type="button"
+                    data-testid={`bestiary-monster-preview-${m.id}`}
+                    onClick={() => setInspectedMonster(m)}
+                    className="group relative flex h-44 sm:h-48 w-full items-center justify-center overflow-hidden border-b border-slate-800/80 bg-[#080b11] transition-colors hover:border-[#c5a059]/60"
+                    aria-label={`Inspect ${m.name} in 3D`}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        background:
+                          'radial-gradient(circle at 50% 48%, rgba(36,49,71,0.58), rgba(8,11,17,0.94) 76%)',
+                      }}
+                    />
+                    <div className="relative z-10 transition-transform duration-200 group-hover:scale-105">
+                      <MonsterPreviewImage monster={m} size={148} showIdleEffect />
+                    </div>
+                    <span className="absolute top-3 left-3 text-[11px] font-semibold tracking-wide rounded-md border border-slate-700/80 bg-[#080b11]/85 px-2 py-0.5 text-[#cbbda4]">
+                      <span className={tier.textClass}>{tier.label}</span> · Lv.{m.level}
+                    </span>
+                    <span className="absolute bottom-2.5 right-3 text-[11px] font-medium text-[#f6d365] opacity-85 group-hover:opacity-100">
+                      Inspect 3D
+                    </span>
+                  </button>
+
+                  <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h2 className="font-display text-lg font-bold text-[#fff7e6] truncate">
+                            {m.name}
+                          </h2>
+                          <p className="text-xs text-[#cbbda4]">
+                            {region.label} · {profile.style} ({profile.rangeMeters}m)
+                            {m.inflictsCondition ? ` · Inflicts ${m.inflictsCondition}` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-400">{region.floorLabel}</p>
+                        </div>
                       </div>
-                      <p className="text-xs text-[#cbbda4]">
-                        Level {m.level} · {region.label} · {profile.style} ({profile.rangeMeters}m)
-                        {m.inflictsCondition ? ` · Inflicts ${m.inflictsCondition}` : ''}
-                      </p>
-                      <p className="text-[11px] text-slate-400">{region.floorLabel}</p>
-                      <div className="mt-2 grid grid-cols-3 gap-2 font-mono-num text-xs">
-                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                      <div className="grid grid-cols-3 gap-2 font-mono-num text-xs">
+                        <div className="rounded bg-[#0a0f17] border border-slate-800/70 px-2.5 py-1.5">
                           <div className="text-[10px] text-slate-400">Health</div>
                           <div className="font-bold text-red-300">{m.maxHp.toLocaleString()} HP</div>
                         </div>
-                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                        <div className="rounded bg-[#0a0f17] border border-slate-800/70 px-2.5 py-1.5">
                           <div className="text-[10px] text-slate-400">Experience</div>
                           <div className="font-bold text-[#f6d365]">{m.xpReward.toLocaleString()} XP</div>
                         </div>
-                        <div className="rounded bg-[#0a0f17] px-2.5 py-1.5">
+                        <div className="rounded bg-[#0a0f17] border border-slate-800/70 px-2.5 py-1.5">
                           <div className="text-[10px] text-slate-400">Damage</div>
                           <div className="font-bold text-slate-200">
                             {m.attackMin}–{m.attackMax}
@@ -243,7 +276,6 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
                         </div>
                       </div>
                     </div>
-                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-num">
                     <span>
@@ -275,14 +307,14 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
                           <button
                             key={drop.itemId}
                             type="button"
-                            onClick={() =>
-                              onNavigate(`/items?q=${encodeURIComponent(def.name)}`)
-                            }
-                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-[#0a0f17] px-2.5 py-1.5 text-left text-xs hover:border-[#c5a059]/50"
+                            onClick={() => setInspectedItem(def)}
+                            className="flex items-center justify-between gap-2.5 rounded-lg border border-slate-800/90 bg-[#0a0f17] px-2.5 py-2 text-left text-xs hover:border-[#c5a059]/60 transition-colors"
                           >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <ItemIcon itemId={def.id} size={22} />
-                              <span className="truncate text-[#e6dfd1]">{def.name}</span>
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className="rounded-md border border-slate-700/70 bg-[#080b11] p-1 shrink-0">
+                                <ItemPreviewImage itemId={def.id} size={36} />
+                              </span>
+                              <span className="truncate font-medium text-[#e6dfd1]">{def.name}</span>
                             </span>
                             <span className="font-mono-num text-[11px] text-[#c5a059] shrink-0">
                               {drop.chance * 100 < 10 && (drop.chance * 100) % 1 !== 0
@@ -294,12 +326,26 @@ export const CreaturesPage: React.FC<{ onNavigate: (path: string) => void }> = (
                       })}
                     </div>
                   </div>
+                  </div>
                 </article>
               );
             })}
           </div>
         )}
       </div>
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
+
+      <MonsterInspectModal
+        monster={inspectedMonster}
+        onClose={() => setInspectedMonster(null)}
+        onNavigate={onNavigate}
+        onInspectItem={(it) => setInspectedItem(it)}
+      />
     </div>
   );
 };
@@ -321,6 +367,7 @@ export const ItemsPage: React.FC<{ initialQuery?: string; onNavigate?: (path: st
   const [category, setCategory] = useState<string>('all');
   const [rarity, setRarity] = useState<string>('all');
   const [obtainFilter, setObtainFilter] = useState<'all' | 'shop' | 'loot_only'>('all');
+  const [inspectedItem, setInspectedItem] = useState<ItemDef | null>(null);
 
   useEffect(() => {
     setSearch(initialQuery);
@@ -434,92 +481,22 @@ export const ItemsPage: React.FC<{ initialQuery?: string; onNavigate?: (path: st
           Showing {items.length} of {Object.keys(ITEMS).length} items
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((it) => {
-            const statTokens = formatItemStatTokens(it);
-            const obt = getItemObtainability(it.id);
-            const drops = getItemDropSources(it.id).slice(0, 3);
-            const chests = getItemChestSources(it.id).slice(0, 2);
-            const quests = getItemQuestSources(it.id).slice(0, 2);
-            const classLabel = formatVocationsLabel(it.allowedVocations);
-            const sellVal = Math.max(0, it.sellValue || Math.round((it.price || 0) * 0.45));
-
-            return (
-              <div
-                key={it.id}
-                className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-start gap-3">
-                    <div className="rounded-lg border border-slate-700/80 bg-[#090d14] p-1.5 shrink-0">
-                      <ItemIcon itemId={it.id} size={38} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h2 className="font-display text-base font-bold text-[#fff7e6] truncate">
-                        {it.name}
-                      </h2>
-                      <div className="text-xs">
-                        <span className={`capitalize font-semibold ${RARITY_COLOR[it.rarity]}`}>
-                          {it.rarity}
-                        </span>
-                        <span className="text-slate-500"> · </span>
-                        <span className="capitalize text-slate-400">
-                          {it.slot ? `${it.slot} slot` : it.category}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#cbbda4]">{classLabel}</div>
-                    </div>
-                  </div>
-                  <p className="mt-2.5 text-xs text-[#b9b2a4] leading-relaxed">{it.description}</p>
-                </div>
-
-                <div className="space-y-2 border-t border-slate-800/80 pt-2.5 text-xs">
-                  {statTokens.length > 0 && (
-                    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono-num text-[#f6d365]">
-                      {statTokens.map((tk) => (
-                        <span key={tk}>{tk}</span>
-                      ))}
-                    </div>
-                  )}
-
-                  {drops.length > 0 && (
-                    <div className="text-[11px] text-[#d5cab6] truncate">
-                      <span className="text-slate-400">Drops: </span>
-                      {drops.map((d) => d.monsterName).join(', ')}
-                    </div>
-                  )}
-                  {chests.length > 0 && (
-                    <div className="text-[11px] text-[#d5cab6] truncate">
-                      <span className="text-slate-400">Chests: </span>
-                      {chests.map((c) => c.chestName).join(', ')}
-                    </div>
-                  )}
-                  {quests.length > 0 && (
-                    <div className="text-[11px] text-[#d5cab6] truncate">
-                      <span className="text-slate-400">Quests: </span>
-                      {quests.map((q) => q.questTitle).join(', ')}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono-num">
-                    <span>
-                      {it.minLevel ? `Lv.${it.minLevel}+` : 'Any Lv'} · {it.weight} oz
-                    </span>
-                    <span className={obt.canBuyInShop ? 'text-emerald-300' : 'inline-flex items-center gap-1 text-amber-200'}>
-                      {!obt.canBuyInShop && <Lock className="h-3 w-3 shrink-0" />}
-                      <span>
-                        {obt.canBuyInShop
-                          ? `Shop ${it.price} gp · Sell ${sellVal} gp`
-                          : `${obt.mode} · Sell ${sellVal} gp`}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {items.map((it) => (
+            <ItemShowcaseCard
+              key={it.id}
+              item={it}
+              onInspect={(selected) => setInspectedItem(selected)}
+            />
+          ))}
         </div>
       </div>
+
+      <ItemInspectModal
+        item={inspectedItem}
+        onClose={() => setInspectedItem(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

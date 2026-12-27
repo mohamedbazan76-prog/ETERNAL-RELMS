@@ -1,4 +1,4 @@
-import type { SkullTier } from '../shared/gameData';
+import type { ItemRarity, SkullTier, VocationId } from '../shared/gameData';
 
 export type NameplateMode = 'always' | 'hover' | 'off';
 
@@ -49,15 +49,17 @@ export function writeNameplateSettings(settings: NameplateSettings): void {
   }
 }
 
-export type NameplateEntityKind = 'self' | 'player' | 'monster' | 'boss' | 'npc';
+export type NameplateEntityKind = 'self' | 'player' | 'monster' | 'boss' | 'npc' | 'loot';
 
 export interface NameplateItem {
   id: string;
   kind: NameplateEntityKind;
   name: string;
+  vocation?: VocationId;
   guildTag?: string;
   sub?: string; // role label for NPCs or compact level label for monsters/players
   level?: number;
+  rarity?: ItemRarity;
   hpRatio: number; // 0..1
   displayHpRatio: number; // smoothed trailing drain ratio 0..1
   hitFlash: number; // 0..1 subtle bright flash when taking damage
@@ -182,8 +184,15 @@ export function resolveHealthBarPalette(ratio: number, isNpc = false): HealthBar
  */
 export function resolveEntityNameColor(
   kind: NameplateEntityKind,
-  opts?: { isElite?: boolean; skull?: SkullTier; isTarget?: boolean }
+  opts?: { isElite?: boolean; skull?: SkullTier; isTarget?: boolean; rarity?: ItemRarity }
 ): string {
+  if (kind === 'loot') {
+    if (opts?.rarity === 'legendary') return '#fbbf24';
+    if (opts?.rarity === 'epic') return '#c084fc';
+    if (opts?.rarity === 'rare') return '#38bdf8';
+    if (opts?.rarity === 'uncommon') return '#4ade80';
+    return '#f8fafc';
+  }
   if (kind === 'npc') return '#22d3ee';
   if (kind === 'boss') return '#fbbf24';
   if (kind === 'self') return '#d1fae5';
@@ -219,6 +228,7 @@ export function computeLabelPriority(item: NameplateItem): number {
   if (item.kind === 'player') return 62;
   if (item.kind === 'monster' && item.hpRatio < 0.999) return 48;
   if (item.kind === 'npc') return 42;
+  if (item.kind === 'loot') return 34;
   if (item.isElite) return 32;
   return 20;
 }
@@ -354,24 +364,32 @@ export function solveNameplateLayout(
     it.priority = computeLabelPriority(it);
 
     const isBoss = it.kind === 'boss';
+    const isLoot = it.kind === 'loot';
     const isTarget = it.isTarget;
-    const baseBarW = isBoss ? 66 : it.kind === 'self' || it.kind === 'player' ? 50 : it.kind === 'npc' ? 42 : 44;
-    const baseBarH = isBoss ? 6.5 : it.kind === 'npc' ? 3.5 : 5;
-    it.barW = Math.round(baseBarW * scale * (isTarget ? 1.12 : 1));
-    it.barH = Math.max(3, Math.round(baseBarH * scale * (isTarget ? 1.18 : 1)));
-    it.fontSize = Math.max(9.5, Math.min(16, (isBoss ? 12.5 : it.kind === 'self' ? 11.5 : 10.8) * scale));
+    const baseBarW = isLoot ? 0 : isBoss ? 66 : it.kind === 'self' || it.kind === 'player' ? 50 : it.kind === 'npc' ? 42 : 44;
+    const baseBarH = isLoot ? 0 : isBoss ? 6.5 : it.kind === 'npc' ? 3.5 : 5;
+    it.barW = isLoot ? 0 : Math.round(baseBarW * scale * (isTarget ? 1.12 : 1));
+    it.barH = isLoot ? 0 : Math.max(3, Math.round(baseBarH * scale * (isTarget ? 1.18 : 1)));
+    it.fontSize = Math.max(9.5, Math.min(16, (isBoss ? 12.5 : it.kind === 'self' ? 11.5 : 10.6) * scale));
     it.drawX = it.screenX;
     it.drawY = it.screenY;
     it.alpha = 1.0;
     it.showName = true;
-    it.showBar = true;
+    it.showBar = !isLoot;
+    const isPlayerIdentity = it.kind === 'self' || it.kind === 'player';
     it.showLevel =
-      it.kind === 'boss' ||
-      it.isTarget ||
-      it.isHovered ||
-      ((it.kind === 'monster' || it.kind === 'player') &&
-        scale >= (largeMobile ? 1.0 : 0.88) &&
-        count <= (viewW <= 640 ? 18 : 34));
+      !isLoot &&
+      (it.kind === 'boss' ||
+        it.kind === 'self' ||
+        it.isTarget ||
+        it.isHovered ||
+        (isPlayerIdentity && it.isPartyMember) ||
+        (isPlayerIdentity &&
+          scale >= (largeMobile ? 0.94 : 0.8) &&
+          count <= (viewW <= 640 ? 28 : 48)) ||
+        (it.kind === 'monster' &&
+          scale >= (largeMobile ? 1.0 : 0.88) &&
+          count <= (viewW <= 640 ? 18 : 34)));
   }
 
   // Sort DESCENDING by priority, then CLOSER camera distance first for layout placement
@@ -385,16 +403,23 @@ export function solveNameplateLayout(
   void placedCountStart;
 
   const isCompactCrowd = count >= (viewW <= 640 ? 22 : 42);
-  const stackStep = Math.round(16 * (largeMobile ? 1.2 : 1));
+  const stackStep = Math.round((largeMobile ? 21 : 18));
   const maxStacks = isCompactCrowd ? 2 : 3;
 
   for (let i = 0; i < count; i++) {
     const it = items[i];
+    const isPlayerPill = it.kind === 'self' || it.kind === 'player';
     // Fast width estimate (avoids expensive Canvas measureText during overlap sweep!)
-    const extraChars = (it.guildTag ? it.guildTag.length + 3 : 0) + (it.showLevel && it.level ? 5 : 0);
-    const estTextW = Math.max(it.barW + 8, (it.name.length + extraChars) * it.fontSize * 0.56 + (it.kind === 'boss' || it.isPartyMember || (it.skull && it.skull !== 'none') ? 14 : 4));
+    const extraChars =
+      (it.guildTag ? it.guildTag.length + 3 : 0) +
+      (it.showLevel && it.level ? (isPlayerPill ? 7 : 5) : 0);
+    const iconPad =
+      (isPlayerPill && it.vocation ? it.fontSize * 1.15 : 0) +
+      (it.kind === 'boss' || it.isPartyMember || (it.skull && it.skull !== 'none') ? 14 : 4) +
+      (isPlayerPill ? 14 : 0);
+    const estTextW = Math.max(it.barW + 8, (it.name.length + extraChars) * it.fontSize * 0.56 + iconPad);
     const halfW = estTextW * 0.5 + 3;
-    const totalH = it.fontSize + it.barH + 6;
+    const totalH = it.fontSize + it.barH + (isPlayerPill ? 11 : 6);
 
     // Off-screen quick clamp/skip
     if (
@@ -635,6 +660,126 @@ function drawSelfDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, 
   ctx.restore();
 }
 
+/**
+ * Draws crisp vector vocation class icon for player overhead pills:
+ * - knight: steel/blue shield
+ * - paladin: gold/green bow
+ * - druid: emerald green leaf
+ * - sorcerer: purple arcane flame
+ */
+export function drawVocationBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  vocation: VocationId
+): void {
+  const r = size * 0.46;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (vocation === 'knight') {
+    // Steel & sky-blue kite shield
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r * 0.86, cy - r * 0.48);
+    ctx.lineTo(cx + r * 0.7, cy + r * 0.38);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r * 0.7, cy + r * 0.38);
+    ctx.lineTo(cx - r * 0.86, cy - r * 0.48);
+    ctx.closePath();
+    ctx.fillStyle = '#0284c7';
+    ctx.strokeStyle = '#082f49';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fill();
+    // Bright steel inner facet
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.72);
+    ctx.lineTo(cx + r * 0.56, cy - r * 0.34);
+    ctx.lineTo(cx, cy + r * 0.68);
+    ctx.lineTo(cx - r * 0.56, cy - r * 0.34);
+    ctx.closePath();
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fill();
+  } else if (vocation === 'paladin') {
+    // Gold curved bow + emerald arrow
+    ctx.strokeStyle = '#14260c';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.1, cy, r * 0.84, -Math.PI * 0.46, Math.PI * 0.46, false);
+    ctx.stroke();
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.1, cy, r * 0.84, -Math.PI * 0.46, Math.PI * 0.46, false);
+    ctx.stroke();
+    // Bowstring
+    ctx.strokeStyle = '#dcfce7';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.02, cy - r * 0.82);
+    ctx.lineTo(cx - r * 0.02, cy + r * 0.82);
+    ctx.stroke();
+    // Emerald arrow shaft & broadhead
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.75, cy);
+    ctx.lineTo(cx + r * 0.88, cy);
+    ctx.stroke();
+    ctx.fillStyle = '#4ade80';
+    ctx.beginPath();
+    ctx.moveTo(cx + r * 1.0, cy);
+    ctx.lineTo(cx + r * 0.45, cy - r * 0.34);
+    ctx.lineTo(cx + r * 0.45, cy + r * 0.34);
+    ctx.closePath();
+    ctx.fill();
+  } else if (vocation === 'druid') {
+    // Emerald green nature leaf
+    ctx.beginPath();
+    ctx.moveTo(cx + r * 0.76, cy - r * 0.76);
+    ctx.quadraticCurveTo(cx + r * 0.9, cy + r * 0.55, cx - r * 0.72, cy + r * 0.74);
+    ctx.quadraticCurveTo(cx - r * 0.58, cy - r * 0.86, cx + r * 0.76, cy - r * 0.76);
+    ctx.closePath();
+    ctx.fillStyle = '#22c55e';
+    ctx.strokeStyle = '#052e16';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fill();
+    // Bright leaf vein
+    ctx.strokeStyle = '#dcfce7';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.74, cy + r * 0.76);
+    ctx.quadraticCurveTo(cx - r * 0.05, cy - r * 0.02, cx + r * 0.52, cy - r * 0.52);
+    ctx.stroke();
+  } else {
+    // Sorcerer purple arcane flame
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 1.02);
+    ctx.bezierCurveTo(cx + r * 0.48, cy - r * 0.45, cx + r * 0.92, cy + r * 0.1, cx + r * 0.55, cy + r * 0.68);
+    ctx.quadraticCurveTo(cx, cy + r * 1.06, cx - r * 0.55, cy + r * 0.68);
+    ctx.bezierCurveTo(cx - r * 0.92, cy + r * 0.1, cx - r * 0.42, cy - r * 0.35, cx, cy - r * 1.02);
+    ctx.closePath();
+    ctx.fillStyle = '#a855f7';
+    ctx.strokeStyle = '#2e1065';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fill();
+    // Bright inner arcane core
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.35);
+    ctx.quadraticCurveTo(cx + r * 0.38, cy + r * 0.25, cx, cy + r * 0.68);
+    ctx.quadraticCurveTo(cx - r * 0.38, cy + r * 0.25, cx, cy - r * 0.35);
+    ctx.closePath();
+    ctx.fillStyle = '#f5d0fe';
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export interface ResolvedFloaterPos {
   x: number;
   y: number;
@@ -835,24 +980,32 @@ export function drawNameplateOverlay(
       }
     }
 
-    // Name + icons line
+    // Name + icons line (+ Tibia-style dark translucent brass-bordered pill for ALL players)
     if (it.showName) {
-      const nameY = (it.showBar ? barY - 3 : barBottomY - 2) - it.fontSize * 0.5;
-      const isBold = isBoss || it.kind === 'self' || it.isTarget;
+      const isPlayerPill = it.kind === 'self' || it.kind === 'player';
+      const nameY = (it.showBar ? barY - (isPlayerPill ? 6.5 : 3) : barBottomY - 2) - it.fontSize * 0.5;
+      const isBold = isBoss || isPlayerPill || it.isTarget || (it.kind === 'loot' && it.isHovered);
       const nameColor = resolveEntityNameColor(it.kind, {
         isElite: it.isElite,
         skull: it.skull,
         isTarget: it.isTarget,
+        rarity: it.rarity,
       });
 
-      const iconSize = Math.max(9, it.fontSize * 0.92);
+      const iconSize = Math.max(9.5, it.fontSize * 0.96);
       const showCrown = isBoss;
-      const showSelfMark = it.kind === 'self';
+      const showVocation = Boolean(isPlayerPill && it.vocation);
+      const showSelfMark = it.kind === 'self' && !showVocation;
       const showSkull = Boolean(it.skull && it.skull !== 'none');
       const showParty = Boolean(it.isPartyMember && it.kind !== 'self');
       const showShield = Boolean(it.respawnProtected);
       const tagStr = it.guildTag ? `[${it.guildTag}] ` : '';
-      const levelStr = it.showLevel && it.level && (it.kind === 'monster' || it.kind === 'boss') ? ` Lv${it.level}` : '';
+      const levelStr =
+        it.showLevel && it.level && (it.kind === 'monster' || it.kind === 'boss' || isPlayerPill)
+          ? isPlayerPill
+            ? ` Lv. ${it.level}`
+            : ` Lv${it.level}`
+          : '';
       const showDc = Boolean(it.disconnected);
 
       // Measure components accurately for crisp centering
@@ -867,13 +1020,14 @@ export function drawNameplateOverlay(
 
       let levelW = 0;
       if (levelStr) {
-        ctx.font = getTagFont(Math.max(8.5, it.fontSize * 0.82));
+        ctx.font = getTagFont(Math.max(8.5, it.fontSize * (isPlayerPill ? 0.84 : 0.82)));
         levelW = ctx.measureText(levelStr).width;
       }
 
-      const gap = 2.5;
+      const gap = 3;
       const leftIconsW =
         (showCrown ? iconSize + gap : 0) +
+        (showVocation ? iconSize * 1.05 + gap : 0) +
         (showSelfMark ? iconSize * 0.85 + gap : 0) +
         (showSkull ? iconSize + gap : 0) +
         (showParty ? iconSize * 0.9 + gap : 0) +
@@ -881,12 +1035,46 @@ export function drawNameplateOverlay(
       const rightIconsW = showDc ? 18 : 0;
       const totalW = leftIconsW + tagW + nameW + levelW + rightIconsW;
 
+      // Dark translucent brass/gold-bordered identity pill for all players (readable on snow, sand & caves)
+      if (isPlayerPill) {
+        const padX = Math.max(5.5, it.fontSize * 0.48);
+        const pillW = Math.max(barW + 8, totalW + padX * 2);
+        const pillH = Math.max(15, it.fontSize + 6.5);
+        const pillX = x - pillW * 0.5;
+        const pillY = nameY - pillH * 0.5;
+
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, Math.min(7, pillH * 0.42));
+        ctx.fillStyle = it.isTarget
+          ? 'rgba(38, 12, 16, 0.86)'
+          : it.kind === 'self'
+          ? 'rgba(9, 18, 22, 0.84)'
+          : 'rgba(8, 12, 20, 0.82)';
+        ctx.fill();
+
+        // Crisp brass/gold border (tinted on self/party/pvp target)
+        ctx.lineWidth = it.isTarget || it.kind === 'self' ? 1.35 : 1.1;
+        ctx.strokeStyle = it.isTarget
+          ? 'rgba(248, 113, 113, 0.92)'
+          : it.skull === 'red' || it.skull === 'black'
+          ? 'rgba(239, 68, 68, 0.86)'
+          : it.isPartyMember
+          ? 'rgba(45, 212, 191, 0.82)'
+          : it.kind === 'self'
+          ? 'rgba(226, 193, 112, 0.92)'
+          : 'rgba(202, 164, 88, 0.78)';
+        ctx.stroke();
+      }
+
       let curX = x - totalW * 0.5;
       ctx.textAlign = 'left';
 
       if (showCrown) {
         drawCrownIcon(ctx, curX + iconSize * 0.5, nameY, iconSize);
         curX += iconSize + gap;
+      }
+      if (showVocation && it.vocation) {
+        drawVocationBadge(ctx, curX + iconSize * 0.52, nameY, iconSize, it.vocation);
+        curX += iconSize * 1.05 + gap;
       }
       if (showSelfMark) {
         drawSelfDiamond(ctx, curX + iconSize * 0.4, nameY, iconSize);
@@ -908,7 +1096,7 @@ export function drawNameplateOverlay(
       // Guild tag
       if (tagStr) {
         ctx.font = getTagFont(Math.max(8.5, it.fontSize * 0.86));
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.94)';
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.96)';
         ctx.lineWidth = 2.8;
         ctx.strokeText(tagStr, curX, nameY);
         ctx.fillStyle = '#e2c98d';
@@ -922,21 +1110,21 @@ export function drawNameplateOverlay(
         ? 'rgba(28, 16, 0, 0.95)'
         : it.isTarget
         ? 'rgba(0, 0, 0, 0.98)'
-        : 'rgba(0, 0, 0, 0.92)';
-      ctx.lineWidth = isBoss || it.isTarget || it.kind === 'self' ? 3.2 : 2.7;
+        : 'rgba(0, 0, 0, 0.95)';
+      ctx.lineWidth = isBoss || it.isTarget || it.kind === 'self' ? 3.2 : 2.8;
       ctx.strokeText(it.name, curX, nameY);
       ctx.fillStyle = nameColor;
       ctx.fillText(it.name, curX, nameY);
       curX += nameW;
 
-      // Compact monster level (only when it fits cleanly)
+      // Player ("Lv. XX") & monster ("LvXX") level display
       if (levelStr) {
-        ctx.font = getTagFont(Math.max(8.5, it.fontSize * 0.82));
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-        ctx.lineWidth = 2.5;
-        ctx.strokeText(levelStr, curX, nameY + 0.5);
-        ctx.fillStyle = isBoss ? '#fde68a' : '#cbd5e1';
-        ctx.fillText(levelStr, curX, nameY + 0.5);
+        ctx.font = getTagFont(Math.max(8.5, it.fontSize * (isPlayerPill ? 0.84 : 0.82)));
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.95)';
+        ctx.lineWidth = 2.6;
+        ctx.strokeText(levelStr, curX, nameY + 0.4);
+        ctx.fillStyle = isBoss ? '#fde68a' : isPlayerPill ? '#f6d365' : '#cbd5e1';
+        ctx.fillText(levelStr, curX, nameY + 0.4);
         curX += levelW;
       }
 

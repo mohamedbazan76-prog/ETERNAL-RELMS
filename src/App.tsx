@@ -62,6 +62,7 @@ import {
   getEffectiveFeedSeconds,
   getLandmarkAt,
   getMaxCapacity,
+  isFoodItem,
   normalizeFloor,
   normalizeQuestProgress,
   sanitizeAppearance,
@@ -193,11 +194,23 @@ import { PerfMonitorOverlay } from './components/PerfMonitorOverlay';
 import { HudDraggableBox } from './components/HudWindow';
 import { PotionQuickButtons } from './components/PotionQuickBar';
 import {
+  HOTBAR_SLOT_COUNT,
+  QuickItemHotbar,
+  loadHotbarBindings,
+  saveHotbarBindings,
+} from './components/QuickItemHotbar';
+import {
+  UniversalDragProvider,
+  useUniversalDrag,
+  type UniversalDragCallbacks,
+} from './components/UniversalDragContext';
+import {
   BattleListPanel,
   CorpseLootModal,
   DeathScreenModal,
   NpcDialogueModal,
 } from './components/TibiaModals';
+import { ItemIcon } from './components/ItemIcon';
 import { PortalShell } from './portal/PortalShell';
 import { HomePage } from './portal/HomePage';
 
@@ -269,6 +282,9 @@ const ForgottenCathedralPage = lazy(() =>
 );
 const IronfistCampPage = lazy(() =>
   import('./portal/LocationPages').then((m) => ({ default: m.IronfistCampPage }))
+);
+const PvpGuidePage = lazy(() =>
+  import('./portal/PvpGuidePage').then((m) => ({ default: m.PvpGuidePage }))
 );
 
 const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
@@ -857,6 +873,98 @@ const SpellActionStrip: React.FC<{
 );
 SpellActionStrip.displayName = 'SpellActionStrip';
 
+const DraggableNearbyLootButton: React.FC<{
+  bag: WorldLootBag;
+  onPickup: (bagId: string) => void;
+  onOpenCorpse: (bagId: string) => void;
+}> = React.memo(({ bag, onPickup, onOpenCorpse }) => {
+  const {
+    beginMouseDrag,
+    endMouseDrag,
+    startTouchDrag,
+    moveTouchDrag,
+    endTouchDrag,
+    consumeSuppressedClick,
+    isLifted,
+  } = useUniversalDrag();
+
+  const droppedItemId = bag.droppedItemId || bag.items?.[0]?.itemId || '';
+  const droppedQty = Math.max(1, bag.items?.[0]?.qty || 1);
+  const droppedItemDef = droppedItemId ? ITEMS[droppedItemId] : undefined;
+  const canDragGroundItem = Boolean(bag.isDroppedItem && droppedItemDef);
+  const lifted = canDragGroundItem && isLifted({ source: 'ground_bag', bagId: bag.id });
+  const rarityBorderClass =
+    droppedItemDef?.rarity === 'legendary'
+      ? 'border-amber-400 bg-gradient-to-b from-[#3d2508] to-[#211303] text-amber-100'
+      : droppedItemDef?.rarity === 'epic' || bag.hasRare
+      ? 'border-purple-400 bg-gradient-to-b from-[#33174f] to-[#1a0b2b] text-purple-100'
+      : droppedItemDef?.rarity === 'rare'
+      ? 'border-sky-400 bg-gradient-to-b from-[#0d2d45] to-[#081b2a] text-sky-100'
+      : droppedItemDef?.rarity === 'uncommon'
+      ? 'border-emerald-400 bg-gradient-to-b from-[#0d3524] to-[#061d14] text-emerald-100'
+      : 'border-[#f6d365] bg-gradient-to-b from-[#33240d] to-[#1e1407] text-[#fde68a]';
+
+  return (
+    <button
+      type="button"
+      data-testid="open-corpse-btn"
+      draggable={canDragGroundItem}
+      title={
+        canDragGroundItem
+          ? `Tap to pick up ${bag.monsterName} or drag into your Backpack`
+          : `Open ${bag.monsterName}`
+      }
+      onTouchStart={(e) => {
+        e.stopPropagation();
+        if (!canDragGroundItem) return;
+        startTouchDrag(e, {
+          source: 'ground_bag',
+          bagId: bag.id,
+          itemId: droppedItemId,
+          qty: droppedQty,
+        });
+      }}
+      onTouchMove={moveTouchDrag}
+      onTouchEnd={endTouchDrag}
+      onTouchCancel={endTouchDrag}
+      onDragStart={(e) => {
+        if (!canDragGroundItem) return;
+        beginMouseDrag(e, {
+          source: 'ground_bag',
+          bagId: bag.id,
+          itemId: droppedItemId,
+          qty: droppedQty,
+        });
+      }}
+      onDragEnd={endMouseDrag}
+      onClick={() => {
+        if (consumeSuppressedClick()) return;
+        soundEngine.playLoot();
+        if (bag.isDroppedItem) {
+          onPickup(bag.id);
+        } else {
+          onOpenCorpse(bag.id);
+        }
+      }}
+      className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-lg active:scale-95 transition-opacity ${
+        lifted ? 'opacity-35 grayscale' : ''
+      } ${rarityBorderClass}`}
+    >
+      {canDragGroundItem ? (
+        <ItemIcon itemId={droppedItemId} size={22} />
+      ) : (
+        <PackageOpen className="h-3.5 w-3.5 text-[#f6d365]" />
+      )}
+      <span>
+        {bag.isDroppedItem
+          ? `Pick up ${droppedItemDef?.name || bag.monsterName}${droppedQty > 1 ? ` x${droppedQty}` : ''}`
+          : `Open ${bag.monsterName}`}
+      </span>
+    </button>
+  );
+});
+DraggableNearbyLootButton.displayName = 'DraggableNearbyLootButton';
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -1059,11 +1167,39 @@ export default function App() {
   const editHudModeRef = useRef(editHudMode);
   editHudModeRef.current = editHudMode;
   const [selectedHudId, setSelectedHudId] = useState<HudElementId | null>(null);
+  const [hotbarSlots, setHotbarSlots] = useState<(string | null)[]>(() =>
+    loadHotbarBindings(character.id)
+  );
+  useEffect(() => {
+    setHotbarSlots(loadHotbarBindings(character.id));
+  }, [character.id]);
+  const dragActionBridgeRef = useRef<{
+    requestDrop: (
+      target: { source: 'bag'; uid: string; qty?: number } | { source: 'equip'; slot: EquipSlot },
+      itemId: string,
+      qty?: number
+    ) => void;
+    requestSell: (
+      source: 'bag' | 'equip',
+      uid: string,
+      slot: EquipSlot | undefined,
+      itemId: string,
+      qty: number
+    ) => void;
+  } | null>(null);
   const [potionCooldownUntil, setPotionCooldownUntil] = useState(0);
   const [potionFeedbackMsg, setPotionFeedbackMsg] = useState<{
     text: string;
     kind: 'error' | 'info';
   } | null>(null);
+  const [damageFlashActive, setDamageFlashActive] = useState(false);
+  const [levelUpFlashActive, setLevelUpFlashActive] = useState(false);
+  const [questCompleteBanner, setQuestCompleteBanner] = useState<{ title: string; key: number } | null>(null);
+  const [eatButtonPulse, setEatButtonPulse] = useState(false);
+  const damageFlashTimerRef = useRef<number | null>(null);
+  const levelUpFlashTimerRef = useRef<number | null>(null);
+  const questBannerTimerRef = useRef<number | null>(null);
+  const eatPulseTimerRef = useRef<number | null>(null);
   const lastPotionClientAtRef = useRef(0);
   const [feedClockMs, setFeedClockMs] = useState(() => Date.now());
   const feedSyncAnchorRef = useRef<{ feedSeconds: number; atMs: number }>({
@@ -2156,6 +2292,7 @@ export default function App() {
               joinedFloor
             );
             engineRef.current?.syncWorldState(initPlayers, initMonsters, msg.lootBags || []);
+            engineRef.current?.syncOpenedChests(joinedChar.quests);
             const savedTracked = readTrackedQuest(msg.playerId);
             if (savedTracked) {
               setTrackedQuestId(savedTracked);
@@ -2208,19 +2345,44 @@ export default function App() {
           reqSeq
         );
       } else if (msg.type === 'self_sync') {
-        const prevQuests = characterRef.current.quests;
+        const prevChar = characterRef.current;
+        const prevQuests = prevChar.quests;
         const rawUpdated = msg.character as CharacterData;
         const sessionSeq = Math.max(
           sessionConfirmedCloudSeqRef.current.get(rawUpdated.id) ?? 0,
           getConfirmedCloudSaveSeq(rawUpdated.id)
         );
         const updated = mergeSessionSaveSeq(rawUpdated, sessionSeq);
+        const sameCharacter = prevChar.id === updated.id;
+        if (sameCharacter && updated.hp < prevChar.hp && prevChar.hp > 0 && updated.hp >= 0) {
+          setDamageFlashActive(true);
+          if (damageFlashTimerRef.current !== null) window.clearTimeout(damageFlashTimerRef.current);
+          damageFlashTimerRef.current = window.setTimeout(() => {
+            setDamageFlashActive(false);
+            damageFlashTimerRef.current = null;
+          }, 300);
+        }
+        if (sameCharacter && updated.level > prevChar.level) {
+          engineRef.current?.triggerLevelUpVisual();
+          setLevelUpFlashActive(true);
+          if (levelUpFlashTimerRef.current !== null) window.clearTimeout(levelUpFlashTimerRef.current);
+          levelUpFlashTimerRef.current = window.setTimeout(() => {
+            setLevelUpFlashActive(false);
+            levelUpFlashTimerRef.current = null;
+          }, 620);
+        }
         for (const qDef of QUESTS) {
           const prevP = prevQuests[qDef.id];
           const nextP = updated.quests[qDef.id];
           if (nextP) {
             if (nextP.status === 'completed' && prevP?.status !== 'completed') {
               soundEngine.playQuest('complete');
+              setQuestCompleteBanner({ title: qDef.title, key: Date.now() });
+              if (questBannerTimerRef.current !== null) window.clearTimeout(questBannerTimerRef.current);
+              questBannerTimerRef.current = window.setTimeout(() => {
+                setQuestCompleteBanner(null);
+                questBannerTimerRef.current = null;
+              }, 2800);
               break;
             } else if (
               prevP &&
@@ -2243,6 +2405,7 @@ export default function App() {
         }
         setCharacter(updated);
         engineRef.current?.syncSelfEquipment(updated);
+        engineRef.current?.syncOpenedChests(updated.quests);
         setPortalCharacters((prev) =>
           prev.map((pc) =>
             pc.id === updated.id
@@ -3035,20 +3198,20 @@ export default function App() {
     [getRtClient, handleSaveProgressNow, navigateTo, refreshRealmSummary, refreshPortalAccount, requestLogoutPermission]
   );
 
-  // Nearest Loot Bag for 1-tap mobile Loot button (floor-scoped)
+  // Nearest Loot Bag for 1-tap mobile Loot button (floor-scoped, using live transform)
   const nearbyLootBag = useMemo(() => {
     let best: WorldLootBag | null = null;
     let bestDist = 6.5;
     for (const bag of lootBags) {
       if (normalizeFloor(bag.floor) !== playerFloor) continue;
-      const d = Math.hypot(bag.x - character.posX, bag.z - character.posZ);
+      const d = Math.hypot(bag.x - selfTransform.x, bag.z - selfTransform.z);
       if (d < bestDist) {
         bestDist = d;
         best = bag;
       }
     }
     return best;
-  }, [lootBags, character.posX, character.posZ, playerFloor]);
+  }, [lootBags, selfTransform.x, selfTransform.z, playerFloor]);
 
   // Nearest Stair Portal for 1-tap Ascend/Descend button
   const nearbyStairPortal = useMemo(
@@ -3092,6 +3255,20 @@ export default function App() {
     () => findTreasureChestNear(selfTransform.x, selfTransform.z, playerFloor, 3.8),
     [selfTransform.x, selfTransform.z, playerFloor]
   );
+
+  const nearDepot = useMemo(() => {
+    if (normalizeFloor(playerFloor) !== 0) return false;
+    return WORLD_NPCS.some(
+      (n) =>
+        normalizeFloor(n.floor) === 0 &&
+        (n.id === 'npc-depot' ||
+          n.id === 'npc-solis-depot' ||
+          n.id === 'npc-aether-depot' ||
+          n.id === 'npc-egypt-depot' ||
+          n.id === 'npc-frozen-depot') &&
+        Math.hypot(n.x - selfTransform.x, n.z - selfTransform.z) <= 7.5
+    );
+  }, [selfTransform.x, selfTransform.z, playerFloor]);
 
   // Selected Target Info (strictly floor- and range-validated)
   const targetInfo = useMemo(() => {
@@ -3536,10 +3713,197 @@ export default function App() {
       lastPotionClientAtRef.current = now;
       setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
       soundEngine.playPotion();
+      engineRef.current?.triggerPotionVisual(itemId.includes('mana') ? 'mana' : 'health');
       sendWs({ type: 'use_item', uid: slot.uid });
     },
     [potionCooldownUntil, sendWs]
   );
+
+  const triggerConsumeFoodFeedback = useCallback(() => {
+    soundEngine.playConsumeFood();
+    engineRef.current?.triggerEatConsumeEffect();
+    setEatButtonPulse(true);
+    if (eatPulseTimerRef.current !== null) window.clearTimeout(eatPulseTimerRef.current);
+    eatPulseTimerRef.current = window.setTimeout(() => {
+      setEatButtonPulse(false);
+      eatPulseTimerRef.current = null;
+    }, 260);
+  }, []);
+
+  const handleAssignHotbarSlot = useCallback((slotIndex: number, itemId: string) => {
+    if (slotIndex < 0 || slotIndex >= HOTBAR_SLOT_COUNT) return;
+    setHotbarSlots((prev) => {
+      const next = [...prev];
+      const existingIdx = next.findIndex((id, idx) => idx !== slotIndex && id === itemId);
+      if (existingIdx >= 0) next[existingIdx] = null;
+      next[slotIndex] = itemId;
+      saveHotbarBindings(characterRef.current.id, next);
+      return next;
+    });
+  }, []);
+
+  const handleSwapHotbarSlots = useCallback((fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= HOTBAR_SLOT_COUNT ||
+      toIndex < 0 ||
+      toIndex >= HOTBAR_SLOT_COUNT ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+    setHotbarSlots((prev) => {
+      const next = [...prev];
+      const tmp = next[fromIndex];
+      next[fromIndex] = next[toIndex];
+      next[toIndex] = tmp;
+      saveHotbarBindings(characterRef.current.id, next);
+      return next;
+    });
+  }, []);
+
+  const handleClearHotbarSlot = useCallback((slotIndex: number) => {
+    if (slotIndex < 0 || slotIndex >= HOTBAR_SLOT_COUNT) return;
+    setHotbarSlots((prev) => {
+      const next = [...prev];
+      next[slotIndex] = null;
+      saveHotbarBindings(characterRef.current.id, next);
+      return next;
+    });
+  }, []);
+
+  const handleUseHotbarItem = useCallback(
+    (itemId: string) => {
+      const def = ITEMS[itemId];
+      if (!def) return;
+      if (itemId === 'shovel') {
+        sendWs({ type: 'use_shovel' });
+        return;
+      }
+      if (itemId === 'rope') {
+        sendWs({ type: 'use_rope' });
+        return;
+      }
+      if (
+        itemId === 'health_potion' ||
+        itemId === 'greater_health_potion' ||
+        itemId === 'mana_potion' ||
+        itemId === 'greater_mana_potion'
+      ) {
+        handleUseQuickPotion(itemId);
+        return;
+      }
+      const charNow = characterRef.current;
+      const slot = charNow.backpack.find((s) => s.itemId === itemId && s.qty > 0);
+      if (!slot) {
+        setPotionFeedbackMsg({
+          text: `No ${def.name} in your backpack.`,
+          kind: 'error',
+        });
+        return;
+      }
+      if (def.category === 'potion' && !isFoodItem(def)) {
+        const now = Date.now();
+        if (def.minLevel && charNow.level < def.minLevel) {
+          setPotionFeedbackMsg({
+            text: `${def.name} requires Level ${def.minLevel}.`,
+            kind: 'error',
+          });
+          return;
+        }
+        if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
+          return;
+        }
+        lastPotionClientAtRef.current = now;
+        setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
+        soundEngine.playPotion();
+        engineRef.current?.triggerPotionVisual(itemId.includes('mana') ? 'mana' : 'health');
+      } else if (isFoodItem(def)) {
+        triggerConsumeFoodFeedback();
+      }
+      sendWs({ type: 'use_item', uid: slot.uid });
+    },
+    [handleUseQuickPotion, potionCooldownUntil, sendWs, triggerConsumeFoodFeedback]
+  );
+
+  const universalDragCallbacksRef = useRef<UniversalDragCallbacks>({
+    onEquipItem: () => {},
+    onUnequipSlot: () => {},
+    onMoveBackpackSlot: () => {},
+    onRequestDrop: () => {},
+    onDepotDeposit: () => {},
+    onDepotWithdraw: () => {},
+    onMoveDepotSlot: () => {},
+    onShopBuy: () => {},
+    onRequestSell: () => {},
+    onTradeOfferItem: () => {},
+    onAssignHotbarSlot: () => {},
+    onSwapHotbarSlots: () => {},
+    onClearHotbarSlot: () => {},
+    onCorpseTakeItem: () => {},
+    onLootPickupBag: () => {},
+  });
+  universalDragCallbacksRef.current = {
+    onEquipItem: (uid, targetSlot) => {
+      soundEngine.playEquip(targetSlot);
+      sendWs({ type: 'equip_item', uid, targetSlot });
+    },
+    onUnequipSlot: (slot) => {
+      soundEngine.playEquip(slot);
+      sendWs({ type: 'unequip_slot', slot });
+    },
+    onMoveBackpackSlot: (fromUid, toUid, toIndex) => {
+      sendWs({ type: 'move_backpack_slot', fromUid, toUid, toIndex });
+    },
+    onRequestDrop: (target, itemId, qty) => {
+      if (dragActionBridgeRef.current) {
+        dragActionBridgeRef.current.requestDrop(target, itemId, qty);
+        return;
+      }
+      soundEngine.playLootPickup();
+      if (target.source === 'equip') {
+        sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
+      } else {
+        sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
+      }
+    },
+    onDepotDeposit: (uid, qty) => {
+      soundEngine.playLootPickup();
+      sendWs({ type: 'depot_deposit', uid, qty });
+    },
+    onDepotWithdraw: (uid, qty) => {
+      soundEngine.playLootPickup();
+      sendWs({ type: 'depot_withdraw', uid, qty });
+    },
+    onMoveDepotSlot: (fromUid, toUid, toIndex) => {
+      sendWs({ type: 'move_depot_slot', fromUid, toUid, toIndex });
+    },
+    onShopBuy: (itemId, qty) => {
+      soundEngine.playShopCoin();
+      sendWs({ type: 'shop_buy', itemId, qty });
+    },
+    onRequestSell: (source, uid, slot, itemId, qty) => {
+      if (dragActionBridgeRef.current) {
+        dragActionBridgeRef.current.requestSell(source, uid, slot, itemId, qty);
+      }
+    },
+    onTradeOfferItem: (uid, qty) => {
+      if (!trade) return;
+      const myGold = trade.fromId === selfId ? trade.fromGold : trade.toGold;
+      sendWs({ type: 'trade_offer', tradeId: trade.id, gold: myGold, itemUid: uid, qty });
+    },
+    onAssignHotbarSlot: handleAssignHotbarSlot,
+    onSwapHotbarSlots: handleSwapHotbarSlots,
+    onClearHotbarSlot: handleClearHotbarSlot,
+    onCorpseTakeItem: (bagId, index) => {
+      soundEngine.playLootPickup();
+      sendWs({ type: 'corpse_take_item', bagId, index });
+    },
+    onLootPickupBag: (bagId) => {
+      soundEngine.playLootPickup();
+      sendWs({ type: 'loot_pickup', bagId });
+    },
+  };
 
   const makeLiveDragHandlers = useCallback(
     (id: HudElementId, layout: HudElementLayout) => ({
@@ -3939,6 +4303,7 @@ export default function App() {
       } else if (e.code === 'KeyG' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
         handleDrinkBestManaPotion();
       } else if (e.code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        triggerConsumeFoodFeedback();
         sendWs({ type: 'eat_food' });
       } else if (e.code === 'KeyH' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
         handleCastSpell('exura');
@@ -4212,6 +4577,15 @@ export default function App() {
         />
       );
     }
+    if (routePath === '/pvp') {
+      return (
+        <PvpGuidePage
+          summary={realmSummary}
+          onNavigate={navigateTo}
+          onPlayNow={() => navigateTo('/play')}
+        />
+      );
+    }
     return (
       <HomePage
         summary={realmSummary}
@@ -4439,7 +4813,13 @@ export default function App() {
 
       {/* Active Customizable Desktop & Mobile MMORPG HUD */}
       {enteredWorld && (
-        <>
+        <UniversalDragProvider
+          character={character}
+          selfId={selfId}
+          nearDepot={nearDepot}
+          trade={trade}
+          callbacksRef={universalDragCallbacksRef}
+        >
           {hudMinimalHidden && !editHudMode && (
             <button
               type="button"
@@ -4706,10 +5086,14 @@ export default function App() {
                     }
                     if (liveFeedSeconds >= MAX_FEED_SECONDS) {
                       setPotionFeedbackMsg({ text: 'You are full.', kind: 'info' });
+                    } else {
+                      triggerConsumeFoodFeedback();
                     }
                     sendWs({ type: 'eat_food' });
                   }}
-                  className={`flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 font-mono-num text-[9px] font-bold transition-colors ${
+                  className={`flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 font-mono-num text-[9px] font-bold transition-transform ${
+                    eatButtonPulse ? 'scale-90 ring-1 ring-emerald-400/80' : 'scale-100'
+                  } ${
                     totalFoodCount > 0
                       ? 'border-amber-500/70 bg-amber-950/80 text-amber-200 hover:bg-amber-900/90 active:scale-95'
                       : 'border-slate-700 bg-slate-900/80 text-slate-500'
@@ -5150,6 +5534,22 @@ export default function App() {
             onUsePotion={(itemId) => handleUseQuickPotion(itemId)}
           />
 
+          {/* 11b. ASSIGNABLE 5-SLOT QUICK ITEM HOTBAR (Potions, Foods, Tools) */}
+          {hudLayout.items.quick_hotbar && (
+            <QuickItemHotbar
+              character={character}
+              slots={hotbarSlots}
+              layout={hudLayout.items.quick_hotbar}
+              editMode={editHudMode}
+              selected={selectedHudId === 'quick_hotbar'}
+              onSelect={setSelectedHudId}
+              onBringToFront={handleBringToFront}
+              onUpdateLayout={handleUpdateHudLayout}
+              onUseHotbarItem={handleUseHotbarItem}
+              makeDragHandlers={makeLiveDragHandlers}
+            />
+          )}
+
           {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
           <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
           {(hudLayout.items.chat_window.visible || editHudMode) && (
@@ -5381,30 +5781,11 @@ export default function App() {
                   )}
 
                   {nearbyLootBag && (
-                    <button
-                      type="button"
-                      data-testid="open-corpse-btn"
-                      onClick={() => {
-                        soundEngine.playLoot();
-                        if (nearbyLootBag.isDroppedItem) {
-                          sendWs({ type: 'loot_pickup', bagId: nearbyLootBag.id });
-                        } else {
-                          sendWs({ type: 'corpse_open', bagId: nearbyLootBag.id });
-                        }
-                      }}
-                      className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-[11px] font-bold shadow-lg active:scale-95 ${
-                        nearbyLootBag.hasRare
-                          ? 'border-purple-400 bg-gradient-to-b from-[#33174f] to-[#1a0b2b] text-purple-100'
-                          : 'border-[#f6d365] bg-gradient-to-b from-[#33240d] to-[#1e1407] text-[#fde68a]'
-                      }`}
-                    >
-                      <PackageOpen className="h-3.5 w-3.5 text-[#f6d365]" />
-                      <span>
-                        {nearbyLootBag.isDroppedItem
-                          ? `Pick up ${nearbyLootBag.monsterName}`
-                          : `Open ${nearbyLootBag.monsterName}`}
-                      </span>
-                    </button>
+                    <DraggableNearbyLootButton
+                      bag={nearbyLootBag}
+                      onPickup={(bagId) => sendWs({ type: 'loot_pickup', bagId })}
+                      onOpenCorpse={(bagId) => sendWs({ type: 'corpse_open', bagId })}
+                    />
                   )}
                 </div>
 
@@ -5734,7 +6115,15 @@ export default function App() {
               onUseItem={(uid) => {
                 const slot = characterRef.current.backpack.find((s) => s.uid === uid);
                 const def = slot ? ITEMS[slot.itemId] : undefined;
-                if (def?.category === 'potion') {
+                if (def?.id === 'shovel') {
+                  sendWs({ type: 'use_shovel' });
+                  return;
+                }
+                if (def?.id === 'rope') {
+                  sendWs({ type: 'use_rope' });
+                  return;
+                }
+                if (def?.category === 'potion' && !isFoodItem(def)) {
                   const now = Date.now();
                   if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
                     return;
@@ -5742,8 +6131,15 @@ export default function App() {
                   lastPotionClientAtRef.current = now;
                   setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
                   soundEngine.playPotion();
+                  engineRef.current?.triggerPotionVisual(def.id.includes('mana') ? 'mana' : 'health');
+                } else if (def && isFoodItem(def)) {
+                  triggerConsumeFoodFeedback();
                 }
                 sendWs({ type: 'use_item', uid });
+              }}
+              onEquipItem={(uid, targetSlot) => {
+                soundEngine.playEquip(targetSlot);
+                sendWs({ type: 'equip_item', uid, targetSlot });
               }}
               onUnequip={(slot: EquipSlot) => {
                 soundEngine.playEquip(slot);
@@ -5798,6 +6194,12 @@ export default function App() {
                 soundEngine.playLootPickup();
                 sendWs({ type: 'depot_withdraw', uid, qty });
               }}
+              onMoveDepotSlot={(fromUid, toUid, toIndex) => {
+                sendWs({ type: 'move_depot_slot', fromUid, toUid, toIndex });
+              }}
+              hotbarSlots={hotbarSlots}
+              onAssignHotbarSlot={handleAssignHotbarSlot}
+              dragActionBridgeRef={dragActionBridgeRef}
               onAcceptQuest={handleAcceptQuest}
               onTrackQuest={handleTrackQuest}
               onWalkToQuest={handleWalkToQuest}
@@ -5940,6 +6342,56 @@ export default function App() {
             }}
           />
 
+          {/* Low-Health Edge Pulse Vignette (pointer-events-none, mobile-safe) */}
+          {character.hp > 0 && character.maxHp > 0 && character.hp / character.maxHp <= 0.25 && (
+            <div
+              data-testid="low-health-vignette"
+              className="pointer-events-none fixed inset-0 z-[72] animate-pulse"
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 50%, rgba(185,28,28,0) 56%, rgba(185,28,28,0.28) 88%, rgba(127,29,29,0.52) 100%)',
+              }}
+            />
+          )}
+
+          {/* Crisp Hit Damage Vignette */}
+          <div
+            data-testid="damage-flash-vignette"
+            className={`pointer-events-none fixed inset-0 z-[73] transition-opacity duration-200 ${
+              damageFlashActive ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{
+              background:
+                'radial-gradient(circle at 50% 50%, rgba(220,38,38,0) 48%, rgba(220,38,38,0.34) 86%, rgba(153,27,27,0.6) 100%)',
+            }}
+          />
+
+          {/* Level-Up Brief Radial Flash Overlay */}
+          <div
+            data-testid="levelup-flash-overlay"
+            className={`pointer-events-none fixed inset-0 z-[74] transition-opacity duration-500 ${
+              levelUpFlashActive ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{
+              background:
+                'radial-gradient(circle at 50% 50%, rgba(250,204,21,0.18) 0%, rgba(250,204,21,0.06) 55%, rgba(250,204,21,0) 85%)',
+            }}
+          />
+
+          {/* Non-blocking Celebratory Quest Complete Banner Pulse */}
+          {questCompleteBanner && (
+            <div
+              key={questCompleteBanner.key}
+              data-testid="quest-complete-banner"
+              className="pointer-events-none fixed top-14 left-1/2 z-[88] -translate-x-1/2 flex items-center gap-2 rounded-full border border-amber-300/80 bg-[#181207]/95 px-4 py-1.5 shadow-[0_0_24px_rgba(250,204,21,0.4)] animate-pulse"
+            >
+              <Sparkles className="h-4 w-4 text-amber-300 shrink-0" />
+              <span className="text-xs font-extrabold tracking-wide text-amber-200 uppercase">
+                Quest Complete: {questCompleteBanner.title}
+              </span>
+            </div>
+          )}
+
           {/* Smooth Floor Transition Fade Overlay */}
           {floorTransitionLabel && (
             <div
@@ -5995,7 +6447,7 @@ export default function App() {
             summary={deathSummary}
             onAcknowledge={() => setDeathSummary(null)}
           />
-        </>
+        </UniversalDragProvider>
       )}
     </div>
   );

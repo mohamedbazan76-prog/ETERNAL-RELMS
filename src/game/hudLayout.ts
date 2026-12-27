@@ -37,6 +37,7 @@ export type HudElementId =
   | 'potion_greater_health_potion'
   | 'potion_mana_potion'
   | 'potion_greater_mana_potion'
+  | 'quick_hotbar'
   | HudWindowId;
 
 export interface HudElementLayout {
@@ -259,6 +260,13 @@ export const HUD_ELEMENT_META: Record<HudElementId, HudElementMeta> = {
     maxSize: 84,
     potionItemId: 'greater_mana_potion',
   },
+  quick_hotbar: {
+    id: 'quick_hotbar',
+    label: 'Quick Item Hotbar',
+    category: 'potions',
+    scalable: true,
+    hideable: true,
+  },
   win_inventory: {
     id: 'win_inventory',
     label: 'Inventory & Gear',
@@ -410,6 +418,7 @@ export function getDefaultHudLayout(
       potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 190, y: potY, size: 52, visible: true, zIndex: 25 },
       potion_mana_potion: { id: 'potion_mana_potion', x: 248, y: potY, size: 52, visible: true, zIndex: 25 },
       potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 306, y: potY, size: 52, visible: true, zIndex: 25 },
+      quick_hotbar: { id: 'quick_hotbar', x: 132, y: Math.max(40, potY - 56), scale: 1, visible: true, zIndex: 25 },
       chat_window: {
         id: 'chat_window',
         x: Math.round((safeW - 430) / 2),
@@ -553,6 +562,7 @@ export function getDefaultHudLayout(
       potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 164, y: potY, size: 46, visible: true, zIndex: 25 },
       potion_mana_potion: { id: 'potion_mana_potion', x: 214, y: potY, size: 46, visible: true, zIndex: 25 },
       potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 264, y: potY, size: 46, visible: true, zIndex: 25 },
+      quick_hotbar: { id: 'quick_hotbar', x: 114, y: Math.max(40, potY - 48), scale: 0.9, visible: true, zIndex: 25 },
       chat_window: {
         id: 'chat_window',
         x: 320,
@@ -609,6 +619,7 @@ export function getDefaultHudLayout(
     potion_mana_potion: { id: 'potion_mana_potion', x: 58, y: potY, size: 46, visible: true, zIndex: 25 },
     potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 108, y: potY, size: 46, visible: true, zIndex: 25 },
     potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 158, y: potY, size: 46, visible: true, zIndex: 25 },
+    quick_hotbar: { id: 'quick_hotbar', x: 8, y: Math.max(40, potY - 48), scale: 0.9, visible: true, zIndex: 25 },
     chat_window: {
       id: 'chat_window',
       x: 8,
@@ -674,6 +685,8 @@ export function clampHudElementLayout(
       ? (safeW >= 1024 ? 320 : 260) * scale
       : item.id === 'game_clock'
       ? 144 * scale
+      : item.id === 'quick_hotbar'
+      ? 230 * scale
       : item.id === 'perf_overlay'
       ? 128
       : 160;
@@ -688,6 +701,8 @@ export function clampHudElementLayout(
       ? (next.w ?? 202) + 52
       : item.id === 'action_bar'
       ? 146 * scale
+      : item.id === 'quick_hotbar'
+      ? 46 * scale
       : item.id === 'top_actions'
       ? (safeW >= 640 ? 44 : 68) * scale
       : item.id === 'quest_tracker'
