@@ -15,7 +15,7 @@ import {
   queueSpellAction,
   sanitizeAutoPotionPrefs,
 } from './combatControls';
-import { SPELLS, type BackpackSlot } from '../shared/gameData';
+import { ITEMS, SPELLS, type BackpackSlot } from '../shared/gameData';
 
 function makeSlot(uid: string, itemId: string, qty: number): BackpackSlot {
   return { uid, itemId, qty };
@@ -38,7 +38,7 @@ test('auto-potion prefs default OFF and clamp thresholds safely', () => {
   assert.equal(clamped.autoPotionMpPct, 10);
 });
 
-test('best potion selector chooses highest available tier and skips empty stacks', () => {
+test('best potion selector chooses highest available tier and respects Level 50+ strong potion gating', () => {
   const bp: BackpackSlot[] = [
     makeSlot('a', 'health_potion', 5),
     makeSlot('b', 'greater_health_potion', 0),
@@ -46,8 +46,12 @@ test('best potion selector chooses highest available tier and skips empty stacks
     makeSlot('d', 'mana_potion', 4),
     makeSlot('e', 'greater_mana_potion', 3),
   ];
-  assert.equal(pickBestHealthPotion(bp, 30)?.itemId, 'supreme_health_potion');
-  assert.equal(pickBestManaPotion(bp, 30)?.itemId, 'greater_mana_potion');
+  // Below Level 50, strong potions are skipped in favor of basic potions
+  assert.equal(pickBestHealthPotion(bp, 30)?.itemId, 'health_potion');
+  assert.equal(pickBestManaPotion(bp, 30)?.itemId, 'mana_potion');
+  // At Level 50+, strong potions are unlocked while skipping empty stacks
+  assert.equal(pickBestHealthPotion(bp, 50)?.itemId, 'supreme_health_potion');
+  assert.equal(pickBestManaPotion(bp, 50)?.itemId, 'greater_mana_potion');
   assert.equal(pickBestHealthPotion([makeSlot('x', 'health_potion', 0)], 10), null);
 });
 
@@ -279,4 +283,43 @@ test('server keeps authoritative cooldowns while allowing auto-attack during man
   const autoAtkBlock = serverSrc.match(/\/\/ Auto-Attack Loop[\s\S]{0,220}?\)/);
   assert.ok(autoAtkBlock, 'Auto-Attack Loop block should exist');
   assert.ok(!autoAtkBlock[0].includes('manualMovePauseUntil'), 'Auto-attack must fire while moving');
+});
+
+test('strong spells across all vocations and greater/supreme potions require Level 50+ while basic tiers remain accessible', () => {
+  const strongSpellIds = [
+    'exori_gran',
+    'exori_mort',
+    'exevo_gran_mas_flam',
+    'exura_gran_mas_res',
+    'exevo_mas_frigo',
+    'exevo_gran_mas_tera',
+    'exori_gran_con',
+  ];
+  for (const id of strongSpellIds) {
+    assert.ok(SPELLS[id], `Spell ${id} should still exist`);
+    assert.equal(SPELLS[id].minLevel, 50, `${id} should require Level 50`);
+  }
+
+  // Starter / basic spells remain accessible below Level 50
+  assert.ok(SPELLS.exura.minLevel < 50);
+  assert.ok(SPELLS.exori.minLevel < 50);
+  assert.ok(SPELLS.exori_flam.minLevel < 50);
+  assert.ok(SPELLS.exori_frigo.minLevel < 50);
+  assert.ok(SPELLS.exori_san.minLevel < 50);
+
+  // Strong potions require Level 50+ and preserve their exact heal stats
+  assert.equal(ITEMS.greater_health_potion.minLevel, 50);
+  assert.equal(ITEMS.greater_health_potion.healHp, 320);
+  assert.equal(ITEMS.greater_mana_potion.minLevel, 50);
+  assert.equal(ITEMS.greater_mana_potion.healMp, 240);
+  assert.equal(ITEMS.supreme_health_potion.minLevel, 50);
+  assert.equal(ITEMS.supreme_health_potion.healHp, 580);
+  assert.equal(ITEMS.supreme_mana_potion.minLevel, 50);
+  assert.equal(ITEMS.supreme_mana_potion.healMp, 420);
+
+  // Basic potions remain usable below Level 50 with original stats
+  assert.ok(!ITEMS.health_potion.minLevel || ITEMS.health_potion.minLevel < 50);
+  assert.equal(ITEMS.health_potion.healHp, 110);
+  assert.ok(!ITEMS.mana_potion.minLevel || ITEMS.mana_potion.minLevel < 50);
+  assert.equal(ITEMS.mana_potion.healMp, 85);
 });

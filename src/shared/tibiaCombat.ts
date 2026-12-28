@@ -4,6 +4,8 @@ import {
   type DamageElement,
   type EquipSlot,
   type MonsterTemplate,
+  type SpellDef,
+  type VocationId,
 } from './gameData.ts';
 
 export type CombatOutcome = 'hit' | 'crit' | 'blocked' | 'parried' | 'miss';
@@ -219,22 +221,76 @@ export function computePlayerCombatStats(
 
 /**
  * Additive gentle level-tier scaling for stronger, more thrilling monsters
- * while keeping early-game levels 1–5 completely fair and untouched.
+ * (+10-20% HP and +10-18% damage scaled by tier) while keeping starter mobs
+ * (Lv 1-5) untouched and early-game (Lv 1-20) fair.
  */
 export function computeTieredMonsterPower(tpl: Pick<MonsterTemplate, 'level' | 'isBoss'>): TieredMonsterPower {
   if (tpl.level <= 5 && !tpl.isBoss) {
     return { hpMult: 1.0, dmgMult: 1.0, defBonus: 0 };
   }
   if (tpl.isBoss) {
-    return { hpMult: 1.18, dmgMult: 1.14, defBonus: 6 };
+    if (tpl.level <= 20) {
+      return { hpMult: 1.36, dmgMult: 1.3, defBonus: 6 };
+    }
+    return { hpMult: 1.4, dmgMult: 1.34, defBonus: 6 };
   }
-  if (tpl.level >= 25) {
-    return { hpMult: 1.16, dmgMult: 1.12, defBonus: 5 };
+  if (tpl.level >= 50) {
+    return { hpMult: 1.36, dmgMult: 1.3, defBonus: 5 };
+  }
+  if (tpl.level >= 21) {
+    return { hpMult: 1.33, dmgMult: 1.28, defBonus: 5 };
   }
   if (tpl.level >= 14) {
-    return { hpMult: 1.12, dmgMult: 1.09, defBonus: 3 };
+    return { hpMult: 1.25, dmgMult: 1.22, defBonus: 3 };
   }
-  return { hpMult: 1.06, dmgMult: 1.05, defBonus: 1 };
+  return { hpMult: 1.17, dmgMult: 1.15, defBonus: 1 };
+}
+
+/**
+ * Pure spell damage/healing level scaling shared across vocations.
+ * Preserves starter Lv 1 balance (+0% at Lv 1, gentle early ramp), adds ~10-15%
+ * stronger level/magic-level scaling from mid-to-endgame, and reinforces each
+ * vocation's signature identity (Sorcerer burst, Druid heal/nature, Paladin holy/ranged, Knight melee/tank).
+ */
+export function computeSpellPowerScale(opts: {
+  level: number;
+  magicLevel: number;
+  vocation: VocationId;
+  spellKind: SpellDef['kind'];
+  element: DamageElement;
+}): number {
+  const lvl = Math.max(1, Number.isFinite(opts.level) ? opts.level : 1);
+  const mlvl = Math.max(1, Number.isFinite(opts.magicLevel) ? opts.magicLevel : 1);
+
+  const levelScale = lvl * 0.04 + Math.max(0, lvl - 2) * 0.006;
+  const magicScale = mlvl * 0.09 + Math.max(0, mlvl - 2) * 0.011;
+  const baseScale = 1 + magicScale + levelScale;
+
+  const identityRamp = clamp((lvl - 6) / 14, 0, 1);
+  let vocationAffinity = 1;
+  if (opts.vocation === 'sorcerer' && opts.spellKind !== 'heal' && opts.spellKind !== 'buff') {
+    vocationAffinity = 1 + 0.03 * identityRamp;
+  } else if (opts.vocation === 'druid') {
+    if (opts.spellKind === 'heal') {
+      vocationAffinity = 1 + 0.035 * identityRamp;
+    } else if (opts.element === 'earth' || opts.element === 'ice') {
+      vocationAffinity = 1 + 0.018 * identityRamp;
+    }
+  } else if (opts.vocation === 'paladin') {
+    if (opts.element === 'holy') {
+      vocationAffinity = 1 + 0.025 * identityRamp;
+    } else if (opts.spellKind === 'damage') {
+      vocationAffinity = 1 + 0.018 * identityRamp;
+    }
+  } else if (opts.vocation === 'knight') {
+    if (opts.element === 'physical' && (opts.spellKind === 'damage' || opts.spellKind === 'aoe')) {
+      vocationAffinity = 1 + 0.025 * identityRamp;
+    } else if (opts.spellKind === 'heal') {
+      vocationAffinity = 1 + 0.01 * identityRamp;
+    }
+  }
+
+  return Number((baseScale * vocationAffinity).toFixed(4));
 }
 
 /**

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computePlayerCombatStats,
+  computeSpellPowerScale,
   computeTieredMonsterPower,
   getMonsterCombatProfile,
   resolveIncomingDamageOnPlayer,
@@ -149,9 +150,54 @@ test('computeTieredMonsterPower keeps early game fair while scaling higher tiers
   assert.equal(rat.dmgMult, 1);
   assert.equal(rat.defBonus, 0);
 
+  const early = computeTieredMonsterPower({ level: 10, isBoss: false });
   const mid = computeTieredMonsterPower({ level: 18, isBoss: false });
-  assert.ok(mid.hpMult > 1.05 && mid.dmgMult > 1.05);
+  const high = computeTieredMonsterPower({ level: 35, isBoss: false });
+  const endgame = computeTieredMonsterPower({ level: 65, isBoss: false });
+  const earlyBoss = computeTieredMonsterPower({ level: 18, isBoss: true });
+  const highBoss = computeTieredMonsterPower({ level: 55, isBoss: true });
 
-  const boss = computeTieredMonsterPower({ level: 35, isBoss: true });
-  assert.ok(boss.hpMult >= 1.15 && boss.defBonus >= 5);
+  assert.ok(early.hpMult >= 1.15 && early.hpMult < mid.hpMult);
+  assert.ok(early.dmgMult >= 1.12 && early.dmgMult < mid.dmgMult);
+  assert.ok(mid.hpMult > 1.2 && mid.dmgMult > 1.18);
+  assert.ok(high.hpMult > mid.hpMult && high.dmgMult > mid.dmgMult);
+  assert.ok(endgame.hpMult >= high.hpMult && endgame.dmgMult >= high.dmgMult);
+  assert.ok(earlyBoss.hpMult >= 1.3 && earlyBoss.defBonus >= 5);
+  assert.ok(highBoss.hpMult >= earlyBoss.hpMult && highBoss.hpMult <= 1.45);
+  assert.ok(highBoss.dmgMult >= earlyBoss.dmgMult && highBoss.dmgMult <= 1.4);
+});
+
+test('computeSpellPowerScale gently boosts level scaling by ~10-15% while preserving early balance and vocation identities', () => {
+  const legacyScale = (lvl: number, mlvl: number) => 1 + mlvl * 0.09 + lvl * 0.04;
+
+  // Starter Lv 1 stays untouched (1.13)
+  const lv1Sorc = computeSpellPowerScale({ level: 1, magicLevel: 1, vocation: 'sorcerer', spellKind: 'damage', element: 'energy' });
+  assert.equal(lv1Sorc, 1.13);
+
+  // Early Lv 5 stays gentle (< +4%)
+  const lv5Sorc = computeSpellPowerScale({ level: 5, magicLevel: 3, vocation: 'sorcerer', spellKind: 'damage', element: 'fire' });
+  assert.ok(lv5Sorc > legacyScale(5, 3) && lv5Sorc / legacyScale(5, 3) <= 1.04);
+
+  // Mid/high levels land cleanly in ~10-15% buff range across all vocations
+  const knightLv51 = computeSpellPowerScale({ level: 51, magicLevel: 14, vocation: 'knight', spellKind: 'aoe', element: 'physical' });
+  const pallyLv97 = computeSpellPowerScale({ level: 97, magicLevel: 24, vocation: 'paladin', spellKind: 'damage', element: 'holy' });
+  const sorcLv44 = computeSpellPowerScale({ level: 44, magicLevel: 32, vocation: 'sorcerer', spellKind: 'aoe', element: 'fire' });
+  const druidHealLv44 = computeSpellPowerScale({ level: 44, magicLevel: 32, vocation: 'druid', spellKind: 'heal', element: 'heal' });
+  const druidNatureLv44 = computeSpellPowerScale({ level: 44, magicLevel: 32, vocation: 'druid', spellKind: 'aoe', element: 'earth' });
+  const sorcHealLv44 = computeSpellPowerScale({ level: 44, magicLevel: 32, vocation: 'sorcerer', spellKind: 'heal', element: 'heal' });
+
+  for (const [actual, lvl, mlvl] of [
+    [knightLv51, 51, 14],
+    [pallyLv97, 97, 24],
+    [sorcLv44, 44, 32],
+    [druidHealLv44, 44, 32],
+    [druidNatureLv44, 44, 32],
+  ] as const) {
+    const ratio = actual / legacyScale(lvl, mlvl);
+    assert.ok(ratio >= 1.095 && ratio <= 1.16, `expected ${ratio.toFixed(4)} to be within 1.095..1.16`);
+  }
+
+  // Vocation identity preserved at equal stats: Sorcerer leads offensive burst, Druid leads healing
+  assert.ok(druidHealLv44 > sorcHealLv44);
+  assert.ok(sorcLv44 > druidNatureLv44);
 });

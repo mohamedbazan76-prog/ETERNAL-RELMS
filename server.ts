@@ -105,6 +105,7 @@ import { isPremiumActive } from './src/shared/housingPremium.ts';
 import { getShopRejectionReason } from './src/shared/shopPolicy.ts';
 import {
   computePlayerCombatStats,
+  computeSpellPowerScale,
   computeTieredMonsterPower,
   getMonsterCombatProfile,
   resolveIncomingDamageOnPlayer,
@@ -3304,7 +3305,13 @@ function executeCastSpell(p: ServerPlayer, spellId: string) {
   }
 
   const magicLvl = (p.char.skills.magic?.level ?? 1) + getPlayerMagicBonus(p);
-  const scale = 1 + magicLvl * 0.09 + p.char.level * 0.04;
+  const scale = computeSpellPowerScale({
+    level: p.char.level,
+    magicLevel: magicLvl,
+    vocation: p.char.vocation,
+    spellKind: spell.kind,
+    element: spell.element,
+  });
   const magicTries = Math.max(1, Math.round(spell.manaCost / 10));
   const groupCd = GROUP_COOLDOWN_MS[spell.cooldownGroup] ?? 1000;
 
@@ -6749,6 +6756,10 @@ export class ErrorOverlay {}
             }
             p.dirtySync = true;
           } else if (msg.type === 'use_item' && def.category === 'potion') {
+            if (def.minLevel && p.char.level < def.minLevel) {
+              sendSystemMessage(p, `${def.name} requires Level ${def.minLevel} to use.`, 'combat');
+              return;
+            }
             const now = Date.now();
             if (now - p.lastPotionAt < 900) {
               return;
@@ -7052,6 +7063,10 @@ export class ErrorOverlay {}
           const shopBlockReason = getShopRejectionReason(itemId);
           if (shopBlockReason) {
             sendSystemMessage(p, shopBlockReason, 'system');
+            return;
+          }
+          if (def.category === 'potion' && !isFoodItem(def) && def.minLevel && p.char.level < def.minLevel) {
+            sendSystemMessage(p, `${def.name} requires Level ${def.minLevel} to purchase.`, 'system');
             return;
           }
           const maxBatch = def.stackable ? 100 : 10;

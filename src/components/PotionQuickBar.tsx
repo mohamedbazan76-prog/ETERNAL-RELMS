@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Lock } from 'lucide-react';
 import { ITEMS, type CharacterData } from '../shared/gameData';
 import {
   AVAILABLE_POTION_IDS,
@@ -166,7 +167,11 @@ export const PotionQuickButtons: React.FC<PotionQuickBarProps> = React.memo(
 
                 {/* Level lock badge if potion has minLevel */}
                 {levelLocked && def.minLevel && (
-                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-amber-950/90 px-1 py-px font-mono-num text-[8px] font-bold leading-none text-amber-300">
+                  <span
+                    data-testid={`potion-lock-${itemId}`}
+                    className="pointer-events-none absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 rounded bg-amber-950/95 px-1 py-px font-mono-num text-[7.5px] font-bold leading-none text-amber-300"
+                  >
+                    <Lock className="h-2 w-2" />
                     Lv.{def.minLevel}
                   </span>
                 )}

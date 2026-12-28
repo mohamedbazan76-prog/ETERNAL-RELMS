@@ -1822,7 +1822,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                       : isFoodItem(inspectedDef)
                       ? 'Eat Food'
                       : inspectedDef.category === 'potion' || inspectedDef.id.includes('potion')
-                      ? 'Drink Potion'
+                      ? inspectedDef.minLevel && character.level < inspectedDef.minLevel
+                        ? `Drink Potion (Requires Lv.${inspectedDef.minLevel})`
+                        : 'Drink Potion'
                       : 'Use'}
                   </button>
                 )}
@@ -2278,6 +2280,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     if (!def) return null;
                     const isSelected = selectedInspect?.source === 'bag' && selectedInspect.uid === slot.uid;
                     const isLocked = lockedTradeUid === slot.uid;
+                    const potionLevelLocked = Boolean(
+                      def.category === 'potion' && !isFoodItem(def) && def.minLevel && character.level < def.minLevel
+                    );
                     const lifted = isLifted({ source: 'bag', uid: slot.uid });
                     const stackWeight = Math.round((def.weight || 0) * slot.qty * 10) / 10;
 
@@ -2305,7 +2310,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         onTouchMove={moveTouchDrag}
                         onTouchEnd={endTouchDrag}
                         onTouchCancel={endTouchDrag}
-                        title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''}${def.attack ? ` · Atk ${def.attack}` : ''}${def.defense ? ` · Def ${def.defense}` : ''}${def.armor ? ` · Arm ${def.armor}` : ''}${isFoodItem(def) && def.feedDurationSec ? ` · Feeds ${formatFeedDuration(def.feedDurationSec)}` : ''}${def.healHp ? ` · Restores ${def.healHp} HP` : ''}${def.healMp ? ` · Restores ${def.healMp} MP` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
+                        title={`${def.name}${slot.qty > 1 ? ` x${slot.qty}` : ''}${def.minLevel ? ` · Requires Lv.${def.minLevel}` : ''}${def.attack ? ` · Atk ${def.attack}` : ''}${def.defense ? ` · Def ${def.defense}` : ''}${def.armor ? ` · Arm ${def.armor}` : ''}${isFoodItem(def) && def.feedDurationSec ? ` · Feeds ${formatFeedDuration(def.feedDurationSec)}` : ''}${def.healHp ? ` · Restores ${def.healHp} HP` : ''}${def.healMp ? ` · Restores ${def.healMp} MP` : ''} · ${stackWeight.toFixed(1)} oz (${def.rarity})`}
                         onDragStart={(e) => {
                           if (isLocked) return;
                           beginMouseDrag(e, { source: 'bag', uid: slot.uid, itemId: slot.itemId, qty: slot.qty });
@@ -2358,10 +2363,12 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                               : 'border-emerald-400 bg-emerald-950/40 ring-1 ring-emerald-400/75'
                             : isSelected
                             ? 'border-[#f6d365] bg-[#1b2434]'
+                            : potionLevelLocked
+                            ? 'border-amber-500/45 bg-[#121824] opacity-70 hover:border-amber-400/75'
                             : 'border-slate-700/80 bg-[#141c29] hover:border-slate-500'
                         }`}
                         style={{
-                          borderColor: !lifted && !isCellDragOver && !isSelected ? `${RARITY_COLORS[def.rarity]}55` : undefined,
+                          borderColor: !lifted && !isCellDragOver && !isSelected && !potionLevelLocked ? `${RARITY_COLORS[def.rarity]}55` : undefined,
                         }}
                       >
                         {isCellDragOver && !hoverValid && (
@@ -2405,11 +2412,20 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                             {slot.qty}
                           </span>
                         )}
-                        {isLocked && (
+                        {isLocked ? (
                           <span title="Locked in active trade" className="absolute left-1 top-0.5 rounded bg-amber-950/90 p-0.5 text-amber-300">
                             <Lock className="h-2.5 w-2.5" />
                           </span>
-                        )}
+                        ) : potionLevelLocked && def.minLevel ? (
+                          <span
+                            data-testid={`bag-lock-${slot.itemId}`}
+                            title={`Requires Level ${def.minLevel}`}
+                            className="absolute left-1 top-0.5 inline-flex items-center gap-0.5 rounded bg-amber-950/95 px-1 py-px font-mono-num text-[7.5px] font-bold text-amber-300"
+                          >
+                            <Lock className="h-2 w-2" />
+                            Lv.{def.minLevel}
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -2695,25 +2711,38 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                     const fitsCap1 = usedCap + (def.weight || 0) <= maxCap + 0.01;
                     const canAfford20 = character.gold >= def.price * 20;
                     const fitsCap20 = usedCap + (def.weight || 0) * 20 <= maxCap + 0.01;
-                    const equipCheck = def.slot ? canEquipItem(character, def) : { ok: true };
+                    const potionLevelLocked = Boolean(
+                      def.category === 'potion' && !isFoodItem(def) && def.minLevel && character.level < def.minLevel
+                    );
+                    const equipCheck = def.slot ? canEquipItem(character, def) : potionLevelLocked ? { ok: false } : { ok: true };
                     const lifted = isLifted({ source: 'shop', itemId });
 
                     return (
                       <div
                         key={itemId}
-                        draggable
+                        draggable={!potionLevelLocked}
                         onPointerDown={(e) => e.stopPropagation()}
-                        onDragStart={(e) => beginMouseDrag(e, { source: 'shop', itemId, qty: 1 })}
+                        onDragStart={(e) => {
+                          if (potionLevelLocked) return;
+                          beginMouseDrag(e, { source: 'shop', itemId, qty: 1 });
+                        }}
                         onDragEnd={endMouseDrag}
                         onTouchStart={(e) => {
+                          if (potionLevelLocked) return;
                           e.stopPropagation();
                           startTouchDrag(e, { source: 'shop', itemId, qty: 1 });
                         }}
                         onTouchMove={moveTouchDrag}
                         onTouchEnd={endTouchDrag}
                         onTouchCancel={endTouchDrag}
-                        title={`Drag ${def.name} into Backpack to buy or tap Buy`}
-                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-all cursor-grab active:cursor-grabbing ${
+                        title={
+                          potionLevelLocked && def.minLevel
+                            ? `${def.name} requires Level ${def.minLevel}`
+                            : `Drag ${def.name} into Backpack to buy or tap Buy`
+                        }
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-all ${
+                          potionLevelLocked ? 'cursor-not-allowed opacity-75' : 'cursor-grab active:cursor-grabbing'
+                        } ${
                           lifted
                             ? 'opacity-30 grayscale border-dashed border-amber-300/70 bg-[#101622]'
                             : 'border-slate-700/80 bg-[#151d2b]'
@@ -2755,9 +2784,10 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                               {!equipCheck.ok && (
                                 <>
                                   <span aria-hidden="true" className="text-slate-600">·</span>
-                                  <span className="text-amber-400">
+                                  <span className="inline-flex items-center gap-0.5 text-amber-400 font-semibold">
+                                    <Lock className="h-2.5 w-2.5" />
                                     {def.minLevel && character.level < def.minLevel
-                                      ? `Lv.${def.minLevel}`
+                                      ? `Requires Lv.${def.minLevel}`
                                       : def.allowedVocations
                                       ? def.allowedVocations
                                           .map((v) => VOCATIONS[v]?.name || v)
@@ -2773,19 +2803,19 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            disabled={!canAfford1 || !fitsCap1}
+                            disabled={!canAfford1 || !fitsCap1 || potionLevelLocked}
                             onClick={() => {
                               if (consumeSuppressedClick()) return;
                               props.onBuyItem(itemId, 1);
                             }}
                             className="min-h-[44px] rounded-lg bg-[#b8914c] px-3 text-xs font-semibold text-[#0d1117] disabled:opacity-40 whitespace-nowrap"
                           >
-                            {!fitsCap1 ? 'Heavy' : 'Buy'}
+                            {potionLevelLocked && def.minLevel ? `Lv.${def.minLevel}` : !fitsCap1 ? 'Heavy' : 'Buy'}
                           </button>
                           {def.stackable && (
                             <button
                               type="button"
-                              disabled={!canAfford20 || !fitsCap20}
+                              disabled={!canAfford20 || !fitsCap20 || potionLevelLocked}
                               onClick={() => {
                                 if (consumeSuppressedClick()) return;
                                 props.onBuyItem(itemId, 20);
@@ -3640,14 +3670,17 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    {!unlocked && (
+                                      <Lock className="h-3 w-3 shrink-0 text-amber-300" />
+                                    )}
                                     <span className="text-xs font-bold text-[#f0ece2]">{sp.name}</span>
                                     <span className="font-mono-num text-[10.5px] text-amber-300">
                                       &quot;{sp.words}&quot;
                                     </span>
                                   </div>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-num text-[10px] text-slate-400">
-                                    <span className={unlocked ? 'text-emerald-300' : 'text-amber-300'}>
-                                      Lv.{sp.minLevel}+
+                                    <span className={unlocked ? 'text-emerald-300' : 'text-amber-300 font-semibold'}>
+                                      {unlocked ? `Lv.${sp.minLevel}+` : `Requires Lv.${sp.minLevel}`}
                                     </span>
                                     <span>·</span>
                                     <span className="text-sky-300">{sp.manaCost} MP</span>
@@ -3671,8 +3704,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                                       props.onCastSpell?.(sp.id);
                                       onClose();
                                     }}
-                                    className="min-h-[36px] shrink-0 rounded-lg bg-[#b8914c] px-3 text-[11px] font-bold text-[#0d1117] disabled:bg-slate-800 disabled:text-slate-500"
+                                    className="inline-flex items-center gap-1 min-h-[36px] shrink-0 rounded-lg bg-[#b8914c] px-3 text-[11px] font-bold text-[#0d1117] disabled:bg-slate-800 disabled:text-amber-300/80"
                                   >
+                                    {!unlocked && <Lock className="h-3 w-3" />}
                                     {unlocked ? 'Cast' : `Lv.${sp.minLevel}`}
                                   </button>
                                 )}

@@ -139,6 +139,9 @@ export const QuickItemHotbar: React.FC<QuickItemHotbarProps> = React.memo(
             const qty = itemId ? counts[itemId] || 0 : 0;
             const isHover = hoverTarget?.kind === 'hotbarSlot' && hoverTarget.slotIndex === idx;
             const lifted = isLifted({ source: 'hotbar', slotIndex: idx });
+            const levelLocked = Boolean(
+              def && def.category === 'potion' && !def.feedDurationSec && def.minLevel && character.level < def.minLevel
+            );
 
             return (
               <button
@@ -153,7 +156,9 @@ export const QuickItemHotbar: React.FC<QuickItemHotbarProps> = React.memo(
                 }
                 title={
                   def
-                    ? `${def.name} (${qty} in bag) · Tap to use · Drag off bar to unassign`
+                    ? levelLocked && def.minLevel
+                      ? `${def.name} (${qty} in bag) · Requires Level ${def.minLevel}`
+                      : `${def.name} (${qty} in bag) · Tap to use · Drag off bar to unassign`
                     : `Quick Slot ${idx + 1} · Drag potion, food, or tool here`
                 }
                 draggable={Boolean(def) && !editMode}
@@ -213,6 +218,8 @@ export const QuickItemHotbar: React.FC<QuickItemHotbarProps> = React.memo(
                       : 'border-red-500 bg-red-950/60 ring-2 ring-red-400/80'
                     : isDraggingAssignable
                     ? 'border-emerald-500/60 bg-emerald-950/20'
+                    : levelLocked
+                    ? 'border-amber-500/45 bg-[#121622] opacity-70'
                     : def
                     ? 'border-slate-600/85 bg-[#121a28] hover:border-[#c5a059]'
                     : 'border-dashed border-slate-700/75 bg-[#0c111b]/80 text-slate-600'
@@ -242,6 +249,16 @@ export const QuickItemHotbar: React.FC<QuickItemHotbarProps> = React.memo(
                 <span className="pointer-events-none absolute bottom-0.5 left-1 font-mono-num text-[7.5px] font-bold leading-none text-slate-400">
                   {idx + 1}
                 </span>
+
+                {levelLocked && def?.minLevel && (
+                  <span
+                    data-testid={`hotbar-lock-${idx}`}
+                    className="pointer-events-none absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 rounded bg-amber-950/95 px-1 py-px font-mono-num text-[7px] font-bold leading-none text-amber-300"
+                  >
+                    <Lock className="h-2 w-2" />
+                    Lv.{def.minLevel}
+                  </span>
+                )}
 
                 {isHover && !hoverValid && (
                   <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-red-950/55">

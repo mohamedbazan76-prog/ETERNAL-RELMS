@@ -18,6 +18,7 @@ import {
   GripVertical,
   Heart,
   Leaf,
+  Lock,
   Maximize2,
   MessageCircle,
   MessageSquare,
@@ -841,18 +842,21 @@ const SpellActionStrip: React.FC<{
                 key={sp.id}
                 type="button"
                 data-testid={`spell-btn-${sp.id}`}
-                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · Lv.${sp.minLevel}+ · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}${isQueued ? ' · Queued' : ''}`}
-                disabled={levelLocked}
+                aria-disabled={levelLocked}
+                title={`[${idx + 1}] ${sp.name} ("${sp.words}") · ${levelLocked ? `Locked (Requires Lv.${sp.minLevel})` : `Lv.${sp.minLevel}+`} · ${sp.manaCost}mp · ${(sp.cooldownMs / 1000).toFixed(1)}s CD · ${sp.range > 0 ? `${sp.range}m` : 'Self'}${isQueued ? ' · Queued' : ''}`}
                 {...makeMultiTouchAction(`sp_${sp.id}`, () => onCastSpell(sp.id))}
                 className={`relative flex h-10 min-w-[42px] sm:h-11 sm:min-w-[46px] flex-col items-center justify-center rounded-lg border ${
-                  isQueued ? 'border-amber-300 ring-2 ring-amber-400/70' : accent.border
-                } bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md disabled:opacity-40 active:scale-95 overflow-hidden touch-manipulation select-none ${
-                  !levelLocked && (lowMana || cdSec > 0) && !isQueued ? 'opacity-65' : ''
+                  isQueued ? 'border-amber-300 ring-2 ring-amber-400/70' : levelLocked ? 'border-amber-500/40' : accent.border
+                } bg-gradient-to-b ${accent.bg} px-1 text-[#f0ece2] shadow-md active:scale-95 overflow-hidden touch-manipulation select-none ${
+                  levelLocked ? 'opacity-50' : (lowMana || cdSec > 0) && !isQueued ? 'opacity-65' : ''
                 }`}
               >
                 <span className="hidden sm:block absolute top-0.5 left-1 font-mono-num text-[7px] text-slate-400 leading-none">
                   {idx + 1}
                 </span>
+                {levelLocked && (
+                  <Lock className="pointer-events-none absolute top-0.5 right-0.5 h-2.5 w-2.5 text-amber-300" />
+                )}
                 {isQueued && (
                   <span className="pointer-events-none absolute top-0.5 right-0.5 rounded bg-amber-400 px-1 py-px text-[6.5px] font-extrabold uppercase leading-none text-[#181002]">
                     Next
@@ -862,7 +866,7 @@ const SpellActionStrip: React.FC<{
                 <span className="text-[8px] sm:text-[9px] font-semibold leading-tight truncate max-w-full">
                   {sp.shortLabel}
                 </span>
-                <span className="font-mono-num text-[7px] sm:text-[7.5px] text-sky-300 leading-none">
+                <span className={`font-mono-num text-[7px] sm:text-[7.5px] leading-none ${levelLocked ? 'text-amber-300 font-bold' : 'text-sky-300'}`}>
                   {levelLocked ? `Lv.${sp.minLevel}` : `${sp.manaCost}mp`}
                 </span>
                 {cdSec > 0 && (
@@ -4256,7 +4260,15 @@ export default function App() {
       const spell = SPELLS[spellId];
       if (!spell) return;
       const charNow = characterRef.current;
-      if (charNow.level < spell.minLevel) return;
+      if (charNow.level < spell.minLevel) {
+        if (!opts?.skipQueue) {
+          setPotionFeedbackMsg({
+            text: `${spell.name} ("${spell.words}") requires Level ${spell.minLevel}.`,
+            kind: 'error',
+          });
+        }
+        return;
+      }
       const clientNow = Date.now();
       const serverNow = clientNow + serverClockOffsetRef.current;
       const readyAt = getSpellReadyAt(spellId, spellCooldownsRef.current, groupCooldownsRef.current);
@@ -6367,6 +6379,13 @@ export default function App() {
                   return;
                 }
                 if (def?.category === 'potion' && !isFoodItem(def)) {
+                  if (def.minLevel && characterRef.current.level < def.minLevel) {
+                    setPotionFeedbackMsg({
+                      text: `${def.name} requires Level ${def.minLevel}.`,
+                      kind: 'error',
+                    });
+                    return;
+                  }
                   const now = Date.now();
                   if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
                     return;
