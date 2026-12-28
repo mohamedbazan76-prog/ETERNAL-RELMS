@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Ban,
+  Bell,
   CheckCircle2,
   Newspaper,
   Settings,
@@ -416,7 +417,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
           {(
             [
-              { id: 'overview', label: 'Overview', icon: ShieldAlert },
+              {
+                id: 'overview',
+                label:
+                  (overview?.playerNotifications?.totalAlertsToday ?? 0) > 0
+                    ? `Overview (${overview!.playerNotifications!.totalAlertsToday} Alerts)`
+                    : 'Overview',
+                icon: ShieldAlert,
+              },
               { id: 'players', label: 'Accounts, Characters & Guilds', icon: Users },
               { id: 'news', label: 'News CMS', icon: Newspaper },
               { id: 'tickets', label: `Support Tickets (${overview?.openTickets ?? 0})`, icon: CheckCircle2 },
@@ -475,6 +483,71 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   {Math.floor(overview.uptimeSec / 60)}m {overview.uptimeSec % 60}s
                 </div>
               </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bell className="h-4 w-4 text-[#f6d365]" />
+                  <h2 className="font-display text-lg font-bold text-[#fff7e6]">
+                    Player Activity &amp; Alerts
+                  </h2>
+                </div>
+                <div className="flex flex-wrap gap-3 text-xs font-mono-num">
+                  <span className="text-emerald-300">
+                    New Accounts Today: {overview.playerNotifications?.newAccountsToday ?? 0}
+                  </span>
+                  <span className="text-amber-300">
+                    New Guests Today: {overview.playerNotifications?.guestCreatesToday ?? 0}
+                  </span>
+                  <span className="text-sky-300">
+                    Non-Admin Logins: {overview.playerNotifications?.nonAdminLoginsToday ?? 0}
+                  </span>
+                </div>
+              </div>
+              {(overview.playerNotifications?.recentAlerts ?? []).length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No new player account or non-admin login alerts recorded yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-800/80 text-xs">
+                  {(overview.playerNotifications?.recentAlerts ?? []).map((al) => (
+                    <div key={al.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            al.event === 'new_account_alert'
+                              ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/30'
+                              : al.event === 'new_guest_alert'
+                              ? 'bg-amber-950/70 text-amber-300 border border-amber-500/30'
+                              : al.isNewAccount
+                              ? 'bg-indigo-950/70 text-indigo-300 border border-indigo-500/30'
+                              : 'bg-sky-950/70 text-sky-300 border border-sky-500/30'
+                          }`}
+                        >
+                          {al.event === 'new_account_alert'
+                            ? 'New Account'
+                            : al.event === 'new_guest_alert'
+                            ? 'New Guest'
+                            : al.event === 'new_character_alert' || al.event === 'new_character_join_alert'
+                            ? 'New Hero'
+                            : 'Login'}
+                        </span>
+                        <span className="font-mono-num text-slate-200">{al.maskedAccount || al.actor}</span>
+                        {al.loginMethod && (
+                          <span className="text-[10px] uppercase tracking-wide text-slate-400">
+                            [{al.loginMethod}]
+                          </span>
+                        )}
+                        <span className="text-slate-300 truncate">{al.detail}</span>
+                      </div>
+                      <span className="font-mono-num text-slate-400 whitespace-nowrap">
+                        {formatDateTime(al.timestamp)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-3">
@@ -1051,8 +1124,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             {log.severity}
                           </span>
                         </td>
-                        <td className="px-4 py-2 font-mono-num text-[#f6d365] whitespace-nowrap">{log.event}</td>
-                        <td className="px-4 py-2 text-slate-200 whitespace-nowrap">{log.actor}</td>
+                        <td className="px-4 py-2 font-mono-num text-[#f6d365] whitespace-nowrap">
+                          {log.event}
+                          {log.isAdminNotification && (
+                            <span className="ml-1.5 text-[10px] uppercase text-emerald-300">
+                              • Alert
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2 text-slate-200 whitespace-nowrap">
+                          {log.maskedAccount || log.actor}
+                          {log.loginMethod && (
+                            <span className="ml-1.5 text-[10px] uppercase text-slate-400">
+                              [{log.loginMethod}]
+                            </span>
+                          )}
+                        </td>
                         <td className="px-4 py-2 text-slate-300">{log.detail}</td>
                       </tr>
                     ))}

@@ -44,6 +44,7 @@ export type UniversalHoverTarget =
   | { kind: 'shop' }
   | { kind: 'trade' }
   | { kind: 'hotbarSlot'; slotIndex: number }
+  | { kind: 'houseChest'; houseId: string }
   | null;
 
 export interface UniversalDragCallbacks {
@@ -51,7 +52,9 @@ export interface UniversalDragCallbacks {
   onUnequipSlot: (slot: EquipSlot) => void;
   onMoveBackpackSlot: (fromUid: string, toUid?: string, toIndex?: number) => void;
   onRequestDrop: (
-    target: { source: 'bag'; uid: string; qty?: number } | { source: 'equip'; slot: EquipSlot },
+    target:
+      | { source: 'bag'; uid: string; qty?: number; targetX?: number; targetZ?: number }
+      | { source: 'equip'; slot: EquipSlot; targetX?: number; targetZ?: number },
     itemId: string,
     qty: number
   ) => void;
@@ -72,6 +75,28 @@ export interface UniversalDragCallbacks {
   onClearHotbarSlot: (slotIndex: number) => void;
   onCorpseTakeItem: (bagId: string, index: number) => void;
   onLootPickupBag: (bagId: string) => void;
+  onLootEquipBag: (bagId: string, targetSlot: EquipSlot) => void;
+  onLootMoveBag?: (bagId: string, x: number, z: number) => void;
+  onRequestDropAtTile?: (
+    target: { source: 'bag'; uid: string; qty?: number } | { source: 'equip'; slot: EquipSlot },
+    itemId: string,
+    qty: number,
+    x: number,
+    z: number
+  ) => void;
+  onHouseChestDeposit?: (
+    houseId: string,
+    source: 'bag' | 'ground_bag',
+    id: string,
+    itemId: string,
+    qty: number
+  ) => void;
+  onResolveWorldTile?: (
+    clientX: number,
+    clientY: number,
+    sourceBagId?: string
+  ) => { x: number; z: number; valid: boolean; reason?: string } | null;
+  onUpdateWorldDropHighlight?: (tile: { x: number; z: number; valid: boolean } | null) => void;
 }
 
 interface UniversalDragContextValue {
@@ -101,6 +126,14 @@ interface UniversalDragContextValue {
   ) => void;
   moveTouchDrag: (e: React.TouchEvent) => void;
   endTouchDrag: (e: React.TouchEvent) => void;
+  beginExternalDrag: (
+    item: UniversalDragItem,
+    clientX: number,
+    clientY: number,
+    isTouch?: boolean
+  ) => void;
+  updateExternalDrag: (clientX: number, clientY: number) => void;
+  endExternalDrag: (clientX: number, clientY: number) => void;
   consumeSuppressedClick: () => boolean;
   updateHoverTargetFromPoint: (clientX: number, clientY: number) => UniversalHoverTarget;
   commitDropAtPoint: (clientX: number, clientY: number) => void;
@@ -153,6 +186,7 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
 
   const [hoverTarget, setHoverTarget] = useState<UniversalHoverTarget>(null);
   const hoverTargetRef = useRef<UniversalHoverTarget>(null);
+  const [worldTileValid, setWorldTileValid] = useState<{ valid: boolean; reason?: string } | null>(null);
 
   const [ghostPos, setGhostPos] = useState<{ x: number; y: number } | null>(null);
   const [isTouchDragging, setIsTouchDragging] = useState(false);
@@ -247,10 +281,10 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
             reason: 'Unequip to Backpack first — equipment slots cannot swap directly.',
           };
         }
-        if (active.source !== 'bag') {
+        if (active.source !== 'bag' && active.source !== 'ground_bag') {
           return { valid: false, reason: 'Move item to your Backpack before equipping.' };
         }
-        if (lockedTradeUid === active.uid) {
+        if (active.source === 'bag' && lockedTradeUid === active.uid) {
           return { valid: false, reason: 'Item is locked in an active trade.' };
         }
         if (def.slot !== target.slot) {
@@ -259,6 +293,22 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
         const eqCheck = canEquipItem(character, def);
         if (!eqCheck.ok) {
           return { valid: false, reason: eqCheck.reason || `Cannot equip ${def.name}.` };
+        }
+        if (active.source === 'ground_bag') {
+          const moveQty =
+            def.slot === 'ammo' && def.stackable
+              ? Math.max(1, Math.min(active.qty, 100))
+              : 1;
+          const addOz = (def.weight || 0) * moveQty;
+          if (usedCap + addOz > maxCap + 0.01) {
+            return { valid: false, reason: 'Too heavy! Free some Capacity first.' };
+          }
+          const prevItemId = character.equipment[target.slot];
+          if (prevItemId && def.slot !== 'ammo') {
+            if (!canFitItemsInList(character.backpack, maxBagSlots, prevItemId, 1)) {
+              return { valid: false, reason: 'Not enough Backpack space to swap equipment.' };
+            }
+          }
         }
         return { valid: true };
       }
@@ -327,6 +377,12 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
         if (active.source === 'hotbar') {
           return { valid: true };
         }
+        if (active.source === 'ground_bag') {
+          if (target.kind === 'world' && worldTileValid && !worldTileValid.valid) {
+            return { valid: false, reason: worldTileValid.reason };
+          }
+          return { valid: true };
+        }
         if (active.source !== 'bag' && active.source !== 'equip') {
           return { valid: false };
         }
@@ -346,7 +402,20 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
             reason: 'Store or drop items (<=12 slots) before dropping your Backpack.',
           };
         }
+        if (target.kind === 'world' && worldTileValid && !worldTileValid.valid) {
+          return { valid: false, reason: worldTileValid.reason };
+        }
         return { valid: true };
+      }
+
+      if (target.kind === 'houseChest') {
+        if (active.source === 'bag' && lockedTradeUid === active.uid) {
+          return { valid: false, reason: 'Cannot store an item locked in trade.' };
+        }
+        if (active.source === 'bag' || active.source === 'ground_bag') {
+          return { valid: true };
+        }
+        return { valid: false, reason: 'Drag from Backpack or ground to store in House Chest.' };
       }
 
       if (target.kind === 'depotVault' || target.kind === 'depotCell') {
@@ -428,6 +497,7 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       maxBagSlots,
       trade,
       canUnequipSlotIntoBag,
+      worldTileValid,
     ]
   );
 
@@ -438,12 +508,15 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       if (!hit) return { kind: 'world' };
 
       const dropEl = hit.closest(
-        '[data-drop-hotbar-slot],[data-drop-ground],[data-drop-slot],[data-drop-cell],[data-drop-backpack],[data-drop-depot-uid],[data-drop-depot-vault],[data-drop-trade-offer],[data-drop-shop]'
+        '[data-drop-hotbar-slot],[data-drop-ground],[data-drop-slot],[data-drop-cell],[data-drop-backpack],[data-drop-depot-uid],[data-drop-depot-vault],[data-drop-trade-offer],[data-drop-shop],[data-drop-house-chest]'
       ) as HTMLElement | null;
 
       if (dropEl) {
         if (dropEl.dataset.dropHotbarSlot !== undefined) {
           return { kind: 'hotbarSlot', slotIndex: Number(dropEl.dataset.dropHotbarSlot) };
+        }
+        if (dropEl.dataset.dropHouseChest) {
+          return { kind: 'houseChest', houseId: dropEl.dataset.dropHouseChest };
         }
         if (dropEl.dataset.dropGround) {
           return { kind: 'ground' };
@@ -498,9 +571,11 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
     isTouchDraggingRef.current = false;
     setDragItem(null);
     setHoverTarget(null);
+    setWorldTileValid(null);
     setGhostPos(null);
     setIsTouchDragging(false);
-  }, []);
+    callbacksRef.current.onUpdateWorldDropHighlight?.(null);
+  }, [callbacksRef]);
 
   const commitDropOnTarget = useCallback(
     (target: Exclude<UniversalHoverTarget, null>, clientX?: number, clientY?: number) => {
@@ -529,6 +604,8 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
 
       if (target.kind === 'equip' && active.source === 'bag') {
         cbs.onEquipItem(active.uid, target.slot);
+      } else if (target.kind === 'equip' && active.source === 'ground_bag') {
+        cbs.onLootEquipBag(active.bagId, target.slot);
       } else if (target.kind === 'bagCell' || target.kind === 'backpackArea') {
         if (active.source === 'bag' && target.kind === 'bagCell') {
           if (target.toUid && target.toUid !== active.uid) {
@@ -550,11 +627,53 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       } else if (target.kind === 'ground' || target.kind === 'world') {
         if (active.source === 'hotbar') {
           cbs.onClearHotbarSlot(active.slotIndex);
+        } else if (active.source === 'ground_bag') {
+          if (typeof clientX === 'number' && typeof clientY === 'number' && cbs.onResolveWorldTile && cbs.onLootMoveBag) {
+            const tile = cbs.onResolveWorldTile(clientX, clientY, active.bagId);
+            if (tile && tile.valid) {
+              soundEngine.playConfirmThump();
+              cbs.onLootMoveBag(active.bagId, tile.x, tile.z);
+            } else if (tile && !tile.valid) {
+              soundEngine.playError();
+              if (tile.reason) showDragNotice(tile.reason);
+              triggerSnapBack(active.itemId, clientX, clientY);
+            }
+          }
         } else if (active.source === 'bag') {
-          cbs.onRequestDrop({ source: 'bag', uid: active.uid, qty: active.qty }, active.itemId, active.qty);
+          const tile =
+            target.kind === 'world' &&
+            typeof clientX === 'number' &&
+            typeof clientY === 'number' &&
+            cbs.onResolveWorldTile
+              ? cbs.onResolveWorldTile(clientX, clientY)
+              : null;
+          if (tile && tile.valid && cbs.onRequestDropAtTile) {
+            cbs.onRequestDropAtTile({ source: 'bag', uid: active.uid, qty: active.qty }, active.itemId, active.qty, tile.x, tile.z);
+          } else {
+            cbs.onRequestDrop({ source: 'bag', uid: active.uid, qty: active.qty }, active.itemId, active.qty);
+          }
         } else if (active.source === 'equip') {
           const qty = active.slot === 'ammo' ? Math.max(1, character.ammoCount || 1) : 1;
-          cbs.onRequestDrop({ source: 'equip', slot: active.slot }, active.itemId, qty);
+          const tile =
+            target.kind === 'world' &&
+            typeof clientX === 'number' &&
+            typeof clientY === 'number' &&
+            cbs.onResolveWorldTile
+              ? cbs.onResolveWorldTile(clientX, clientY)
+              : null;
+          if (tile && tile.valid && cbs.onRequestDropAtTile) {
+            cbs.onRequestDropAtTile({ source: 'equip', slot: active.slot }, active.itemId, qty, tile.x, tile.z);
+          } else {
+            cbs.onRequestDrop({ source: 'equip', slot: active.slot }, active.itemId, qty);
+          }
+        }
+      } else if (target.kind === 'houseChest') {
+        if (active.source === 'bag') {
+          soundEngine.playConfirmThump();
+          cbs.onHouseChestDeposit?.(target.houseId, 'bag', active.uid, active.itemId, active.qty);
+        } else if (active.source === 'ground_bag') {
+          soundEngine.playConfirmThump();
+          cbs.onHouseChestDeposit?.(target.houseId, 'ground_bag', active.bagId, active.itemId, active.qty);
         }
       } else if (target.kind === 'depotVault' || target.kind === 'depotCell') {
         if (active.source === 'bag') {
@@ -592,6 +711,15 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       hoverTargetRef.current = next;
       setHoverTarget(next);
       const active = dragItemRef.current;
+      if (active && next && next.kind === 'world' && callbacksRef.current.onResolveWorldTile) {
+        const srcBagId = active.source === 'ground_bag' ? active.bagId : undefined;
+        const tile = callbacksRef.current.onResolveWorldTile(clientX, clientY, srcBagId);
+        callbacksRef.current.onUpdateWorldDropHighlight?.(tile);
+        setWorldTileValid(tile ? { valid: tile.valid, reason: tile.reason } : null);
+      } else {
+        callbacksRef.current.onUpdateWorldDropHighlight?.(null);
+        setWorldTileValid(null);
+      }
       if (active && next && next.kind !== 'world') {
         const nextKey = JSON.stringify(next);
         if (nextKey !== lastHoverCueRef.current) {
@@ -606,7 +734,7 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       }
       return next;
     },
-    [evaluateDrop, resolveHoverTargetFromPoint]
+    [callbacksRef, evaluateDrop, resolveHoverTargetFromPoint]
   );
 
   const commitDropAtPoint = useCallback(
@@ -725,6 +853,37 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
     [commitDropAtPoint, finishDrag]
   );
 
+  const beginExternalDrag = useCallback(
+    (item: UniversalDragItem, clientX: number, clientY: number, isTouch = false) => {
+      soundEngine.playUiClick();
+      originCenterRef.current = { x: clientX, y: clientY };
+      dragItemRef.current = item;
+      isTouchDraggingRef.current = isTouch;
+      setDragItem(item);
+      setIsTouchDragging(isTouch);
+      setGhostPos({ x: clientX, y: clientY });
+      updateHoverTargetFromPoint(clientX, clientY);
+    },
+    [updateHoverTargetFromPoint]
+  );
+
+  const updateExternalDrag = useCallback(
+    (clientX: number, clientY: number) => {
+      if (!dragItemRef.current) return;
+      setGhostPos({ x: clientX, y: clientY });
+      updateHoverTargetFromPoint(clientX, clientY);
+    },
+    [updateHoverTargetFromPoint]
+  );
+
+  const endExternalDrag = useCallback(
+    (clientX: number, clientY: number) => {
+      if (!dragItemRef.current) return;
+      commitDropAtPoint(clientX, clientY);
+    },
+    [commitDropAtPoint]
+  );
+
   const consumeSuppressedClick = useCallback(() => {
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false;
@@ -829,6 +988,9 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       startTouchDrag,
       moveTouchDrag,
       endTouchDrag,
+      beginExternalDrag,
+      updateExternalDrag,
+      endExternalDrag,
       consumeSuppressedClick,
       updateHoverTargetFromPoint,
       commitDropAtPoint,
@@ -848,6 +1010,9 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
       startTouchDrag,
       moveTouchDrag,
       endTouchDrag,
+      beginExternalDrag,
+      updateExternalDrag,
+      endExternalDrag,
       consumeSuppressedClick,
       updateHoverTargetFromPoint,
       commitDropAtPoint,
@@ -875,7 +1040,13 @@ export const UniversalDragProvider: React.FC<ProviderProps> = ({
           hoverTarget?.kind === 'world' || hoverTarget?.kind === 'ground'
             ? dragItem.source === 'hotbar'
               ? 'Remove'
+              : dragItem.source === 'ground_bag'
+              ? 'Move'
+              : hoverTarget?.kind === 'world'
+              ? 'Place'
               : 'Drop'
+            : hoverTarget?.kind === 'houseChest' && isValid
+            ? 'Chest'
             : hoverTarget?.kind === 'shop' && isValid
             ? 'Sell'
             : hoverTarget?.kind === 'depotVault' || hoverTarget?.kind === 'depotCell'

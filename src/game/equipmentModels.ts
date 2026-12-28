@@ -3178,6 +3178,7 @@ export interface BuiltLootDropModel {
   itemVisual: THREE.Group;
   beam: THREE.Mesh;
   baseVisualY: number;
+  baseScale: number;
 }
 
 /**
@@ -3216,56 +3217,56 @@ export function buildLootOrDroppedItemModel(
       color: ringColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: isPlayerCorpse || isRareItem ? 0.96 : 0.84,
+      opacity: isPlayerCorpse ? 0.88 : isRareItem ? 0.78 : itemDef ? 0.64 : 0.56,
       depthWrite: false,
     })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.05;
+  ring.position.y = 0.04;
   group.add(ring);
 
-  // Subtle lightweight additive vertical beam for immediate ground visibility on mobile
+  // Subtle secondary additive vertical beam (kept soft so the 3D item shape remains clear)
   const beamOpacity = isPlayerCorpse
+    ? 0.2
+    : rarity === 'legendary'
     ? 0.24
-    : rarity === 'legendary'
-    ? 0.4
     : rarity === 'epic'
-    ? 0.32
-    : rarity === 'rare'
-    ? 0.26
-    : rarity === 'uncommon'
     ? 0.19
-    : itemDef
-    ? 0.12
-    : hasRare
-    ? 0.28
-    : 0.12;
-  const beamScaleY = isPlayerCorpse
-    ? 1.32
-    : rarity === 'legendary'
-    ? 1.65
-    : rarity === 'epic'
-    ? 1.4
     : rarity === 'rare'
-    ? 1.2
+    ? 0.15
     : rarity === 'uncommon'
-    ? 0.96
-    : 0.78;
+    ? 0.11
+    : itemDef
+    ? 0.08
+    : hasRare
+    ? 0.2
+    : 0.08;
+  const beamScaleY = isPlayerCorpse
+    ? 1.15
+    : rarity === 'legendary'
+    ? 1.18
+    : rarity === 'epic'
+    ? 1.02
+    : rarity === 'rare'
+    ? 0.88
+    : rarity === 'uncommon'
+    ? 0.72
+    : 0.56;
   const beam = new THREE.Mesh(
     SHARED_DROP_BEAM_GEO,
     getSharedDropBeamMat(ringColor, beamOpacity)
   );
-  beam.position.y = 0.05;
+  beam.position.y = 0.04;
   beam.scale.set(
-    rarity === 'legendary' ? 1.25 : rarity === 'epic' ? 1.15 : 0.92,
+    rarity === 'legendary' ? 0.9 : rarity === 'epic' ? 0.82 : 0.68,
     beamScaleY,
-    rarity === 'legendary' ? 1.25 : rarity === 'epic' ? 1.15 : 0.92
+    rarity === 'legendary' ? 0.9 : rarity === 'epic' ? 0.82 : 0.68
   );
   beam.visible = Boolean(itemDef || isPlayerCorpse || hasRare);
   group.add(beam);
 
-  // Rotating / gently bobbing 3D item visual container built via the shared single-source-of-truth builder
-  const baseVisualY = itemDef ? 0.08 : 0.03;
+  // Clearly visible resting 3D item visual built via the shared single-source-of-truth builder
+  const baseVisualY = itemDef ? 0.14 : 0.03;
   const itemVisual = buildItemModel(droppedItemId, {
     libs,
     mode: 'ground',
@@ -3273,6 +3274,18 @@ export function buildLootOrDroppedItemModel(
     hasRare,
     isPlayerCorpse,
   });
+  const baseScale = !itemDef
+    ? 1.0
+    : itemDef.category === 'weapon' || itemDef.category === 'shield' || itemDef.slot === 'shield'
+    ? 1.0
+    : itemDef.category === 'head' || itemDef.slot === 'head'
+    ? 1.4
+    : itemDef.category === 'armor'
+    ? 2.4
+    : itemDef.category === 'backpack'
+    ? 2.3
+    : 2.32;
+  itemVisual.scale.setScalar(baseScale);
   itemVisual.position.y = baseVisualY;
   group.add(itemVisual);
 
@@ -3284,8 +3297,8 @@ export function buildLootOrDroppedItemModel(
   });
 
   const hitProxy = new THREE.Mesh(SHARED_LOOT_HIT_GEO, SHARED_LOOT_HIT_MAT);
-  hitProxy.scale.set(1.05, 1.35, 1.05);
-  hitProxy.position.y = 0.675;
+  hitProxy.scale.set(itemDef ? 1.65 : 1.05, itemDef ? 1.55 : 1.35, itemDef ? 1.65 : 1.05);
+  hitProxy.position.y = itemDef ? 0.775 : 0.675;
   hitProxy.layers.set(1);
   hitProxy.userData = {
     entityType: 'loot',
@@ -3293,7 +3306,7 @@ export function buildLootOrDroppedItemModel(
   };
   group.add(hitProxy);
 
-  return { group, hitProxy, ring, itemVisual, beam, baseVisualY };
+  return { group, hitProxy, ring, itemVisual, beam, baseVisualY, baseScale };
 }
 
 /**
@@ -3363,25 +3376,26 @@ export function buildItemModel(
           itemDef.subType === 'wand' ||
           itemDef.subType === 'rod' ||
           itemDef.subType === 'staff';
-        wep.position.set(0, isBowOrStaff ? 0.22 : 0.18, isBowOrStaff ? -0.05 : -0.18);
-        wep.rotation.set(0.2, 0.38, Math.PI / 2 - 0.22);
-        wep.scale.setScalar(0.84);
+        wep.position.set(0, isBowOrStaff ? 0.18 : 0.15, isBowOrStaff ? 0.0 : -0.22);
+        wep.rotation.set(0.14, 0.48, -(Math.PI / 2 - 0.12));
+        wep.scale.setScalar(isBowOrStaff ? 2.25 : 2.35);
       }
       itemVisual.add(wep);
     } else if (itemDef.category === 'shield' || itemDef.slot === 'shield') {
       const sh = buildShieldMeshGroup(itemDef.id, libs);
       applyShieldCraftDetails(sh, rarity, libs, acc, lowDetail);
       if (mode === 'ground') {
-        sh.rotation.set(0.15, 0.4, Math.PI / 2 - 0.42);
-        sh.position.set(0, 0.22, 0);
-        sh.scale.setScalar(0.82);
+        // Shield face points along local -X; negative Z rotation tilts the front emblem UP toward the camera
+        sh.rotation.set(0.12, 0.35, -(Math.PI / 2 - 0.22));
+        sh.position.set(0, 0.28, 0);
+        sh.scale.setScalar(2.4);
       }
       itemVisual.add(sh);
     } else if (itemDef.category === 'head' || itemDef.slot === 'head') {
       const helmWrap = new THREE.Group();
       attachEquipmentHeadgear(itemDef.id, 'knight', helmWrap, libs.clothMat, libs.clothMat, libs);
-      helmWrap.position.set(0, -0.08, 0);
-      helmWrap.scale.setScalar(1.65);
+      helmWrap.position.set(0, -0.06, 0);
+      helmWrap.scale.setScalar(1.75);
       itemVisual.add(helmWrap);
     } else if (itemDef.category === 'armor') {
       const isDragon = itemDef.id === 'dragon_armor' || itemDef.id === 'pyromancer_robe' || itemDef.id === 'sunfire_cuirass';
@@ -3515,6 +3529,10 @@ export function buildItemModel(
         }
       }
       itemVisual.add(cuirass, belt);
+      if (mode === 'ground') {
+        // Slight backward tilt so chest plate, pauldrons, gorget & buckles face up cleanly from top-down camera
+        itemVisual.rotation.x = -0.45;
+      }
     } else if (itemDef.category === 'legs') {
       const mat =
         itemDef.id === 'leather_legs'

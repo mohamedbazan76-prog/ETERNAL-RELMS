@@ -6,12 +6,14 @@ import {
   canFitItemsInList,
   checkEquipWeightCapacity,
   equipBackpackItem,
+  equipGroundItem,
   isHotbarAssignableItem,
   moveBackpackSlot,
   moveDepotSlot,
   splitBackpackStack,
   unequipEquipmentSlot,
 } from './inventoryOps.ts';
+import { getDefaultHudLayout, loadHudLayout } from '../game/hudLayout.ts';
 
 function makeIdGen() {
   let seq = 1;
@@ -294,3 +296,145 @@ test('isHotbarAssignableItem allows potions, foods, and tools while excluding ge
   assert.equal(isHotbarAssignableItem(undefined), false);
 });
 
+test('equipGroundItem equips directly onto matching slot, validates rules, handles swaps and full backpacks', () => {
+  const genId = makeIdGen();
+  const char = createStarterCharacter('hero_ground_1', 'Alden', 'knight');
+  char.level = 50;
+  char.equipment = {};
+  char.backpack = [];
+  const equipUids: Partial<Record<EquipSlot, string>> = {};
+
+  // Fill backpack completely (12 slots default without equipped backpack)
+  for (let i = 0; i < 12; i++) {
+    char.backpack.push({ uid: `full_${i}`, itemId: 'iron_helmet', qty: 1 });
+  }
+
+  // Empty shield slot equips directly from ground EVEN when backpack is full!
+  const shieldRes = equipGroundItem(char, {
+    item: { itemId: 'mastermind_shield', qty: 1, uid: 'ground_shld_1' },
+    equipUids,
+    genId,
+    targetSlot: 'shield',
+  });
+  assert.equal(shieldRes.changed, true);
+  assert.equal(shieldRes.consumedQty, 1);
+  assert.equal(char.equipment.shield, 'mastermind_shield');
+  assert.equal(equipUids.shield, 'ground_shld_1');
+
+  // Wrong targetSlot rejected
+  const wrongSlot = equipGroundItem(char, {
+    item: { itemId: 'iron_helmet', qty: 1, uid: 'ground_helm_1' },
+    equipUids,
+    genId,
+    targetSlot: 'armor',
+  });
+  assert.equal(wrongSlot.changed, false);
+  assert.equal(wrongSlot.consumedQty, 0);
+  assert.match(wrongSlot.messages[0], /cannot be equipped in the armor slot/i);
+
+  // Swap into occupied shield slot fails cleanly when backpack is full
+  const swapFull = equipGroundItem(char, {
+    item: { itemId: 'wooden_shield', qty: 1, uid: 'ground_shld_2' },
+    equipUids,
+    genId,
+    targetSlot: 'shield',
+  });
+  assert.equal(swapFull.changed, false);
+  assert.equal(char.equipment.shield, 'mastermind_shield');
+
+  // Free 1 slot: swap succeeds and displaced shield moves into backpack
+  char.backpack.pop();
+  const swapOk = equipGroundItem(char, {
+    item: { itemId: 'wooden_shield', qty: 1, uid: 'ground_shld_2' },
+    equipUids,
+    genId,
+    targetSlot: 'shield',
+  });
+  assert.equal(swapOk.changed, true);
+  assert.equal(char.equipment.shield, 'wooden_shield');
+  assert.equal(equipUids.shield, 'ground_shld_2');
+  assert.ok(char.backpack.some((s) => s.itemId === 'mastermind_shield' && s.uid === 'ground_shld_1'));
+
+  // Low-level vocation check rejected cleanly
+  char.level = 1;
+  const lowLevel = equipGroundItem(char, {
+    item: { itemId: 'dragon_armor', qty: 1, uid: 'ground_arm_1' },
+    equipUids,
+    genId,
+    targetSlot: 'armor',
+  });
+  assert.equal(lowLevel.changed, false);
+  assert.equal(lowLevel.consumedQty, 0);
+
+  // Overweight check rejected cleanly (fill capacity via level 1 + many heavy items)
+  char.level = 50;
+  const prevShield = char.equipment.shield;
+  char.backpack = [];
+  const capChar = createStarterCharacter('hero_ground_cap', 'LowCap', 'sorcerer');
+  capChar.level = 1;
+  capChar.equipment = {};
+  capChar.backpack = Array.from({ length: 10 }, (_, i) => ({
+    uid: `heavy_${i}`,
+    itemId: 'plate_armor',
+    qty: 1,
+  }));
+  const overWeight = equipGroundItem(capChar, {
+    item: { itemId: 'plate_armor', qty: 1, uid: 'ground_heavy' },
+    equipUids: {},
+    genId,
+    targetSlot: 'armor',
+  });
+  assert.equal(overWeight.changed, false);
+  assert.match(overWeight.messages[0], /capacity/i);
+  assert.equal(char.equipment.shield, prevShield);
+
+  // Ammo stacking directly from ground
+  const paladin = createStarterCharacter('hero_ground_pal', 'Lyra', 'paladin');
+  paladin.level = 20;
+  paladin.equipment = { ammo: 'arrows' };
+  paladin.ammoCount = 90;
+  paladin.backpack = [];
+  const ammoRes = equipGroundItem(paladin, {
+    item: { itemId: 'arrows', qty: 25, uid: 'ground_arr' },
+    equipUids: { ammo: 'existing_arr' },
+    genId,
+    targetSlot: 'ammo',
+  });
+  assert.equal(ammoRes.changed, true);
+  assert.equal(ammoRes.consumedQty, 10);
+  assert.equal(paladin.ammoCount, 100);
+});
+
+test('loadHudLayout defaults quick_hotbar hidden and safely loads legacy saved layouts containing it', () => {
+  const defDesktop = getDefaultHudLayout('desktop', 1280, 720);
+  assert.equal(defDesktop.items.quick_hotbar.visible, false);
+  assert.equal(defDesktop.items.potion_health_potion.visible, true);
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  const legacySaved = getDefaultHudLayout('desktop', 1280, 720);
+  legacySaved.items.quick_hotbar = { id: 'quick_hotbar', x: 140, y: 500, scale: 1, visible: true, zIndex: 25 };
+  legacySaved.items.potion_health_potion = { id: 'potion_health_potion', x: 200, y: 640, size: 54, visible: true, zIndex: 25 };
+  store.set('er_hud_layout_v1_desktop', JSON.stringify(legacySaved));
+
+  (globalThis as { window?: unknown }).window = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    },
+  };
+  try {
+    const loaded = loadHudLayout('desktop', 1280, 720);
+    assert.equal(loaded.items.potion_health_potion.x, 200);
+    assert.equal(loaded.items.potion_health_potion.visible, true);
+    assert.ok(loaded.items.quick_hotbar);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});

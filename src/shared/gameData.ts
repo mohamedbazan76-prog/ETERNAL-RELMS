@@ -6734,6 +6734,7 @@ export interface WorldLootBag {
   hasRare?: boolean;
   isDroppedItem?: boolean;
   isPlayerCorpse?: boolean;
+  isDecorated?: boolean;
   droppedItemId?: string;
   droppedByName?: string;
   persistenceState?: 'persistent' | 'ephemeral';

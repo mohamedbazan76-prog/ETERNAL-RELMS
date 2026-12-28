@@ -507,6 +507,196 @@ export function equipBackpackItem(
   return { changed: true, messages };
 }
 
+export function equipGroundItem(
+  char: CharacterData,
+  opts: {
+    item: { itemId: string; qty: number; uid?: string };
+    equipUids: Partial<Record<EquipSlot, string>>;
+    genId: IdGenFn;
+    targetSlot?: EquipSlot;
+  }
+): InventoryOpResult & { consumedQty: number } {
+  const { item, equipUids, genId, targetSlot: requestedSlot } = opts;
+  const availableQty = Math.floor(item.qty || 0);
+  if (!item.itemId || availableQty <= 0) {
+    return { changed: false, consumedQty: 0, messages: [] };
+  }
+  const def = ITEMS[item.itemId];
+  if (!def || !def.slot) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: [def ? `${def.name} cannot be equipped.` : 'Item cannot be equipped.'],
+    };
+  }
+
+  if (requestedSlot && (!VALID_EQUIP_SLOTS.includes(requestedSlot) || def.slot !== requestedSlot)) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: [`${def.name} cannot be equipped in the ${requestedSlot} slot.`],
+    };
+  }
+
+  const check = canEquipItem(char, def);
+  if (!check.ok) {
+    return { changed: false, consumedQty: 0, messages: [check.reason || `Cannot equip ${def.name}.`] };
+  }
+
+  const targetSlot = def.slot;
+  const prevItemId = char.equipment[targetSlot];
+  const prevItemUid = equipUids[targetSlot];
+  const prevAmmoCount = Math.max(1, char.ammoCount || 1);
+
+  if (targetSlot === 'ammo' && def.stackable) {
+    const maxStack = getItemMaxStack(def);
+    if (prevItemId === def.id) {
+      const room = maxStack - prevAmmoCount;
+      if (room <= 0) {
+        return {
+          changed: false,
+          consumedQty: 0,
+          messages: [`${def.name} stack in Ammunition slot is already full (${maxStack}).`],
+        };
+      }
+      const moved = Math.min(room, availableQty);
+      const capCheck = checkEquipWeightCapacity(char, (def.weight || 0) * moved);
+      if (!capCheck.ok) {
+        return {
+          changed: false,
+          consumedQty: 0,
+          messages: [capCheck.reason || 'Not enough capacity.'],
+        };
+      }
+      char.ammoCount = prevAmmoCount + moved;
+      return {
+        changed: true,
+        consumedQty: moved,
+        messages: [`Equipped +${moved} ${def.name} from the ground (${char.ammoCount} equipped).`],
+      };
+    }
+
+    const moveQty = Math.min(maxStack, availableQty);
+    const capCheck = checkEquipWeightCapacity(char, (def.weight || 0) * moveQty);
+    if (!capCheck.ok) {
+      return {
+        changed: false,
+        consumedQty: 0,
+        messages: [capCheck.reason || 'Not enough capacity.'],
+      };
+    }
+    if (
+      prevItemId &&
+      !canFitItemsInList(char.backpack, getMaxBackpackSlots(char), prevItemId, prevAmmoCount)
+    ) {
+      return {
+        changed: false,
+        consumedQty: 0,
+        messages: ['Not enough Backpack space to swap ammunition.'],
+      };
+    }
+
+    const equippedInstanceUid = availableQty === moveQty && item.uid ? item.uid : genId('inst');
+    char.equipment.ammo = def.id;
+    char.ammoCount = moveQty;
+    equipUids.ammo = equippedInstanceUid;
+    if (prevItemId) {
+      addItemToList(char.backpack, getMaxBackpackSlots(char), prevItemId, prevAmmoCount, genId, prevItemUid);
+    }
+    return {
+      changed: true,
+      consumedQty: moveQty,
+      messages: [`Equipped ${moveQty}x ${def.name} from the ground.`],
+    };
+  }
+
+  const capCheck = checkEquipWeightCapacity(char, def.weight || 0);
+  if (!capCheck.ok) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: [capCheck.reason || 'Not enough capacity.'],
+    };
+  }
+
+  const currentWeaponId = char.equipment.weapon;
+  const currentWeapon = currentWeaponId ? ITEMS[currentWeaponId] : undefined;
+  const currentShieldId = char.equipment.shield;
+  const currentShield = currentShieldId ? ITEMS[currentShieldId] : undefined;
+  const currentShieldUid = equipUids.shield;
+  const currentWeaponUid = equipUids.weapon;
+
+  const shouldUnequipShield =
+    targetSlot === 'weapon' && Boolean(def.twoHanded) && Boolean(currentShieldId);
+  const shouldUnequipTwoHanded =
+    targetSlot === 'shield' && Boolean(currentWeapon?.twoHanded);
+
+  const nextMaxSlots =
+    targetSlot === 'backpack'
+      ? Math.max(12, Math.min(24, def.bagSlots ?? 12))
+      : getMaxBackpackSlots(char);
+
+  const simBag = char.backpack.map((s) => ({ ...s }));
+  const simGen: IdGenFn = (p) => `${p}_sim_${Math.random()}`;
+  if (prevItemId && !addItemToList(simBag, nextMaxSlots, prevItemId, 1, simGen, prevItemUid)) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: [
+        targetSlot === 'backpack'
+          ? `Free backpack slots before equipping ${def.name}.`
+          : 'Not enough Backpack space to swap equipment.',
+      ],
+    };
+  }
+  if (
+    shouldUnequipShield &&
+    currentShieldId &&
+    !addItemToList(simBag, nextMaxSlots, currentShieldId, 1, simGen, currentShieldUid)
+  ) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: ['Not enough Backpack space to unequip your shield.'],
+    };
+  }
+  if (
+    shouldUnequipTwoHanded &&
+    currentWeaponId &&
+    !addItemToList(simBag, nextMaxSlots, currentWeaponId, 1, simGen, currentWeaponUid)
+  ) {
+    return {
+      changed: false,
+      consumedQty: 0,
+      messages: ['Not enough Backpack space to unequip your two-handed weapon.'],
+    };
+  }
+
+  const equippedInstanceUid = availableQty === 1 && item.uid ? item.uid : genId('inst');
+  char.equipment[targetSlot] = def.id;
+  equipUids[targetSlot] = equippedInstanceUid;
+
+  const finalMaxSlots = getMaxBackpackSlots(char);
+  if (prevItemId) {
+    addItemToList(char.backpack, finalMaxSlots, prevItemId, 1, genId, prevItemUid);
+  }
+  const messages: string[] = [];
+  if (shouldUnequipShield && currentShieldId) {
+    delete char.equipment.shield;
+    delete equipUids.shield;
+    addItemToList(char.backpack, finalMaxSlots, currentShieldId, 1, genId, currentShieldUid);
+    messages.push(`Unequipped ${currentShield?.name || currentShieldId} to wield ${def.name}.`);
+  }
+  if (shouldUnequipTwoHanded && currentWeaponId) {
+    delete char.equipment.weapon;
+    delete equipUids.weapon;
+    addItemToList(char.backpack, finalMaxSlots, currentWeaponId, 1, genId, currentWeaponUid);
+    messages.push(`Unequipped two-handed ${currentWeapon?.name || currentWeaponId} to equip ${def.name}.`);
+  }
+  messages.push(`Equipped ${def.name}.`);
+  return { changed: true, consumedQty: 1, messages };
+}
+
 export function unequipEquipmentSlot(
   char: CharacterData,
   opts: {

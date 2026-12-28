@@ -537,12 +537,37 @@ const rateBuckets = new Map<string, number[]>();
 const failedLogins = new Map<string, { count: number; lockUntil: number; lastAttemptAt: number }>();
 const auditLogBuffer: AuditLogEntry[] = [];
 
+export const OWNER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'mohamedbazan76@gmail.com').trim().toLowerCase();
+
+const adminNotifyCooldowns = new Map<string, number>();
+
+export function maskAccountIdentifier(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return 'unknown';
+  if (s.includes('@')) {
+    const [local, domain] = s.split('@');
+    const safeLocal =
+      local.length <= 2
+        ? `${local[0] || '*'}***`
+        : `${local.slice(0, 2)}***${local.slice(-1)}`;
+    return `${safeLocal}@${domain || '***'}`.slice(0, 64);
+  }
+  if (s.startsWith('guest_')) {
+    const suffix = s.slice(6);
+    if (suffix.length <= 4) return `guest_${suffix[0] || '*'}***`;
+    return `guest_${suffix.slice(0, 2)}***${suffix.slice(-2)}`;
+  }
+  if (s.length <= 4) return `${s[0]}***`;
+  return `${s.slice(0, 2)}***${s.slice(-2)}`.slice(0, 64);
+}
+
 export function appendAuditLog(
   event: string,
   actor: string,
   detail: string,
-  severity: AuditLogEntry['severity'] = 'info'
-) {
+  severity: AuditLogEntry['severity'] = 'info',
+  meta?: Partial<Pick<AuditLogEntry, 'category' | 'loginMethod' | 'isNewAccount' | 'isAdminNotification' | 'maskedAccount'>>
+): AuditLogEntry {
   const entry: AuditLogEntry = {
     id: `aud_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
     timestamp: Date.now(),
@@ -550,6 +575,13 @@ export function appendAuditLog(
     actor: actor.slice(0, 80),
     detail: detail.slice(0, 320),
     severity,
+    ...(meta?.category ? { category: meta.category.slice(0, 40) } : {}),
+    ...(meta?.loginMethod ? { loginMethod: meta.loginMethod.slice(0, 32) } : {}),
+    ...(typeof meta?.isNewAccount === 'boolean' ? { isNewAccount: meta.isNewAccount } : {}),
+    ...(typeof meta?.isAdminNotification === 'boolean'
+      ? { isAdminNotification: meta.isAdminNotification }
+      : {}),
+    ...(meta?.maskedAccount ? { maskedAccount: meta.maskedAccount.slice(0, 64) } : {}),
   };
   auditLogBuffer.push(entry);
   if (auditLogBuffer.length > 500) {
@@ -561,6 +593,97 @@ export function appendAuditLog(
   } catch {
     // Non-fatal audit write failure
   }
+  return entry;
+}
+
+export function recordAdminPlayerNotification(params: {
+  event:
+    | 'new_account_alert'
+    | 'player_login_alert'
+    | 'new_guest_alert'
+    | 'new_character_alert'
+    | 'new_character_join_alert'
+    | 'game_session_login_alert';
+  identifier: string;
+  loginMethod: string;
+  isNewAccount: boolean;
+  isAdmin?: boolean;
+  detail: string;
+  dedupeKey?: string;
+  cooldownMs?: number;
+}): AuditLogEntry | null {
+  // Never emit non-admin login alerts for the owner/admin account
+  if (
+    params.isAdmin &&
+    (params.event === 'player_login_alert' || params.event === 'game_session_login_alert')
+  ) {
+    return null;
+  }
+  const now = Date.now();
+  const cooldownMs = params.cooldownMs ?? 30_000;
+  const key = `${params.event}:${params.dedupeKey || params.identifier}`;
+  const prev = adminNotifyCooldowns.get(key) ?? 0;
+  if (cooldownMs > 0 && now - prev < cooldownMs) {
+    return null;
+  }
+  adminNotifyCooldowns.set(key, now);
+  if (adminNotifyCooldowns.size > 1500) {
+    const cutoff = now - 5 * 60_000;
+    for (const [k, ts] of adminNotifyCooldowns.entries()) {
+      if (ts < cutoff) adminNotifyCooldowns.delete(k);
+    }
+  }
+  const masked = maskAccountIdentifier(params.identifier);
+  return appendAuditLog(params.event, masked, params.detail, 'info', {
+    category: 'player_activity',
+    loginMethod: params.loginMethod,
+    isNewAccount: params.isNewAccount,
+    isAdminNotification: true,
+    maskedAccount: masked,
+  });
+}
+
+export function clearAdminNotificationCooldowns(): void {
+  adminNotifyCooldowns.clear();
+}
+
+export function getAdminPlayerNotificationSummary(now = Date.now()): {
+  newAccountsToday: number;
+  nonAdminLoginsToday: number;
+  guestCreatesToday: number;
+  totalAlertsToday: number;
+  recentAlerts: AuditLogEntry[];
+} {
+  const startOfUtcDay = new Date(now);
+  startOfUtcDay.setUTCHours(0, 0, 0, 0);
+  const cutoff = startOfUtcDay.getTime();
+  let newAccountsToday = 0;
+  let nonAdminLoginsToday = 0;
+  let guestCreatesToday = 0;
+  let totalAlertsToday = 0;
+  const recentAlerts: AuditLogEntry[] = [];
+  for (let i = auditLogBuffer.length - 1; i >= 0; i -= 1) {
+    const e = auditLogBuffer[i];
+    if (!e.isAdminNotification) continue;
+    if (recentAlerts.length < 12) {
+      recentAlerts.push(e);
+    }
+    if (e.timestamp >= cutoff) {
+      totalAlertsToday += 1;
+      if (e.event === 'new_account_alert') newAccountsToday += 1;
+      else if (e.event === 'new_guest_alert') guestCreatesToday += 1;
+      else if (e.event === 'player_login_alert' || e.event === 'game_session_login_alert') {
+        nonAdminLoginsToday += 1;
+      }
+    }
+  }
+  return {
+    newAccountsToday,
+    nonAdminLoginsToday,
+    guestCreatesToday,
+    totalAlertsToday,
+    recentAlerts,
+  };
 }
 
 export function listAuditLogs(limit = 100): AuditLogEntry[] {
@@ -716,6 +839,7 @@ export interface VerifiedFirebaseClaims {
   email: string;
   emailVerified: boolean;
   name: string;
+  signInProvider?: string;
 }
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseClaims> {
@@ -762,11 +886,20 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   if (!uid || !email) {
     throw new Error('Token missing subject or email.');
   }
+  const fbClaims =
+    claims.firebase && typeof claims.firebase === 'object'
+      ? (claims.firebase as Record<string, unknown>)
+      : null;
+  const signInProvider =
+    fbClaims && typeof fbClaims.sign_in_provider === 'string'
+      ? fbClaims.sign_in_provider
+      : undefined;
   return {
     uid,
     email,
     emailVerified: Boolean(claims.email_verified),
     name: String(claims.name || email.split('@')[0] || 'Adventurer').slice(0, 28),
+    signInProvider,
   };
 }
 

@@ -1,6 +1,7 @@
 import type { CharacterAppearance, CharacterData, VocationId } from '../shared/gameData';
 import type {
   AccountCharacterSummary,
+  AdminPlayerNotificationSummary,
   AuditLogEntry,
   HighscoreCategory,
   HighscoreEntry,
@@ -368,6 +369,7 @@ export const portalApi = {
       openTickets: number;
       worldConfig: WorldServerConfig;
       recentTrades: Record<string, unknown>[];
+      playerNotifications?: AdminPlayerNotificationSummary;
     }>('/api/admin/overview'),
   getAdminPlayers: () =>
     apiRequest<{

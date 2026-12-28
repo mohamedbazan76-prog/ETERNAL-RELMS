@@ -2294,7 +2294,7 @@ export interface WorldLandmark {
   x: number;
   z: number;
   floor: FloorId;
-  zone: import('./gameData').ZoneId;
+  zone: import('./gameData.ts').ZoneId;
   category: LandmarkCategory;
   levelHint: string;
 }

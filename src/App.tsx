@@ -22,6 +22,7 @@ import {
   MessageCircle,
   MessageSquare,
   Minimize2,
+  Move,
   PackageOpen,
   Save,
   Scale,
@@ -195,7 +196,6 @@ import { HudDraggableBox } from './components/HudWindow';
 import { PotionQuickButtons } from './components/PotionQuickBar';
 import {
   HOTBAR_SLOT_COUNT,
-  QuickItemHotbar,
   loadHotbarBindings,
   saveHotbarBindings,
 } from './components/QuickItemHotbar';
@@ -288,6 +288,7 @@ const PvpGuidePage = lazy(() =>
 );
 
 const GUEST_SESSION_STORAGE_KEY = 'er_guest_session_v1';
+const GUEST_SESSIONS_LIST_STORAGE_KEY = 'er_guest_sessions_list_v1';
 const UNSAVED_CLOUD_BACKUP_PREFIX = 'er_unsaved_cloud_backup_v1:';
 const QUALITY_STORAGE_KEY = 'er_graphics_quality_v1';
 const EFFECTS_QUALITY_STORAGE_KEY = 'er_vfx_quality_v1';
@@ -455,24 +456,72 @@ function readGuestSession(): { playerId: string; character: CharacterData } | nu
   return null;
 }
 
+function readGuestSessionsList(): CharacterData[] {
+  const byId = new Map<string, CharacterData>();
+  try {
+    const rawList = window.localStorage.getItem(GUEST_SESSIONS_LIST_STORAGE_KEY);
+    if (rawList) {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item.id === 'string' &&
+            item.id.startsWith('guest_') &&
+            typeof item.name === 'string' &&
+            typeof item.vocation === 'string'
+          ) {
+            byId.set(item.id, item as CharacterData);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const single = readGuestSession();
+  if (single && single.playerId.startsWith('guest_')) {
+    const existing = byId.get(single.playerId);
+    const singleChar: CharacterData = { ...single.character, id: single.playerId };
+    if (!existing || (singleChar.saveSeq ?? 0) >= (existing.saveSeq ?? 0)) {
+      byId.set(single.playerId, singleChar);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => (b.level || 1) - (a.level || 1) || (b.xp || 0) - (a.xp || 0)
+  );
+}
+
 function writeGuestSession(playerId: string, character: CharacterData): void {
   try {
     window.localStorage.setItem(
       GUEST_SESSION_STORAGE_KEY,
       JSON.stringify({ playerId, character })
     );
+    if (playerId.startsWith('guest_')) {
+      const list = readGuestSessionsList().filter((c) => c.id !== playerId);
+      const next = [{ ...character, id: playerId }, ...list].slice(0, 12);
+      window.localStorage.setItem(GUEST_SESSIONS_LIST_STORAGE_KEY, JSON.stringify(next));
+    }
   } catch {
     // ignore quota errors
   }
 }
 
-function clearGuestSession(): void {
+function removeGuestSessionEntry(playerId?: string): void {
   try {
-    window.localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
+    if (!playerId) return;
+    const list = readGuestSessionsList().filter((c) => c.id !== playerId);
+    window.localStorage.setItem(GUEST_SESSIONS_LIST_STORAGE_KEY, JSON.stringify(list));
+    const current = readGuestSession();
+    if (current?.playerId === playerId) {
+      window.localStorage.removeItem(GUEST_SESSION_STORAGE_KEY);
+    }
   } catch {
     // ignore
   }
 }
+void removeGuestSessionEntry;
 
 function unsavedCloudBackupKey(uid: string, docId: string): string {
   return `${UNSAVED_CLOUD_BACKUP_PREFIX}${uid}:${docId}`;
@@ -873,6 +922,35 @@ const SpellActionStrip: React.FC<{
 );
 SpellActionStrip.displayName = 'SpellActionStrip';
 
+const GroundDragBridge: React.FC<{
+  bridgeRef: React.MutableRefObject<{
+    beginExternalDrag: (
+      item: { source: 'ground_bag'; bagId: string; itemId: string; qty: number },
+      clientX: number,
+      clientY: number,
+      isTouch?: boolean
+    ) => void;
+    updateExternalDrag: (clientX: number, clientY: number) => void;
+    endExternalDrag: (clientX: number, clientY: number) => void;
+    showDragNotice: (text: string) => void;
+  } | null>;
+}> = ({ bridgeRef }) => {
+  const { beginExternalDrag, updateExternalDrag, endExternalDrag, showDragNotice } = useUniversalDrag();
+  useEffect(() => {
+    bridgeRef.current = {
+      beginExternalDrag: (item, clientX, clientY, isTouch) =>
+        beginExternalDrag(item, clientX, clientY, isTouch),
+      updateExternalDrag,
+      endExternalDrag,
+      showDragNotice,
+    };
+    return () => {
+      bridgeRef.current = null;
+    };
+  }, [bridgeRef, beginExternalDrag, updateExternalDrag, endExternalDrag, showDragNotice]);
+  return null;
+};
+
 const DraggableNearbyLootButton: React.FC<{
   bag: WorldLootBag;
   onPickup: (bagId: string) => void;
@@ -911,7 +989,7 @@ const DraggableNearbyLootButton: React.FC<{
       draggable={canDragGroundItem}
       title={
         canDragGroundItem
-          ? `Tap to pick up ${bag.monsterName} or drag into your Backpack`
+          ? `Tap to pick up ${bag.monsterName}, or drag into your Backpack or directly onto an Equipment slot`
           : `Open ${bag.monsterName}`
       }
       onTouchStart={(e) => {
@@ -1031,6 +1109,7 @@ export default function App() {
   const portalAccountRef = useRef<PublicAccount | null>(portalAccount);
   portalAccountRef.current = portalAccount;
   const [portalCharacters, setPortalCharacters] = useState<AccountCharacterSummary[]>([]);
+  const [guestCharacters, setGuestCharacters] = useState<CharacterData[]>(() => readGuestSessionsList());
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Active Game Session & Website View State
@@ -1133,6 +1212,19 @@ export default function App() {
   const serverClockOffsetRef = useRef(0);
   const [dayNightCycleSec, setDayNightCycleSec] = useState(DEFAULT_DAY_NIGHT_CYCLE_SECONDS);
   const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
+  const [movePlaceMode, setMovePlaceMode] = useState(false);
+  const [movePlaceSelectedBagId, setMovePlaceSelectedBagId] = useState<string | null>(null);
+  const externalDragBridgeRef = useRef<{
+    beginExternalDrag: (
+      item: { source: 'ground_bag'; bagId: string; itemId: string; qty: number },
+      clientX: number,
+      clientY: number,
+      isTouch?: boolean
+    ) => void;
+    updateExternalDrag: (clientX: number, clientY: number) => void;
+    endExternalDrag: (clientX: number, clientY: number) => void;
+    showDragNotice: (text: string) => void;
+  } | null>(null);
   const [npcDialogue, setNpcDialogue] = useState<NpcDialoguePacket | null>(null);
   const [premiumGatePrompt, setPremiumGatePrompt] = useState<string | null>(null);
   const [socialSubTabHint, setSocialSubTabHint] = useState<{ mode: 'social' | 'housing' | 'premium'; nonce: number } | null>(null);
@@ -1602,6 +1694,31 @@ export default function App() {
       const reqSeq = engineRef.current?.nextClickMoveReqSeq();
       sendWs(reqSeq !== undefined ? { type: 'click_move', x, z, reqSeq } : { type: 'click_move', x, z });
     },
+    onGroundDragStart: (info: { bagId: string; itemId: string; qty: number; clientX: number; clientY: number; isTouch: boolean }) => {
+      externalDragBridgeRef.current?.beginExternalDrag(
+        { source: 'ground_bag', bagId: info.bagId, itemId: info.itemId, qty: info.qty },
+        info.clientX,
+        info.clientY,
+        info.isTouch
+      );
+    },
+    onGroundDragMove: (clientX: number, clientY: number) => {
+      externalDragBridgeRef.current?.updateExternalDrag(clientX, clientY);
+    },
+    onGroundDragEnd: (clientX: number, clientY: number) => {
+      externalDragBridgeRef.current?.endExternalDrag(clientX, clientY);
+    },
+    onLootMove: (bagId: string, x: number, z: number) => {
+      soundEngine.playConfirmThump();
+      sendWs({ type: 'loot_move', bagId, targetX: x, targetZ: z });
+    },
+    onMovePlaceSelectChange: (bagId: string | null) => {
+      setMovePlaceSelectedBagId(bagId);
+    },
+    onGroundDragNotice: (reason: string) => {
+      soundEngine.playError();
+      externalDragBridgeRef.current?.showDragNotice(reason);
+    },
   });
 
   // 1. Lazily mount Three.js 3D Engine ONLY when entering /play or the 3D world (never on website portal "/")
@@ -1677,6 +1794,12 @@ export default function App() {
             onSelectEntity: (type, id, startAttack) =>
               callbacksRef.current.onSelectEntity(type, id, startAttack),
             onGroundClick: (x, z) => callbacksRef.current.onGroundClick(x, z),
+            onGroundDragStart: (info) => callbacksRef.current.onGroundDragStart(info),
+            onGroundDragMove: (x, y) => callbacksRef.current.onGroundDragMove(x, y),
+            onGroundDragEnd: (x, y) => callbacksRef.current.onGroundDragEnd(x, y),
+            onLootMove: (bagId, x, z) => callbacksRef.current.onLootMove(bagId, x, z),
+            onMovePlaceSelectChange: (bagId) => callbacksRef.current.onMovePlaceSelectChange(bagId),
+            onGroundDragNotice: (reason) => callbacksRef.current.onGroundDragNotice(reason),
             onFirstFrameRendered: () => {
               firstFrameReceived = true;
               clearWatchdog();
@@ -2943,6 +3066,33 @@ export default function App() {
     connectMultiplayer(saved.character, saved.playerId);
   }, [authLoading, user, portalAccount, routePath, enteredWorld, connectMultiplayer]);
 
+  useEffect(() => {
+    if (!enteredWorld) {
+      setGuestCharacters(readGuestSessionsList());
+    }
+  }, [enteredWorld]);
+
+  const handleSelectGuestCharacter = useCallback(
+    (charId: string) => {
+      const list = readGuestSessionsList();
+      const chosen = list.find((c) => c.id === charId);
+      if (!chosen) return;
+      setAuthError(null);
+      authoritativeCharIdRef.current = null;
+      writeGuestSession(chosen.id, chosen);
+      setCharacter(chosen);
+      setSelfTransform({ x: chosen.posX, z: chosen.posZ, rotY: 0 });
+      setActiveWalkPath([]);
+      setSelfId(chosen.id);
+      selfIdRef.current = chosen.id;
+      setTrackedQuestId(readTrackedQuest(chosen.id));
+      navigateTo('/play');
+      setEnteredWorld(true);
+      connectMultiplayer(chosen, chosen.id);
+    },
+    [navigateTo, connectMultiplayer]
+  );
+
   const ensureGooglePortalLinked = useCallback(
     async (seedChars?: CharacterData[]): Promise<{ ok: boolean; error?: string }> => {
       const activeUser = userRef.current;
@@ -3842,6 +3992,7 @@ export default function App() {
     onClearHotbarSlot: () => {},
     onCorpseTakeItem: () => {},
     onLootPickupBag: () => {},
+    onLootEquipBag: () => {},
   });
   universalDragCallbacksRef.current = {
     onEquipItem: (uid, targetSlot) => {
@@ -3862,9 +4013,9 @@ export default function App() {
       }
       soundEngine.playLootPickup();
       if (target.source === 'equip') {
-        sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
+        sendWs({ type: 'drop_item', source: 'equip', slot: target.slot, targetX: target.targetX, targetZ: target.targetZ });
       } else {
-        sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
+        sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty, targetX: target.targetX, targetZ: target.targetZ });
       }
     },
     onDepotDeposit: (uid, qty) => {
@@ -3902,6 +4053,56 @@ export default function App() {
     onLootPickupBag: (bagId) => {
       soundEngine.playLootPickup();
       sendWs({ type: 'loot_pickup', bagId });
+    },
+    onLootEquipBag: (bagId, targetSlot) => {
+      soundEngine.playEquip(targetSlot);
+      sendWs({ type: 'loot_equip', bagId, targetSlot });
+    },
+    onLootMoveBag: (bagId, x, z) => {
+      soundEngine.playConfirmThump();
+      sendWs({ type: 'loot_move', bagId, targetX: x, targetZ: z });
+    },
+    onRequestDropAtTile: (target, itemId, qty, x, z) => {
+      const targetWithTile = { ...target, targetX: x, targetZ: z };
+      if (dragActionBridgeRef.current) {
+        dragActionBridgeRef.current.requestDrop(targetWithTile, itemId, qty);
+        return;
+      }
+      soundEngine.playLootPickup();
+      if (targetWithTile.source === 'equip') {
+        sendWs({ type: 'drop_item', source: 'equip', slot: targetWithTile.slot, targetX: x, targetZ: z });
+      } else {
+        sendWs({ type: 'drop_item', source: 'backpack', uid: targetWithTile.uid, qty: targetWithTile.qty, targetX: x, targetZ: z });
+      }
+    },
+    onHouseChestDeposit: (houseId, source, id, itemId, qty) => {
+      if (source === 'ground_bag') {
+        sendWs({ type: 'loot_pickup', bagId: id });
+      }
+      window.setTimeout(() => {
+        void import('./services/portalApi').then(({ portalApi }) =>
+          portalApi
+            .updateHouseChest(houseId, {
+              action: 'deposit',
+              itemId,
+              qty,
+              characterId: character.id,
+            })
+            .then(() => {
+              window.dispatchEvent(new CustomEvent('er:house-chest-updated', { detail: { houseId } }));
+            })
+            .catch((err) => {
+              externalDragBridgeRef.current?.showDragNotice(
+                err instanceof Error ? err.message : 'Unable to store item in house chest.'
+              );
+            })
+        );
+      }, source === 'ground_bag' ? 220 : 0);
+    },
+    onResolveWorldTile: (clientX, clientY, sourceBagId) =>
+      engineRef.current?.raycastGroundTile(clientX, clientY, sourceBagId) ?? null,
+    onUpdateWorldDropHighlight: (tile) => {
+      engineRef.current?.setGroundDropHighlight(tile);
     },
   };
 
@@ -4746,6 +4947,7 @@ export default function App() {
           savedCharacter={savedCharacter}
           cloudCharacters={cloudCharacters}
           accountCharacters={portalCharacters}
+          guestCharacters={guestCharacters}
           initialVocation={websiteVocation}
           authError={authError}
           graphicsQuality={graphicsQuality}
@@ -4788,6 +4990,7 @@ export default function App() {
             await handlePortalLogout();
           }}
           onSelectAccountCharacter={handlePlayAccountCharacter}
+          onSelectGuestCharacter={handleSelectGuestCharacter}
           onEnterWorld={handleEnterWorld}
         />
       )}
@@ -4820,6 +5023,7 @@ export default function App() {
           trade={trade}
           callbacksRef={universalDragCallbacksRef}
         >
+          <GroundDragBridge bridgeRef={externalDragBridgeRef} />
           {hudMinimalHidden && !editHudMode && (
             <button
               type="button"
@@ -5534,22 +5738,6 @@ export default function App() {
             onUsePotion={(itemId) => handleUseQuickPotion(itemId)}
           />
 
-          {/* 11b. ASSIGNABLE 5-SLOT QUICK ITEM HOTBAR (Potions, Foods, Tools) */}
-          {hudLayout.items.quick_hotbar && (
-            <QuickItemHotbar
-              character={character}
-              slots={hotbarSlots}
-              layout={hudLayout.items.quick_hotbar}
-              editMode={editHudMode}
-              selected={selectedHudId === 'quick_hotbar'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              onUseHotbarItem={handleUseHotbarItem}
-              makeDragHandlers={makeLiveDragHandlers}
-            />
-          )}
-
           {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
           <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
           {(hudLayout.items.chat_window.visible || editHudMode) && (
@@ -5820,6 +6008,31 @@ export default function App() {
                   >
                     <Crosshair className="h-3 w-3" />
                     <span className="hidden sm:inline">Auto</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="move-place-mode-btn"
+                    title={
+                      movePlaceMode
+                        ? movePlaceSelectedBagId
+                          ? 'Move/Place ON: tap any ground tile to place item'
+                          : 'Move/Place ON: tap a ground item to move it'
+                        : 'Toggle Move/Place mode to arrange items on ground or in houses'
+                    }
+                    onClick={() => {
+                      const next = !movePlaceMode;
+                      setMovePlaceMode(next);
+                      setMovePlaceSelectedBagId(null);
+                      engineRef.current?.setMovePlaceMode(next);
+                    }}
+                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+                      movePlaceMode
+                        ? 'bg-emerald-500/90 text-[#051810] ring-1 ring-emerald-300/70'
+                        : 'bg-[#151d2b] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Move className="h-3 w-3" />
+                    <span className="hidden sm:inline">Move</span>
                   </button>
                   <button
                     type="button"
@@ -6148,9 +6361,22 @@ export default function App() {
               onDropItem={(target) => {
                 soundEngine.playLootPickup();
                 if (target.source === 'equip') {
-                  sendWs({ type: 'drop_item', source: 'equip', slot: target.slot });
+                  sendWs({
+                    type: 'drop_item',
+                    source: 'equip',
+                    slot: target.slot,
+                    targetX: target.targetX,
+                    targetZ: target.targetZ,
+                  });
                 } else {
-                  sendWs({ type: 'drop_item', source: 'backpack', uid: target.uid, qty: target.qty });
+                  sendWs({
+                    type: 'drop_item',
+                    source: 'backpack',
+                    uid: target.uid,
+                    qty: target.qty,
+                    targetX: target.targetX,
+                    targetZ: target.targetZ,
+                  });
                 }
               }}
               onSplitStack={(uid, qty) => {
@@ -6283,7 +6509,7 @@ export default function App() {
                   void handleSaveProgressNow().finally(() => {
                     getRtClient().disconnect();
                     setWsConnected(false);
-                    clearGuestSession();
+                    setGuestCharacters(readGuestSessionsList());
                     guestResumedRef.current = true;
                     setEnteredWorld(false);
                     navigateTo('/play');

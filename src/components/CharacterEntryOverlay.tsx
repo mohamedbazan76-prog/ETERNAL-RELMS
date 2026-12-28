@@ -23,6 +23,7 @@ interface CharacterEntryOverlayProps {
   savedCharacter: CharacterData | null;
   cloudCharacters?: CharacterData[];
   accountCharacters?: AccountCharacterSummary[];
+  guestCharacters?: CharacterData[];
   initialVocation?: VocationId;
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn?: (email: string, pass: string) => Promise<void>;
@@ -40,6 +41,7 @@ interface CharacterEntryOverlayProps {
     appearance?: CharacterAppearance
   ) => void;
   onSelectAccountCharacter?: (charId: string) => void;
+  onSelectGuestCharacter?: (charId: string) => void;
   onBackToWebsite?: () => void;
   onOpenConnectionTest?: () => void;
   graphicsQuality?: GraphicsQuality;
@@ -64,6 +66,7 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   savedCharacter,
   cloudCharacters = [],
   accountCharacters = [],
+  guestCharacters = [],
   initialVocation,
   onGoogleSignIn,
   onEmailSignIn,
@@ -72,6 +75,7 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
   onPreviewVocation,
   onEnterWorld,
   onSelectAccountCharacter,
+  onSelectGuestCharacter,
   onBackToWebsite,
   onOpenConnectionTest,
   graphicsQuality,
@@ -191,6 +195,8 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
       e.preventDefault();
       if (mergedCharacters.length > 0 && onSelectAccountCharacter) {
         onSelectAccountCharacter(mergedCharacters[0].id);
+      } else if (!user && guestCharacters.length > 0 && onSelectGuestCharacter) {
+        onSelectGuestCharacter(guestCharacters[0].id);
       } else if (user && savedCharacter) {
         onEnterWorld(savedCharacter.name, savedCharacter.vocation, true, savedCharacter.appearance);
       } else {
@@ -203,6 +209,8 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
     showEmailModal,
     mergedCharacters,
     onSelectAccountCharacter,
+    guestCharacters,
+    onSelectGuestCharacter,
     user,
     savedCharacter,
     name,
@@ -392,6 +400,39 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
             </div>
           )}
 
+          {/* Saved Guest Heroes Quick-Launch Strip (kept across Switch Hero & restarts) */}
+          {!user && mergedCharacters.length === 0 && guestCharacters.length > 0 && onSelectGuestCharacter && (
+            <div className="mb-3 space-y-1.5">
+              <div className="text-[11px] font-semibold text-amber-200/90">Your Saved Guest Heroes</div>
+              <div className="flex flex-wrap gap-2">
+                {guestCharacters.map((gc) => (
+                  <button
+                    key={gc.id}
+                    type="button"
+                    data-testid={`guest-char-${gc.id}`}
+                    onMouseEnter={() => {
+                      setSelectedVoc(gc.vocation);
+                      if (gc.appearance) setAppearance(gc.appearance);
+                      setPreviewEquipment(gc.equipment);
+                    }}
+                    onFocus={() => {
+                      setSelectedVoc(gc.vocation);
+                      if (gc.appearance) setAppearance(gc.appearance);
+                      setPreviewEquipment(gc.equipment);
+                    }}
+                    onClick={() => onSelectGuestCharacter(gc.id)}
+                    className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[#1f1a10] px-3 py-1.5 text-xs font-semibold text-amber-100 hover:border-amber-400 hover:bg-[#2b2314]"
+                  >
+                    <VocationIcon id={gc.vocation} active />
+                    <span>{gc.name}</span>
+                    <span className="font-mono-num text-[10px] text-amber-300/85">Lv.{gc.level}</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Optional Resume Cloud Hero Strip */}
           {user && savedCharacter && mergedCharacters.length === 0 && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-[#0e201a] px-3 py-2">
@@ -543,7 +584,7 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
               className="flex min-h-[44px] sm:min-w-[210px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-5 font-display text-sm font-bold tracking-wide text-[#0b0e14] shadow-lg transition-all hover:from-[#f0cd7e] hover:to-[#c59a4a] active:scale-[0.98]"
             >
               <span>
-                {(user && savedCharacter) || mergedCharacters.length > 0
+                {(user && savedCharacter) || mergedCharacters.length > 0 || (!user && guestCharacters.length > 0)
                   ? 'Create New Hero'
                   : 'Enter Eldoria'}
               </span>
@@ -552,7 +593,7 @@ export const CharacterEntryOverlay: React.FC<CharacterEntryOverlayProps> = ({
           </div>
           {!user && mergedCharacters.length === 0 && !authLoading && (
             <p className="mt-2 text-[11px] text-amber-200/85">
-              Guest heroes save to this browser only. Sign in or create an account so your character saves across devices and appears on the official website.
+              Guest heroes are saved on the server and remain selectable in this browser. Sign in or create an account to sync across devices and appear on public rankings and guilds.
             </p>
           )}
         </div>

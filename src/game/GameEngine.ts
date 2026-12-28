@@ -106,7 +106,6 @@ import {
   type AnimatedActorRig,
 } from './models';
 import {
-  animateItemRarityAura,
   getRarityVisualConfig,
 } from './itemPbrMaterials';
 import {
@@ -133,6 +132,10 @@ import {
   computeSmoothedDt,
   snapShadowAnchor,
 } from './frameSmoothing';
+import {
+  validateGroundTilePlacement,
+  type GroundTilePlacementResult,
+} from '../shared/groundDragRules';
 import {
   EntitySnapshotBuffer,
   dampRemoteRenderPosition,
@@ -291,6 +294,19 @@ export interface EngineCallbacks {
     startAttack: boolean
   ) => void;
   onGroundClick: (x: number, z: number) => void;
+  onGroundDragStart?: (info: {
+    bagId: string;
+    itemId: string;
+    qty: number;
+    clientX: number;
+    clientY: number;
+    isTouch: boolean;
+  }) => void;
+  onGroundDragMove?: (clientX: number, clientY: number) => void;
+  onGroundDragEnd?: (clientX: number, clientY: number) => void;
+  onLootMove?: (bagId: string, x: number, z: number) => void;
+  onMovePlaceSelectChange?: (bagId: string | null) => void;
+  onGroundDragNotice?: (reason: string) => void;
   onOverlayFrame?: OverlayFrameListener;
   onFirstFrameRendered?: (info: { elapsedMs: number; safeMode: boolean }) => void;
   onHitMarker?: (info: { isCrit: boolean; isPvp: boolean; amount: number; blocked: boolean }) => void;
@@ -852,6 +868,17 @@ export class GameEngine {
   private lastDragY = 0;
   private dragMoved = false;
   private mouseDownButton: number | null = null;
+  private pendingGroundDrag: {
+    bagId: string;
+    itemId: string;
+    qty: number;
+    startX: number;
+    startY: number;
+    started: boolean;
+  } | null = null;
+  private groundTouchDragTimer: number | null = null;
+  private movePlaceMode = false;
+  private movePlaceSelectedBagId: string | null = null;
 
   // Dynamic Scene Entities
   private playerRigs = new Map<
@@ -923,6 +950,7 @@ export class GameEngine {
       itemVisual: THREE.Group;
       beam: THREE.Mesh;
       baseVisualY: number;
+      baseScale: number;
       popTimer: number;
       data: WorldLootBag;
     }
@@ -947,6 +975,9 @@ export class GameEngine {
   private targetInnerMat: THREE.MeshBasicMaterial;
   private moveMarkerRing: THREE.Mesh;
   private moveMarkerTimer = 0;
+  private groundDropHighlightGroup: THREE.Group;
+  private groundDropHighlightRingMat: THREE.MeshBasicMaterial;
+  private groundDropHighlightFillMat: THREE.MeshBasicMaterial;
   private questGuideTarget: QuestGuideTarget | null = null;
   private questArrowGroup: THREE.Group;
   private questBeaconGroup: THREE.Group;
@@ -1464,6 +1495,45 @@ export class GameEngine {
     this.moveMarkerRing.rotation.x = -Math.PI / 2;
     this.moveMarkerRing.visible = false;
     this.scene.add(this.moveMarkerRing);
+
+    // Static Ground Item Drop / Move Tile Highlight Ring (emerald valid / red blocked)
+    this.groundDropHighlightGroup = new THREE.Group();
+    this.groundDropHighlightRingMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.groundDropHighlightFillMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const dropRingMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.84, 1.02, 4),
+      this.groundDropHighlightRingMat
+    );
+    dropRingMesh.rotation.x = -Math.PI / 2;
+    dropRingMesh.rotation.z = Math.PI / 4;
+    const dropFillMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.9, 1.9),
+      this.groundDropHighlightFillMat
+    );
+    dropFillMesh.rotation.x = -Math.PI / 2;
+    dropFillMesh.position.y = -0.005;
+    this.groundDropHighlightGroup.add(dropFillMesh, dropRingMesh);
+    this.groundDropHighlightGroup.visible = false;
+    this.groundDropHighlightGroup.renderOrder = 4;
+    this.scene.add(this.groundDropHighlightGroup);
 
     // 3D Quest Guidance Arrow
     this.questArrowGroup = new THREE.Group();
@@ -3950,6 +4020,125 @@ export class GameEngine {
       this.addLootBag(bag);
     } else {
       existing.data = bag;
+      const bagFloor = normalizeFloor(bag.floor);
+      existing.group.position.set(bag.x, groundHeightAt(bag.x, bag.z, bagFloor), bag.z);
+      existing.group.visible = bagFloor === this.selfFloor;
+    }
+  }
+
+  public setMovePlaceMode(enabled: boolean) {
+    this.movePlaceMode = enabled;
+    if (!enabled) {
+      this.movePlaceSelectedBagId = null;
+      this.setGroundDropHighlight(null);
+      this.callbacks.onMovePlaceSelectChange?.(null);
+    }
+  }
+
+  public setMovePlaceSelectedBag(bagId: string | null) {
+    this.movePlaceSelectedBagId = bagId;
+    if (!bagId && this.movePlaceMode) {
+      this.setGroundDropHighlight(null);
+    }
+  }
+
+  public setGroundDropHighlight(tile: { x: number; z: number; valid: boolean } | null) {
+    if (!tile) {
+      this.groundDropHighlightGroup.visible = false;
+      return;
+    }
+    const color = tile.valid ? 0x34d399 : 0xef4444;
+    this.groundDropHighlightRingMat.color.setHex(color);
+    this.groundDropHighlightFillMat.color.setHex(color);
+    this.groundDropHighlightGroup.position.set(
+      tile.x,
+      groundHeightAt(tile.x, tile.z, this.selfFloor) + 0.09,
+      tile.z
+    );
+    this.groundDropHighlightGroup.visible = true;
+  }
+
+  public raycastGroundTile(
+    clientX: number,
+    clientY: number,
+    sourceBagId?: string
+  ): GroundTilePlacementResult | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return null;
+    }
+    _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_rayMouse, this.camera);
+    this.raycaster.layers.set(2);
+    const groundHits = this.raycaster.intersectObject(this.world.groundPlane, false);
+    this.raycaster.layers.set(1);
+    if (groundHits.length === 0) return null;
+    const pt = groundHits[0].point;
+    const sourceBag = sourceBagId ? this.lootMeshes.get(sourceBagId)?.data : undefined;
+    return validateGroundTilePlacement({
+      playerX: this.selfPos.x,
+      playerZ: this.selfPos.z,
+      floor: this.selfFloor,
+      targetX: pt.x,
+      targetZ: pt.z,
+      sourceX: sourceBag?.x,
+      sourceZ: sourceBag?.z,
+      isPlayerCorpse: Boolean(sourceBag?.isPlayerCorpse),
+    });
+  }
+
+  private pickLootBagAtPoint(
+    clientX: number,
+    clientY: number
+  ): { bagId: string; itemId: string; qty: number; data: WorldLootBag } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return null;
+    }
+    _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_rayMouse, this.camera);
+    this.raycaster.layers.set(1);
+    const targets: THREE.Object3D[] = [];
+    for (const l of this.lootMeshes.values()) {
+      if (
+        normalizeFloor(l.data.floor) === this.selfFloor &&
+        l.group.visible &&
+        !l.data.isPlayerCorpse
+      ) {
+        targets.push(l.hitProxy);
+      }
+    }
+    if (targets.length === 0) return null;
+    const hits = this.raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+    const bagId = String(hits[0].object.userData?.entityId || '');
+    const entry = this.lootMeshes.get(bagId);
+    if (!entry) return null;
+    const itemId = entry.data.droppedItemId || entry.data.items?.[0]?.itemId || '';
+    const qty = Math.max(1, entry.data.items?.[0]?.qty || 1);
+    return { bagId, itemId, qty, data: entry.data };
+  }
+
+  private clearGroundTouchTimer() {
+    if (this.groundTouchDragTimer !== null) {
+      window.clearTimeout(this.groundTouchDragTimer);
+      this.groundTouchDragTimer = null;
     }
   }
 
@@ -3978,6 +4167,11 @@ export class GameEngine {
     this.scene.remove(existing.group);
     this.disposeLootGroup(existing.group);
     this.lootMeshes.delete(bagId);
+    if (this.movePlaceSelectedBagId === bagId) {
+      this.movePlaceSelectedBagId = null;
+      this.setGroundDropHighlight(null);
+      this.callbacks.onMovePlaceSelectChange?.(null);
+    }
   }
 
   public emitSpeechBubble(entityId: string, text: string, isSpellWords = false) {
@@ -4517,9 +4711,42 @@ export class GameEngine {
     if (hits.length > 0) {
       const ud = hits[0].object.userData;
       if (ud.entityType && ud.entityId) {
+        // Move/Place mode: first click/tap selects a movable ground item instead of picking it up
+        if (this.movePlaceMode && ud.entityType === 'loot') {
+          const entry = this.lootMeshes.get(String(ud.entityId));
+          if (entry && !entry.data.isPlayerCorpse) {
+            this.movePlaceSelectedBagId = entry.data.id;
+            this.callbacks.onMovePlaceSelectChange?.(entry.data.id);
+            this.setGroundDropHighlight({
+              x: entry.data.x,
+              z: entry.data.z,
+              valid: true,
+            });
+            return;
+          }
+        }
         // If player is already auto-attacking or right-clicked, seamlessly continue/start attacking clicked entity
         const startAttack = isRightClick || (ud.entityType === 'monster' && this.autoAttackActive);
         this.callbacks.onSelectEntity(ud.entityType, ud.entityId, startAttack);
+        return;
+      }
+    }
+
+    // Move/Place mode: second click/tap on any ground tile repositions the selected item there
+    if (this.movePlaceMode && this.movePlaceSelectedBagId) {
+      const placement = this.raycastGroundTile(clientX, clientY, this.movePlaceSelectedBagId);
+      if (placement) {
+        if (placement.valid) {
+          this.callbacks.onLootMove?.(this.movePlaceSelectedBagId, placement.x, placement.z);
+          this.movePlaceSelectedBagId = null;
+          this.callbacks.onMovePlaceSelectChange?.(null);
+          this.setGroundDropHighlight(null);
+        } else {
+          this.setGroundDropHighlight(placement);
+          if (placement.reason) {
+            this.callbacks.onGroundDragNotice?.(placement.reason);
+          }
+        }
         return;
       }
     }
@@ -4639,6 +4866,7 @@ export class GameEngine {
   };
 
   private onTouchStart = (e: TouchEvent) => {
+    this.clearGroundTouchTimer();
     if (e.touches.length === 1 && this.activeTouchId === null) {
       const t = e.touches[0];
       this.activeTouchId = t.identifier;
@@ -4647,22 +4875,65 @@ export class GameEngine {
       this.lastDragX = t.clientX;
       this.lastDragY = t.clientY;
       this.dragMoved = false;
+      this.pendingGroundDrag = null;
+
+      if (!this.showcaseActive && this.callbacks.onGroundDragStart) {
+        const hitBag = this.pickLootBagAtPoint(t.clientX, t.clientY);
+        if (hitBag && hitBag.itemId) {
+          this.pendingGroundDrag = {
+            bagId: hitBag.bagId,
+            itemId: hitBag.itemId,
+            qty: hitBag.qty,
+            startX: t.clientX,
+            startY: t.clientY,
+            started: false,
+          };
+          this.groundTouchDragTimer = window.setTimeout(() => {
+            this.groundTouchDragTimer = null;
+            const pending = this.pendingGroundDrag;
+            if (!pending || pending.started) return;
+            pending.started = true;
+            this.dragMoved = true;
+            this.callbacks.onGroundDragStart?.({
+              bagId: pending.bagId,
+              itemId: pending.itemId,
+              qty: pending.qty,
+              clientX: pending.startX,
+              clientY: pending.startY,
+              isTouch: true,
+            });
+            const tile = this.raycastGroundTile(pending.startX, pending.startY, pending.bagId);
+            this.setGroundDropHighlight(tile);
+          }, 240);
+        }
+      }
     } else if (e.touches.length >= 2) {
       // Pinch zoom and multi-finger camera gestures are disabled
       this.dragMoved = true;
+      this.pendingGroundDrag = null;
     }
   };
 
   private onTouchMove = (e: TouchEvent) => {
     if (e.touches.length >= 2) {
+      this.clearGroundTouchTimer();
       return;
     }
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === this.activeTouchId) {
         const dx = t.clientX - this.lastDragX;
-        if (Math.hypot(t.clientX - this.dragStartX, t.clientY - this.dragStartY) > 10) {
+        const movedDist = Math.hypot(t.clientX - this.dragStartX, t.clientY - this.dragStartY);
+        if (this.pendingGroundDrag?.started) {
+          this.callbacks.onGroundDragMove?.(t.clientX, t.clientY);
+          this.lastDragX = t.clientX;
+          this.lastDragY = t.clientY;
+          return;
+        }
+        if (movedDist > 10) {
           this.dragMoved = true;
+          this.clearGroundTouchTimer();
+          this.pendingGroundDrag = null;
         }
         if (this.dragMoved && this.showcaseActive) {
           this.showcaseAngle -= dx * 0.008;
@@ -4674,11 +4945,19 @@ export class GameEngine {
   };
 
   private onTouchEnd = (e: TouchEvent) => {
+    this.clearGroundTouchTimer();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === this.activeTouchId) {
-        if (!this.dragMoved) {
-          this.performTapRaycast(t.clientX, t.clientY, false);
+        if (this.pendingGroundDrag?.started) {
+          this.callbacks.onGroundDragEnd?.(t.clientX, t.clientY);
+          this.setGroundDropHighlight(null);
+          this.pendingGroundDrag = null;
+        } else {
+          this.pendingGroundDrag = null;
+          if (!this.dragMoved) {
+            this.performTapRaycast(t.clientX, t.clientY, false);
+          }
         }
         this.activeTouchId = null;
       }
@@ -4697,12 +4976,48 @@ export class GameEngine {
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
     this.dragMoved = false;
+    this.pendingGroundDrag = null;
+
+    if (e.button === 0 && !this.showcaseActive && this.callbacks.onGroundDragStart) {
+      const hitBag = this.pickLootBagAtPoint(e.clientX, e.clientY);
+      if (hitBag && hitBag.itemId) {
+        this.pendingGroundDrag = {
+          bagId: hitBag.bagId,
+          itemId: hitBag.itemId,
+          qty: hitBag.qty,
+          startX: e.clientX,
+          startY: e.clientY,
+          started: false,
+        };
+      }
+    }
   };
 
   private onMouseMove = (e: MouseEvent) => {
     if (this.mouseDownButton !== null) {
       const dx = e.clientX - this.lastDragX;
-      if (Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY) > 8) {
+      const movedDist = Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY);
+      if (this.pendingGroundDrag) {
+        if (!this.pendingGroundDrag.started && movedDist > 8) {
+          this.pendingGroundDrag.started = true;
+          this.dragMoved = true;
+          this.callbacks.onGroundDragStart?.({
+            bagId: this.pendingGroundDrag.bagId,
+            itemId: this.pendingGroundDrag.itemId,
+            qty: this.pendingGroundDrag.qty,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            isTouch: false,
+          });
+        }
+        if (this.pendingGroundDrag.started) {
+          this.callbacks.onGroundDragMove?.(e.clientX, e.clientY);
+          this.lastDragX = e.clientX;
+          this.lastDragY = e.clientY;
+          return;
+        }
+      }
+      if (movedDist > 8) {
         this.dragMoved = true;
       }
       if (this.dragMoved && this.showcaseActive) {
@@ -4710,6 +5025,14 @@ export class GameEngine {
       }
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
+      return;
+    }
+
+    // Live tile highlight while an item is selected in Move/Place mode
+    if (this.movePlaceMode && this.movePlaceSelectedBagId && !this.showcaseActive) {
+      const tile = this.raycastGroundTile(e.clientX, e.clientY, this.movePlaceSelectedBagId);
+      this.setGroundDropHighlight(tile);
+      this.renderer.domElement.style.cursor = tile?.valid ? 'copy' : 'not-allowed';
       return;
     }
 
@@ -4782,6 +5105,13 @@ export class GameEngine {
     if (this.mouseDownButton === null) return;
     const btn = this.mouseDownButton;
     this.mouseDownButton = null;
+    if (this.pendingGroundDrag?.started) {
+      this.callbacks.onGroundDragEnd?.(e.clientX, e.clientY);
+      this.setGroundDropHighlight(null);
+      this.pendingGroundDrag = null;
+      return;
+    }
+    this.pendingGroundDrag = null;
     if (!this.dragMoved && (btn === 0 || btn === 2)) {
       this.performTapRaycast(e.clientX, e.clientY, btn === 2);
     }
@@ -7482,7 +7812,7 @@ export class GameEngine {
       shadowIdx = this.pushPooledContactShadow(shadowIdx, npc.x, npc.group.position.y, npc.z, 0.78);
     }
 
-    // Distance-cull, floor-filter, bob/rotate dropped items, cap active beams & emit subtle loot sparkles
+    // Distance-cull, floor-filter, render static ground/dropped items & cap active beams
     this.lootSparkleAccum += dt;
     const emitSparkleNow = this.lootSparkleAccum >= 0.28;
     if (emitSparkleNow) {
@@ -7504,41 +7834,51 @@ export class GameEngine {
         const isHovered = bag.data.id === this.hoveredEntityId;
         const resolvedDropId = this.resolveBagDropItemId(bag.data);
         const isDroppedVisual = Boolean(resolvedDropId || bag.data.isDroppedItem);
-        const phase = bag.group.position.x * 0.43 + bag.group.position.z * 0.31;
 
-        bag.ring.rotation.z = elapsed * (isHovered ? 2.8 : 1.8);
+        // Static rarity ring (no spinning or pulsing animation), sized cleanly around enlarged items
+        const isSelectedForMove = this.movePlaceMode && this.movePlaceSelectedBagId === bag.data.id;
+        bag.ring.rotation.z = 0;
+        const baseRingScale = isDroppedVisual ? 1.32 : 1.0;
         const rs =
-          ((this.selfFloor < 0 ? 1.06 : 0.96) + Math.sin(elapsed * 3.8 + phase) * 0.09) *
-          (isHovered ? 1.18 : 1.0);
+          baseRingScale *
+          (this.selfFloor < 0 ? 1.08 : 1.0) *
+          (isSelectedForMove ? 1.15 : isHovered ? 1.1 : 1.0);
         bag.ring.scale.set(rs, rs, 1);
         const rMat = bag.ring.material as THREE.MeshBasicMaterial;
         if (rMat && typeof rMat.opacity === 'number') {
-          rMat.opacity = isHovered
-            ? 1.0
-            : this.selfFloor < 0
+          rMat.opacity = isSelectedForMove
+            ? 0.98
+            : isHovered
             ? 0.95
+            : bag.data.isPlayerCorpse
+            ? 0.88
+            : this.selfFloor < 0
+            ? 0.82
             : bag.data.hasRare || bag.data.items.length >= 2 || bag.data.gold >= 40
-            ? 0.94
-            : 0.84;
+            ? 0.78
+            : isDroppedVisual
+            ? 0.64
+            : 0.56;
         }
 
-        let popY = 0;
-        let popScale = 1;
-        if (bag.popTimer > 0) {
-          bag.popTimer = Math.max(0, bag.popTimer - dt);
-          const t = 1 - bag.popTimer / 0.36;
-          popY = Math.sin(t * Math.PI) * 0.42;
-          popScale = 1 + Math.sin(t * Math.PI) * 0.24;
-        }
         if (isDroppedVisual) {
-          bag.itemVisual.position.y = bag.baseVisualY + popY + Math.sin(elapsed * 2.5 + phase) * 0.055;
-          bag.itemVisual.rotation.y = elapsed * 0.85 + phase;
-          bag.itemVisual.scale.setScalar((isHovered ? 1.14 : 1.0) * popScale);
-          animateItemRarityAura(bag.itemVisual, elapsed + phase);
+          // Completely static resting item — zero spin, zero bob, zero pulse
+          bag.popTimer = 0;
+          bag.itemVisual.position.y = bag.baseVisualY;
+          bag.itemVisual.rotation.y = 0;
+          bag.itemVisual.scale.setScalar(bag.baseScale * (isHovered ? 1.08 : 1.0));
         } else {
+          let popY = 0;
+          let popScale = 1;
+          if (bag.popTimer > 0) {
+            bag.popTimer = Math.max(0, bag.popTimer - dt);
+            const t = 1 - bag.popTimer / 0.36;
+            popY = Math.sin(t * Math.PI) * 0.42;
+            popScale = 1 + Math.sin(t * Math.PI) * 0.24;
+          }
           bag.itemVisual.position.y = bag.baseVisualY + popY;
           bag.itemVisual.rotation.y = 0;
-          bag.itemVisual.scale.setScalar((isHovered ? 1.1 : 1.0) * popScale);
+          bag.itemVisual.scale.setScalar(bag.baseScale * (isHovered ? 1.1 : 1.0) * popScale);
         }
 
         const hasItemOrRare = Boolean(resolvedDropId || bag.data.isPlayerCorpse || bag.data.hasRare);
@@ -7547,7 +7887,8 @@ export class GameEngine {
           this.lootBeamCandidates.push({ beam: bag.beam, dSq, hasItemOrRare });
         }
 
-        if (emitSparkleNow && dSq < 900 && Math.random() < 0.65) {
+        // Only emit subtle sparkles for rare/rich monster corpses; dropped items rest completely still
+        if (!isDroppedVisual && emitSparkleNow && dSq < 900 && Math.random() < 0.65) {
           this.vfx.spawnLootSparkle(
             bag.group.position.x,
             bag.group.position.y,
@@ -8495,8 +8836,11 @@ export class GameEngine {
     this.overlayCanvas = null;
     this.overlayCtx = null;
     this.hpDrainTracker.clear();
+    this.clearGroundTouchTimer();
     this.moveMarkerRing.geometry.dispose();
     (this.moveMarkerRing.material as THREE.Material).dispose();
+    this.scene.remove(this.groundDropHighlightGroup);
+    disposeGroupMeshes(this.groundDropHighlightGroup);
     this.clearWarmedShaderHolders();
     this.world.dispose();
     if (this.ambientLife) {

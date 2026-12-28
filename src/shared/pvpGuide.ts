@@ -2,14 +2,14 @@ import {
   ARENA_DAILY_OPPONENT_CAP,
   ARENA_MAX_LEVEL_SPREAD,
   ARENA_STARTING_ELO,
-} from './commercialSystems';
+} from './commercialSystems.ts';
 import {
   PVP_CONFIG,
   levelFromXp,
   resolveDeathAmuletProtection,
   xpForLevel,
   type SkullTier,
-} from './gameData';
+} from './gameData.ts';
 
 export interface PvpSkullRule {
   tier: SkullTier;

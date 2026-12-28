@@ -418,7 +418,7 @@ export function getDefaultHudLayout(
       potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 190, y: potY, size: 52, visible: true, zIndex: 25 },
       potion_mana_potion: { id: 'potion_mana_potion', x: 248, y: potY, size: 52, visible: true, zIndex: 25 },
       potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 306, y: potY, size: 52, visible: true, zIndex: 25 },
-      quick_hotbar: { id: 'quick_hotbar', x: 132, y: Math.max(40, potY - 56), scale: 1, visible: true, zIndex: 25 },
+      quick_hotbar: { id: 'quick_hotbar', x: 132, y: Math.max(40, potY - 56), scale: 1, visible: false, zIndex: 25 },
       chat_window: {
         id: 'chat_window',
         x: Math.round((safeW - 430) / 2),
@@ -562,7 +562,7 @@ export function getDefaultHudLayout(
       potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 164, y: potY, size: 46, visible: true, zIndex: 25 },
       potion_mana_potion: { id: 'potion_mana_potion', x: 214, y: potY, size: 46, visible: true, zIndex: 25 },
       potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 264, y: potY, size: 46, visible: true, zIndex: 25 },
-      quick_hotbar: { id: 'quick_hotbar', x: 114, y: Math.max(40, potY - 48), scale: 0.9, visible: true, zIndex: 25 },
+      quick_hotbar: { id: 'quick_hotbar', x: 114, y: Math.max(40, potY - 48), scale: 0.9, visible: false, zIndex: 25 },
       chat_window: {
         id: 'chat_window',
         x: 320,
@@ -619,7 +619,7 @@ export function getDefaultHudLayout(
     potion_mana_potion: { id: 'potion_mana_potion', x: 58, y: potY, size: 46, visible: true, zIndex: 25 },
     potion_greater_health_potion: { id: 'potion_greater_health_potion', x: 108, y: potY, size: 46, visible: true, zIndex: 25 },
     potion_greater_mana_potion: { id: 'potion_greater_mana_potion', x: 158, y: potY, size: 46, visible: true, zIndex: 25 },
-    quick_hotbar: { id: 'quick_hotbar', x: 8, y: Math.max(40, potY - 48), scale: 0.9, visible: true, zIndex: 25 },
+    quick_hotbar: { id: 'quick_hotbar', x: 8, y: Math.max(40, potY - 48), scale: 0.9, visible: false, zIndex: 25 },
     chat_window: {
       id: 'chat_window',
       x: 8,

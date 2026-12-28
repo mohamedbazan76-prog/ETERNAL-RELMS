@@ -61,7 +61,7 @@ import { canSellInventoryItem, isUnsellableOrJunkItem } from '../server/joinSani
 import { isItemAllowedInNpcShop } from '../shared/shopPolicy';
 import { formatSkillBonusLabel } from '../shared/skillConfig';
 import { computePlayerCombatStats } from '../shared/tibiaCombat';
-import { canFitItemsInList, isHotbarAssignableItem } from '../shared/inventoryOps';
+import { canFitItemsInList } from '../shared/inventoryOps';
 import {
   CAMERA_ZOOM_DEFAULT_DIST,
   CAMERA_ZOOM_MAX_DIST,
@@ -134,7 +134,6 @@ import {
   type HudWindowId,
 } from '../game/hudLayout';
 import { HudWindow } from './HudWindow';
-import { HOTBAR_SLOT_COUNT } from './QuickItemHotbar';
 import { useUniversalDrag } from './UniversalDragContext';
 
 export type DrawerTab =
@@ -150,8 +149,8 @@ export type DrawerTab =
   | null;
 
 export type DropItemTarget =
-  | { source: 'bag'; uid: string; qty?: number }
-  | { source: 'equip'; slot: EquipSlot };
+  | { source: 'bag'; uid: string; qty?: number; targetX?: number; targetZ?: number }
+  | { source: 'equip'; slot: EquipSlot; targetX?: number; targetZ?: number };
 
 interface GameDrawersProps {
   activeTab: DrawerTab;
@@ -1172,10 +1171,15 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     const lifted = isLifted({ source: 'equip', slot });
     const isAmmoSlot = slot === 'ammo';
     const ammoCount = isAmmoSlot && def ? Math.max(1, character.ammoCount || 1) : 0;
-    const draggedDef = dragItem?.source === 'bag' ? ITEMS[dragItem.itemId] : undefined;
+    const draggedDef =
+      dragItem?.source === 'bag' || dragItem?.source === 'ground_bag'
+        ? ITEMS[dragItem.itemId]
+        : undefined;
     const isSelfEquipDrag = dragItem?.source === 'equip' && dragItem.slot === slot;
     const canAcceptDrop = Boolean(
-      dragItem?.source === 'bag' && draggedDef?.slot === slot && canEquipItem(character, draggedDef).ok
+      (dragItem?.source === 'bag' || dragItem?.source === 'ground_bag') &&
+        draggedDef?.slot === slot &&
+        canEquipItem(character, draggedDef).ok
     );
     const isInvalidSlotHover = Boolean(
       dragItem && !isSelfEquipDrag && !canAcceptDrop
@@ -1947,37 +1951,6 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
             )
           )}
         </div>
-        {selectedInspect.source === 'bag' &&
-          inspectedBagSlot &&
-          isHotbarAssignableItem(inspectedDef) &&
-          props.onAssignHotbarSlot && (
-            <div
-              data-testid="inspector-hotbar-assign-row"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#0d131d] px-2.5 py-2"
-            >
-              <span className="text-[11px] font-semibold text-slate-300">Assign to Hotbar:</span>
-              <div className="flex items-center gap-1">
-                {Array.from({ length: HOTBAR_SLOT_COUNT }, (_, idx) => {
-                  const bound = props.hotbarSlots?.[idx] === inspectedDef.id;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      data-testid={`inspector-assign-hotbar-${idx}`}
-                      onClick={() => props.onAssignHotbarSlot?.(idx, inspectedDef.id)}
-                      className={`min-h-[30px] min-w-[30px] rounded-md border px-2 font-mono-num text-[11px] font-bold transition-colors ${
-                        bound
-                          ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
-                          : 'border-slate-600 bg-[#161f2e] text-slate-200 hover:border-[#f6d365]'
-                      }`}
-                    >
-                      {idx + 1}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         {(() => {
           const sellCheck = canSellInventoryItem(inspectedDef);
           const backpackBlocked =
@@ -4313,32 +4286,6 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
                   }`}
                 >
                   {hudLayout.items.game_clock?.visible !== false ? 'Shown' : 'Hidden'}
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#0d131d] px-2.5 py-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-slate-100">
-                    Quick Item Hotbar (5 Assignable Slots)
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    Drag potions, food, or tools onto slots for one-tap use
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  data-testid="settings-toggle-quick-hotbar"
-                  onClick={() =>
-                    onUpdateHudLayout('quick_hotbar', {
-                      visible: hudLayout.items.quick_hotbar?.visible === false,
-                    })
-                  }
-                  className={`min-h-[30px] shrink-0 rounded-md border px-2.5 text-[10.5px] font-bold ${
-                    hudLayout.items.quick_hotbar?.visible !== false
-                      ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-200'
-                      : 'border-slate-700 bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {hudLayout.items.quick_hotbar?.visible !== false ? 'Shown' : 'Hidden'}
                 </button>
               </div>
               <div className="text-[11px] font-semibold text-slate-300">

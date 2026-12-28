@@ -144,6 +144,19 @@ export interface AuditLogEntry {
   actor: string;
   detail: string;
   severity: 'info' | 'warn' | 'security';
+  category?: string;
+  loginMethod?: string;
+  isNewAccount?: boolean;
+  isAdminNotification?: boolean;
+  maskedAccount?: string;
+}
+
+export interface AdminPlayerNotificationSummary {
+  newAccountsToday: number;
+  nonAdminLoginsToday: number;
+  guestCreatesToday: number;
+  totalAlertsToday: number;
+  recentAlerts: AuditLogEntry[];
 }
 
 export interface HighscoreEntry {

@@ -205,16 +205,16 @@ service cloud.firestore {
     match /characters/{characterId} {
       allow get: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && (resource == null || isOwner(existing()) || characterId == request.auth.uid);
+        && (resource == null || characterId == request.auth.uid || resource.data.get('ownerUid', '') == request.auth.uid || isOwner(existing()));
 
       allow list: if isSignedIn()
-        && isOwner(existing());
+        && (resource.data.get('ownerUid', '') == request.auth.uid || isOwner(existing()));
 
       allow create: if isSignedIn()
         && isValidCharacterDocId(characterId)
         && incoming().keys().hasAll(['ownerUid', 'name', 'vocation', 'level', 'xp', 'gold', 'saveSeq'])
         && incoming().keys().hasOnly(allowedCharacterKeys())
-        && (incoming().get('ownerUid', '') == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
+        && (incoming().get('ownerUid', '') == request.auth.uid || characterId == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
         && isValidCharacterPayload(incoming())
         && incoming().level <= maxCreateLevel()
         && incoming().xp <= maxCreateXp()
@@ -223,9 +223,9 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidCharacterDocId(characterId)
-        && (isOwner(existing()) || !('ownerUid' in existing()) || existing().get('ownerUid', '') == '')
-        && (incoming().get('ownerUid', '') == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
-        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid || existing().get('ownerUid', '') == '')
+        && (characterId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || isOwner(existing()) || !('ownerUid' in existing()) || existing().get('ownerUid', '') == '')
+        && (incoming().get('ownerUid', '') == request.auth.uid || characterId == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
+        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid || existing().get('ownerUid', '') == '' || incoming().ownerUid == request.auth.uid)
         && incoming().diff(existing()).affectedKeys().hasOnly(allowedCharacterKeys())
         && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
         && !incoming().diff(existing()).affectedKeys().hasAny([

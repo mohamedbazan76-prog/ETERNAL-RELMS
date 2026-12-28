@@ -159,6 +159,42 @@ test('corpse loot pouches preserve non-dropped behavior while rare & player corp
   assert.equal((corpseBag.ring.material as THREE.MeshBasicMaterial).color.getHex(), 0xef4444);
 });
 
+test('dropped items use larger static 2.2-2.8x ground scale and face-up resting poses with subtle beam', () => {
+  const libs = makeMockLibs();
+  const droppedShield = buildLootOrDroppedItemModel(libs, 'drop_aegis', false, 'mastermind_shield', false);
+  const shieldGroup = droppedShield.itemVisual.children[0];
+  assert.ok(shieldGroup, 'Dropped shield should render inside itemVisual');
+  assert.ok(
+    shieldGroup.rotation.z < 0,
+    `Shield face points along local -X, so ground rotation.z must be negative to face UP (got ${shieldGroup.rotation.z})`
+  );
+  assert.ok(shieldGroup.scale.x >= 2.2 && shieldGroup.scale.x <= 2.8, `Shield scale ${shieldGroup.scale.x} should be 2.2-2.8x`);
+  assert.ok(droppedShield.hitProxy.scale.x >= 1.5, `Shield hitProxy should scale up cleanly (got ${droppedShield.hitProxy.scale.x})`);
+  assert.ok((droppedShield.beam.material as THREE.MeshBasicMaterial).opacity <= 0.25, 'Beam should stay subtle so 3D model leads');
+  assert.equal(droppedShield.baseScale, 1.0);
+
+  const droppedWeapon = buildLootOrDroppedItemModel(libs, 'drop_sword', false, 'spike_sword', false);
+  const wepGroup = droppedWeapon.itemVisual.children[0];
+  assert.ok(wepGroup, 'Dropped weapon should render inside itemVisual');
+  assert.ok(wepGroup.scale.x >= 2.2 && wepGroup.scale.x <= 2.8, `Weapon scale ${wepGroup.scale.x} should be 2.2-2.8x`);
+
+  const droppedBow = buildLootOrDroppedItemModel(libs, 'drop_bow', false, 'horus_recurve_bow', false);
+  const bowGroup = droppedBow.itemVisual.children[0];
+  assert.ok(bowGroup && bowGroup.scale.x >= 2.2 && bowGroup.scale.x <= 2.8, `Bow scale should be 2.2-2.8x`);
+
+  const droppedArmor = buildLootOrDroppedItemModel(libs, 'drop_armor', false, 'plate_armor', false);
+  assert.ok(droppedArmor.baseScale >= 2.2 && droppedArmor.baseScale <= 2.8, `Armor baseScale ${droppedArmor.baseScale} should be 2.2-2.8x`);
+  assert.equal(droppedArmor.itemVisual.scale.x, droppedArmor.baseScale);
+  assert.ok(droppedArmor.itemVisual.rotation.x < 0, 'Dropped armor should tilt backward so chest faces up toward camera');
+
+  const droppedPotion = buildLootOrDroppedItemModel(libs, 'drop_pot', false, 'health_potion', false);
+  assert.ok(droppedPotion.baseScale >= 2.2 && droppedPotion.baseScale <= 2.8, `Potion baseScale ${droppedPotion.baseScale} should be 2.2-2.8x`);
+  assert.equal(droppedPotion.itemVisual.scale.x, droppedPotion.baseScale);
+
+  const droppedBackpack = buildLootOrDroppedItemModel(libs, 'drop_bp', false, 'leather_backpack', false);
+  assert.ok(droppedBackpack.baseScale >= 2.2 && droppedBackpack.baseScale <= 2.8, `Backpack baseScale ${droppedBackpack.baseScale} should be 2.2-2.8x`);
+});
+
 test('nameplateRenderer supports rarity-colored loot labels with no health bars', () => {
   assert.equal(resolveEntityNameColor('loot', { rarity: 'common' }), '#f8fafc');
   assert.equal(resolveEntityNameColor('loot', { rarity: 'uncommon' }), '#4ade80');

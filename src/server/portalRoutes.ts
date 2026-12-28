@@ -108,7 +108,11 @@ import {
   listPortalGuilds,
   listRetiredAccountTombstones,
   listSupportTickets,
+  OWNER_ADMIN_EMAIL,
+  getAdminPlayerNotificationSummary,
+  maskAccountIdentifier,
   markRestoreTestSucceeded,
+  recordAdminPlayerNotification,
   recordFailedLogin,
   recordPersistenceEvent,
   removeMemberFromGuild,
@@ -160,7 +164,6 @@ export interface PortalRouteDeps {
   onGuildSynced: (charId: string, guildId: string, guildTag: string) => void;
 }
 
-const OWNER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'mohamedbazan76@gmail.com').trim().toLowerCase();
 const SERVER_BOOT_AT = Date.now();
 const SESSION_COOKIE_NAME = 'er_session';
 
@@ -536,7 +539,16 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
     const token = issueAuthToken(account);
     setSessionCookie(req, res, token);
-    appendAuditLog('account_register', account.email, `Registered account "${account.username}" from ${ip}`, 'info');
+    recordAdminPlayerNotification({
+      event: 'new_account_alert',
+      identifier: account.email,
+      loginMethod: 'email_password',
+      isNewAccount: true,
+      isAdmin: false,
+      detail: `New email/password account registered (user="${account.username}")`,
+      dedupeKey: account.id,
+      cooldownMs: 10_000,
+    });
     res.status(201).json({
       token,
       account: toPublicAccount(account),
@@ -596,7 +608,18 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
     const token = issueAuthToken(acc);
     setSessionCookie(req, res, token);
-    appendAuditLog('login_success', acc.email, `Authenticated session from ${ip}`, 'info');
+    const isAdminAcc = acc.role === 'admin' || acc.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+    appendAuditLog('login_success', maskAccountIdentifier(acc.email), `Authenticated session (method=email_password)`, 'info');
+    recordAdminPlayerNotification({
+      event: 'player_login_alert',
+      identifier: acc.email,
+      loginMethod: 'email_password',
+      isNewAccount: false,
+      isAdmin: isAdminAcc,
+      detail: `Player signed in (user="${acc.username}")`,
+      dedupeKey: acc.id,
+      cooldownMs: 30_000,
+    });
     res.json({
       token,
       account: toPublicAccount(acc),
@@ -671,6 +694,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
           (claims.emailVerified === true ? findAccountByEmail(claims.email) : undefined);
         let recoveryCode: string | undefined;
 
+        const isNewFirebaseAccount = !acc;
         if (!acc) {
           const cfg = getWorldConfig();
           if (!cfg.registrationsOpen && claims.email !== OWNER_ADMIN_EMAIL) {
@@ -689,14 +713,31 @@ export function createPortalRouter(deps: PortalRouteDeps) {
           recoveryCode = created.recoveryCode;
           const ok = flushPortalStateSync(true);
           if (!ok) {
-            recordPersistenceEvent('registrationFailures', `Failed to persist Google account ${claims.uid}`);
+            recordPersistenceEvent('registrationFailures', `Failed to flush Google account ${claims.uid}`);
             recordPersistenceEvent('saveAckFailures', `portal-state flush failed on /auth/google-link create`);
             return {
               status: 500 as const,
               body: { error: 'Unable to save new Google account right now. Please retry.' },
             };
           }
-          appendAuditLog('account_google_create', acc.email, `Created Google-linked account id=${acc.id} from ${ip}`, 'info');
+          const methodLabel =
+            claims.signInProvider === 'google.com'
+              ? 'google'
+              : claims.signInProvider === 'password'
+              ? 'firebase_email'
+              : claims.signInProvider === 'anonymous'
+              ? 'anonymous'
+              : 'firebase';
+          recordAdminPlayerNotification({
+            event: 'new_account_alert',
+            identifier: acc.email,
+            loginMethod: methodLabel,
+            isNewAccount: true,
+            isAdmin: acc.role === 'admin' || acc.email.toLowerCase() === OWNER_ADMIN_EMAIL,
+            detail: `New ${methodLabel} account created (user="${acc.username}", verified=${acc.emailVerified})`,
+            dedupeKey: acc.id,
+            cooldownMs: 10_000,
+          });
         } else {
           if (acc.googleUid && acc.googleUid !== claims.uid && !acc.legacyGoogleUids?.includes(claims.uid)) {
             recordPersistenceEvent('googleUidMismatches', `Blocked mismatched Google UID attempt on account ${acc.id}`);
@@ -824,7 +865,28 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
         const token = issueAuthToken(acc);
         setSessionCookie(req, res, token);
-        appendAuditLog('login_google', acc.email, `Google session verified from ${ip}`, 'info');
+        const loginMethod =
+          claims.signInProvider === 'google.com'
+            ? 'google'
+            : claims.signInProvider === 'password'
+            ? 'firebase_email'
+            : claims.signInProvider === 'anonymous'
+            ? 'anonymous'
+            : 'firebase';
+        const isAdminAcc = acc.role === 'admin' || acc.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+        appendAuditLog('login_google', maskAccountIdentifier(acc.email), `Session verified (method=${loginMethod})`, 'info');
+        if (!isNewFirebaseAccount) {
+          recordAdminPlayerNotification({
+            event: 'player_login_alert',
+            identifier: acc.email,
+            loginMethod,
+            isNewAccount: false,
+            isAdmin: isAdminAcc,
+            detail: `Player signed in via ${loginMethod} (user="${acc.username}")`,
+            dedupeKey: acc.id,
+            cooldownMs: 30_000,
+          });
+        }
         return {
           status: 200 as const,
           body: {
@@ -1245,7 +1307,16 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       res.status(500).json({ error: 'Failed to save new character to persistent storage. Please try again.' });
       return;
     }
-    appendAuditLog('character_create', acc.email, `Created ${name} (${vocation}, id=${charId})`, 'info');
+    recordAdminPlayerNotification({
+      event: 'new_character_alert',
+      identifier: acc.email,
+      loginMethod: acc.googleUid ? 'firebase' : 'email_password',
+      isNewAccount: false,
+      isAdmin: acc.role === 'admin' || acc.email.toLowerCase() === OWNER_ADMIN_EMAIL,
+      detail: `Created hero "${name}" (${vocation})`,
+      dedupeKey: charId,
+      cooldownMs: 10_000,
+    });
 
     res.status(201).json({
       character: starter,
@@ -1905,6 +1976,7 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       openTickets: listSupportTickets().filter((t) => t.status === 'open').length,
       worldConfig: getWorldConfig(),
       recentTrades: deps.tradeHistory.slice(-15).reverse(),
+      playerNotifications: getAdminPlayerNotificationSummary(),
     });
   });
 

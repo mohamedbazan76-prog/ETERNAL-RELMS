@@ -121,6 +121,7 @@ import {
   addItemToList as addInventoryItemToList,
   canFitItemsInList,
   equipBackpackItem,
+  equipGroundItem,
   moveBackpackSlot,
   moveDepotSlot,
   splitBackpackStack,
@@ -150,6 +151,10 @@ import {
   setSecretPassageState,
 } from './src/shared/worldGrid.ts';
 import {
+  GROUND_ITEM_DECORATED_TTL_MS,
+  validateGroundTilePlacement,
+} from './src/shared/groundDragRules.ts';
+import {
   PLAYER_COLLISION_RADIUS,
   canStepPastEntities,
   computeGentleSeparation,
@@ -167,6 +172,7 @@ import { rollClassBalancedBonusLoot } from './src/shared/lootBalance.ts';
 import { getPremiumRecord, recordExpansionMonsterKill } from './src/server/expansionStore.ts';
 import { recordBossKillTimestamp } from './src/server/commercialStore.ts';
 import {
+  OWNER_ADMIN_EMAIL,
   appendAuditLog,
   attachCharacterToAccount,
   createAutomatedBackupSnapshot,
@@ -180,6 +186,7 @@ import {
   isCharacterBanned,
   listBackupSnapshots,
   loadPortalStateSync,
+  recordAdminPlayerNotification,
   recordCharacterDeath,
   recordCharacterMonsterKill,
   recordPersistenceEvent,
@@ -407,23 +414,19 @@ let worldAsyncFlushPromise: Promise<void> | null = null;
 let worldAsyncRerun = false;
 let lastSuccessfulWorldSaveAt: number | null = null;
 
-function countNonGuestSessionsInMemory(): number {
-  let count = 0;
-  for (const id of savedSessions.keys()) {
-    if (!id.startsWith('guest_')) count += 1;
-  }
-  return count;
+function countPersistedSessionsInMemory(): number {
+  return savedSessions.size;
 }
 
 function wouldOverwriteNonEmptyWorldWithEmpty(): boolean {
-  if (countNonGuestSessionsInMemory() > 0) return false;
+  if (countPersistedSessionsInMemory() > 0) return false;
   try {
     if (!fs.existsSync(WORLD_STATE_FILE)) return false;
     const raw = fs.readFileSync(WORLD_STATE_FILE, 'utf8');
     if (!raw.trim()) return false;
     const parsed = JSON.parse(raw) as Partial<PersistedWorldSnapshot>;
     if (!parsed.sessions || typeof parsed.sessions !== 'object') return false;
-    return Object.keys(parsed.sessions).some((id) => !id.startsWith('guest_'));
+    return Object.keys(parsed.sessions).length > 0;
   } catch {
     return false;
   }
@@ -571,7 +574,7 @@ function loadWorldStateSync() {
       if (Array.isArray(parsed.lootBags)) {
         for (const bag of parsed.lootBags) {
           if (!bag || typeof bag.id !== 'string' || !Array.isArray(bag.items)) continue;
-          if (typeof bag.expiresAt === 'number' && bag.expiresAt <= now) continue;
+          if (!bag.isDecorated && typeof bag.expiresAt === 'number' && bag.expiresAt <= now) continue;
           const validItems: WorldLootItem[] = [];
           for (const it of bag.items) {
             if (!it || typeof it.itemId !== 'string' || !it.itemId) continue;
@@ -4154,8 +4157,8 @@ function serverTick() {
             timestamp: now,
           },
         });
-        scheduleWorldPersist();
-        schedulePortalPersist();
+        flushWorldStateSync(true);
+        flushPortalStateSync(true);
         continue;
       }
     }
@@ -4854,6 +4857,7 @@ function serverTick() {
   // 3. Expire old loot bags
   let expiredAnyBag = false;
   for (const [bid, bag] of lootBags) {
+    if (bag.isDecorated) continue;
     if (now >= bag.expiresAt) {
       lootBags.delete(bid);
       broadcast({ type: 'loot_remove', bagId: bid });
@@ -5605,12 +5609,14 @@ export class ErrorOverlay {}
     const starter = createStarterCharacter(requestedId, cleanJoinName, voc);
     starter.appearance = sanitizeAppearance(incomingChar?.appearance, voc);
 
-    const allowReset = Boolean(msg.resetCharacter) && !charMeta.accountId;
-    if (msg.resetCharacter && charMeta.accountId) {
+    const allowReset = false;
+    if (msg.resetCharacter) {
       appendAuditLog(
         'ws_cheat_rejected',
         requestedId,
-        `Rejected resetCharacter attempt on account-owned character (${charMeta.accountId})`,
+        charMeta.accountId
+          ? `Rejected resetCharacter attempt on account-owned character (${charMeta.accountId})`
+          : `Blocked automatic resetCharacter wipe on unlinked/guest character`,
         'security'
       );
     }
@@ -5675,7 +5681,7 @@ export class ErrorOverlay {}
       mergedChar.guildTag = portalGuild.guild.tag;
     }
 
-    if (msg.resetCharacter) {
+    if (allowReset) {
       savedEquipUids.delete(requestedId);
     }
     getOrInitEquipUids(requestedId, mergedChar);
@@ -5879,11 +5885,39 @@ export class ErrorOverlay {}
         sp.char.ownerUid = authAccount.id;
       }
       savedSessions.set(requestedId, cloneCharacterData(sp.char));
-      if (!existingAuth || charMeta.accountId) {
-        flushWorldStateSync(true);
-        flushPortalStateSync(true);
-      } else {
-        scheduleWorldPersist();
+      flushWorldStateSync(true);
+      flushPortalStateSync(true);
+      const isGuestChar = requestedId.startsWith('guest_');
+      const isOwnerAdmin = Boolean(
+        authAccount &&
+          (authAccount.role === 'admin' || authAccount.email.toLowerCase() === OWNER_ADMIN_EMAIL)
+      );
+      const joinMethod = isGuestChar ? 'guest' : authAccount?.googleUid ? 'firebase' : 'account';
+      const joinIdentifier = authAccount?.email || requestedId;
+      if (!existingAuth) {
+        recordAdminPlayerNotification({
+          event: isGuestChar ? 'new_guest_alert' : 'new_character_join_alert',
+          identifier: joinIdentifier,
+          loginMethod: joinMethod,
+          isNewAccount: isGuestChar,
+          isAdmin: isOwnerAdmin,
+          detail: isGuestChar
+            ? `New guest hero "${sp.char.name}" (${sp.char.vocation}) entered Eldoria`
+            : `New hero "${sp.char.name}" (${sp.char.vocation}) entered Eldoria`,
+          dedupeKey: requestedId,
+          cooldownMs: 10_000,
+        });
+      } else if (!isOwnerAdmin) {
+        recordAdminPlayerNotification({
+          event: 'game_session_login_alert',
+          identifier: joinIdentifier,
+          loginMethod: joinMethod,
+          isNewAccount: false,
+          isAdmin: false,
+          detail: `Hero "${sp.char.name}" (Lv.${sp.char.level}) opened the realm`,
+          dedupeKey: authAccount?.id || requestedId,
+          cooldownMs: 30_000,
+        });
       }
     }
 
@@ -6550,6 +6584,81 @@ export class ErrorOverlay {}
           break;
         }
 
+        case 'loot_equip': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const rawTargetSlot =
+            typeof msg.targetSlot === 'string' ? (msg.targetSlot as EquipSlot) : undefined;
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor) return;
+          if (Math.hypot(bag.x - p.x, bag.z - p.z) > 6.8) {
+            sendSystemMessage(p, 'Move closer to equip that.', 'combat');
+            return;
+          }
+          if (!bag.items.length) return;
+          const groundItem = bag.items[0];
+          const equipUids = getOrInitEquipUids(p.id, p.char);
+          const result = equipGroundItem(p.char, {
+            item: groundItem,
+            equipUids,
+            genId: nextId,
+            targetSlot: rawTargetSlot,
+          });
+          for (const m of result.messages) {
+            sendSystemMessage(p, m, 'system');
+          }
+          if (!result.changed) return;
+
+          groundItem.qty -= result.consumedQty;
+          if (groundItem.qty <= 0) {
+            bag.items.shift();
+          }
+          bag.droppedItemId = bag.items[0]?.itemId;
+          bag.hasRare = bag.items.some((x) => isHighRarity(ITEMS[x.itemId]?.rarity));
+          if (bag.gold <= 0 && bag.items.length === 0) {
+            lootBags.delete(bagId);
+            broadcast({ type: 'loot_remove', bagId });
+            sendJson(p.ws, { type: 'corpse_contents', bag: null });
+          } else {
+            broadcast({ type: 'loot_update', bag });
+            sendJson(p.ws, { type: 'corpse_contents', bag });
+          }
+          checkPassiveQuestSteps(p);
+          p.dirtySync = true;
+          scheduleWorldPersist();
+          break;
+        }
+
+        case 'loot_move': {
+          const bagId = typeof msg.bagId === 'string' ? msg.bagId : '';
+          const bag = lootBags.get(bagId);
+          if (!bag || normalizeFloor(bag.floor) !== p.floor) return;
+          const rawTargetX = Number(msg.targetX);
+          const rawTargetZ = Number(msg.targetZ);
+          const placement = validateGroundTilePlacement({
+            playerX: p.x,
+            playerZ: p.z,
+            floor: p.floor,
+            targetX: rawTargetX,
+            targetZ: rawTargetZ,
+            sourceX: bag.x,
+            sourceZ: bag.z,
+            isPlayerCorpse: Boolean(bag.isPlayerCorpse),
+          });
+          if (!placement.valid) {
+            sendSystemMessage(p, placement.reason || 'Cannot move that item there.', 'system');
+            return;
+          }
+          const now = Date.now();
+          bag.x = placement.x;
+          bag.z = placement.z;
+          bag.persistenceState = 'persistent';
+          bag.isDecorated = true;
+          bag.expiresAt = now + GROUND_ITEM_DECORATED_TTL_MS;
+          scheduleWorldPersist();
+          broadcast({ type: 'loot_update', bag });
+          break;
+        }
+
         case 'equip_item':
         case 'use_item': {
           const uid = typeof msg.uid === 'string' ? msg.uid : '';
@@ -6877,19 +6986,39 @@ export class ErrorOverlay {}
 
           const def = ITEMS[dropItemId];
           if (!def) return;
-          const dropPos = snapToWalkable(
+          const hasExplicitTarget =
+            msg.targetX !== undefined &&
+            msg.targetZ !== undefined &&
+            Number.isFinite(Number(msg.targetX)) &&
+            Number.isFinite(Number(msg.targetZ));
+          let dropPos = snapToWalkable(
             p.x + (Math.random() - 0.5) * 0.9,
             p.z + (Math.random() - 0.5) * 0.9,
             p.floor
           );
+          let isDecorated = false;
+          if (hasExplicitTarget) {
+            const placement = validateGroundTilePlacement({
+              playerX: p.x,
+              playerZ: p.z,
+              floor: p.floor,
+              targetX: Number(msg.targetX),
+              targetZ: Number(msg.targetZ),
+            });
+            if (placement.valid) {
+              dropPos = { x: placement.x, z: placement.z };
+              isDecorated = true;
+            }
+          }
           const now = Date.now();
           const highRarity = isHighRarity(def.rarity);
-          const ttlMs =
-            def.rarity === 'legendary' || def.rarity === 'epic'
-              ? 1_800_000
-              : def.rarity === 'rare'
-              ? 900_000
-              : 300_000;
+          const ttlMs = isDecorated
+            ? GROUND_ITEM_DECORATED_TTL_MS
+            : def.rarity === 'legendary' || def.rarity === 'epic'
+            ? 1_800_000
+            : def.rarity === 'rare'
+            ? 900_000
+            : 300_000;
           const dropBag: WorldLootBag = {
             id: nextId('drop'),
             x: Number(dropPos.x.toFixed(2)),
@@ -6903,9 +7032,10 @@ export class ErrorOverlay {}
             expiresAt: now + ttlMs,
             hasRare: highRarity,
             isDroppedItem: true,
+            isDecorated: isDecorated || undefined,
             droppedItemId: def.id,
             droppedByName: p.char.name,
-            persistenceState: highRarity ? 'persistent' : 'ephemeral',
+            persistenceState: isDecorated || highRarity ? 'persistent' : 'ephemeral',
           };
           lootBags.set(dropBag.id, dropBag);
           scheduleWorldPersist();

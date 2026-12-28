@@ -308,6 +308,50 @@ export const HousingAndDecorPanel: React.FC<HousingPanelProps> = ({
   const [visitorNamesText, setVisitorNamesText] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [chestItems, setChestItems] = useState<Array<{ itemId: string; itemName: string; qty: number }>>([]);
+  const [chestMaxSlots, setChestMaxSlots] = useState(24);
+
+  const loadHouseChest = useCallback(async (houseId: string) => {
+    try {
+      const res = await portalApi.getHouseChest(houseId);
+      setChestItems(res.chest?.items || []);
+      setChestMaxSlots(res.maxSlots || 24);
+    } catch {
+      setChestItems([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!decoratingId || !hasPortalAccount) return;
+    void loadHouseChest(decoratingId);
+    const onChestUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ houseId?: string }>).detail;
+      if (!detail?.houseId || detail.houseId === decoratingId) {
+        void loadHouseChest(decoratingId);
+      }
+    };
+    window.addEventListener('er:house-chest-updated', onChestUpdated);
+    return () => window.removeEventListener('er:house-chest-updated', onChestUpdated);
+  }, [decoratingId, hasPortalAccount, loadHouseChest]);
+
+  const handleChestWithdraw = async (itemId: string) => {
+    if (!decoratingId) return;
+    setBusy(true);
+    try {
+      await portalApi.updateHouseChest(decoratingId, {
+        action: 'withdraw',
+        itemId,
+        qty: 1,
+        characterId,
+      });
+      await loadHouseChest(decoratingId);
+      setMsg('Withdrew 1 item from house storage chest.');
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Unable to withdraw item.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const ownedRelics = React.useMemo(() => new Set(backpackItemIds || []), [backpackItemIds]);
 
@@ -633,6 +677,49 @@ export const HousingAndDecorPanel: React.FC<HousingPanelProps> = ({
             >
               Save Visitor Rules
             </button>
+          </div>
+
+          {/* House Storage Chest (drag Backpack or ground items here) */}
+          <div
+            data-drop-house-chest={activeDef.id}
+            data-testid="house-storage-chest"
+            className="rounded-lg border border-dashed border-[#c5a059]/60 bg-[#0d1320] p-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-[#f6d365]">House Storage Chest</span>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {chestItems.length}/{chestMaxSlots} slots
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-400">
+              Drag items from your Backpack or ground directly here to store them.
+            </div>
+            {chestItems.length === 0 ? (
+              <div className="rounded border border-slate-800 bg-[#090d14] px-2 py-2 text-center text-[10.5px] text-slate-500">
+                Empty storage chest
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1 max-h-[120px] overflow-y-auto">
+                {chestItems.map((slot) => (
+                  <div
+                    key={slot.itemId}
+                    className="flex items-center justify-between gap-1 rounded border border-slate-700/80 bg-[#141c29] px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-slate-200">
+                      {slot.qty}× {ITEMS[slot.itemId]?.name || slot.itemName}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleChestWithdraw(slot.itemId)}
+                      className="shrink-0 rounded bg-slate-700 px-1.5 py-0.5 text-[9px] font-bold text-amber-200 hover:bg-slate-600"
+                    >
+                      Take
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       ) : (
