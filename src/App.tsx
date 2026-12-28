@@ -121,13 +121,14 @@ import {
 import {
   getConfirmedCloudSaveSeq,
   isCloudSyncableCharacterId,
-  loadAllUserCharactersFromFirestore,
+  loadAllUserCharactersWithStatusFromFirestore,
   saveCharacterToFirestore,
   signInWithGoogle,
   signInWithEmail,
   signUpWithEmail,
   signOutUser,
   subscribeAuth,
+  syncAccountProfileInFirestore,
   type CloudSaveOptions,
 } from './services/firebase';
 import type { GameEngine } from './game/GameEngine';
@@ -1431,6 +1432,7 @@ export default function App() {
   const cloudRetryAttemptRef = useRef(0);
   const pendingCloudSaveRef = useRef<{ uid: string; docId: string; char: CharacterData; options?: CloudSaveOptions } | null>(null);
   const authoritativeCharIdRef = useRef<string | null>(null);
+  const lastLoadedAuthUidRef = useRef<string | null>(null);
 
   const clearCloudRetryTimer = useCallback(() => {
     if (cloudRetryTimerRef.current !== null) {
@@ -1500,6 +1502,9 @@ export default function App() {
           setSavedCharacter((prev) =>
             prev && prev.id === docId ? mergeSessionSaveSeq(prev, res.saveSeq) : prev
           );
+        }
+        if (userRef.current?.uid === ownerUid) {
+          void syncAccountProfileInFirestore(userRef.current, [docId]).catch(() => {});
         }
         setSaveStatus(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
         return true;
@@ -2051,8 +2056,15 @@ export default function App() {
       if (u) {
         setSaveStatus('Loading cloud profile...');
         let cloudChars: CharacterData[] = [];
+        let hadReadError = false;
+        const sameUidReload = lastLoadedAuthUidRef.current === u.uid;
         try {
-          cloudChars = await loadAllUserCharactersFromFirestore(u.uid, u.email, u.emailVerified);
+          const loadRes = await loadAllUserCharactersWithStatusFromFirestore(u.uid, u.email, u.emailVerified);
+          cloudChars = loadRes.characters;
+          hadReadError = loadRes.hadReadError;
+          if (hadReadError && cloudChars.length === 0 && sameUidReload && cloudCharactersRef.current.length > 0) {
+            cloudChars = [...cloudCharactersRef.current];
+          }
           const localBackups = listUnsavedCloudBackupsForUser(u.uid);
           for (const backup of localBackups) {
             const idx = cloudChars.findIndex((c) => c.id === backup.docId);
@@ -2067,7 +2079,7 @@ export default function App() {
               void saveCharacterCloudWithBackup(u.uid, backup.character, backup.docId, {
                 authoritative: true,
               });
-            } else {
+            } else if (!hadReadError) {
               clearUnsavedCloudBackup(u.uid, backup.docId);
             }
           }
@@ -2086,11 +2098,22 @@ export default function App() {
             );
             lastSavedFingerprintRef.current.set(c.id, buildCloudSaveFingerprint(c));
           }
+          lastLoadedAuthUidRef.current = u.uid;
           cloudCharactersRef.current = cloudChars;
           setCloudCharacters(cloudChars);
           const primary = cloudChars[0] || null;
           setSavedCharacter(primary);
-          setSaveStatus(primary ? 'Cloud profile loaded' : 'Ready to save');
+          setSaveStatus(
+            hadReadError && !primary
+              ? 'Cloud sync retrying...'
+              : primary
+              ? 'Cloud profile loaded'
+              : 'Ready to save'
+          );
+          void syncAccountProfileInFirestore(
+            u,
+            cloudChars.map((c) => c.id)
+          ).catch(() => {});
         } catch (err) {
           console.error(err);
           const localBackups = listUnsavedCloudBackupsForUser(u.uid);
@@ -2098,6 +2121,7 @@ export default function App() {
             const mapped = localBackups
               .map((b) => ({ ...b.character, id: b.docId, ownerUid: u.uid }))
               .sort((a, b) => b.level - a.level || b.xp - a.xp || Number(b.saveSeq || 0) - Number(a.saveSeq || 0));
+            lastLoadedAuthUidRef.current = u.uid;
             cloudCharactersRef.current = mapped;
             setCloudCharacters(mapped);
             const primaryBackup = mapped[0];
@@ -2108,11 +2132,16 @@ export default function App() {
               });
             }
             setSaveStatus('Saved locally — retrying cloud...');
+          } else if (sameUidReload && cloudCharactersRef.current.length > 0) {
+            // Failed read guard: preserve previously loaded characters on transient read error
+            setSaveStatus('Cloud sync standby');
           } else {
+            lastLoadedAuthUidRef.current = u.uid;
             cloudCharactersRef.current = [];
             setCloudCharacters([]);
             setSaveStatus('Cloud sync standby');
           }
+          void syncAccountProfileInFirestore(u, []).catch(() => {});
         }
         let linkTask: Promise<void> | null = null;
         linkTask = (async () => {
@@ -2139,6 +2168,7 @@ export default function App() {
         await linkTask;
       } else {
         clearCloudRetryTimer();
+        lastLoadedAuthUidRef.current = null;
         pendingCloudSaveRef.current = null;
         pendingGoogleLinkCharsRef.current = null;
         googleLinkRetryCountRef.current = 0;

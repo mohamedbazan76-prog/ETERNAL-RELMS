@@ -24,7 +24,7 @@ import { getVocationDisplayName } from '../shared/portalCatalog';
 import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { AccountCharacterSummary, PublicAccount } from '../shared/portalTypes';
 import { portalApi } from '../services/portalApi';
-import { auth, saveCharacterToFirestore } from '../services/firebase';
+import { auth, saveCharacterToFirestore, syncAccountProfileInFirestore } from '../services/firebase';
 import { PageBannerHeader, VocationGlyph, formatDateTime, formatShortDate } from './portalHelpers';
 
 interface AccountPageProps {
@@ -159,6 +159,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             } catch {
               // ignore
             }
+            void syncAccountProfileInFirestore(fbUser, [created.character.id]).catch(() => {});
             cloudMsg = ' Cloud backup confirmed in Firestore.';
           } else {
             queueLocalRetry();

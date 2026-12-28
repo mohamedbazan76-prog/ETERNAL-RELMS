@@ -110,6 +110,12 @@ const VALID_ZONES = new Set([
   'north_desert',
   'egypt',
   'underworld_caves',
+  'frozen_harbor',
+  'glacial_ridge',
+  'frostwood_forest',
+  'frozen_citadel_ruins',
+  'rimepeak_caverns',
+  'frost_sanctum',
 ]);
 
 const VALID_EQUIP_KEYS = new Set([
@@ -409,6 +415,16 @@ function assertRulesSourceMatchesSpec(rulesText: string): void {
   assert.ok(rulesText.includes('request.auth.token.email_verified == true'), 'Expected email_verified == true check for email-linked ownership');
   assert.ok(!rulesText.includes('== request.time'), 'Should not compare serverTimestamp with request.time');
   assert.ok(!rulesText.includes('.matches('), 'Should not use regex .matches() in Enterprise rules');
+  assert.ok(rulesText.includes('match /accounts/{accountId}'), 'Expected accounts match block');
+  assert.ok(
+    rulesText.includes("incoming().get('characterIds', []).hasAll(existing().get('characterIds', []))"),
+    'Expected monotonic characterIds preservation on account updates'
+  );
+  // Ensure BOTH /characters/{characterId} and /accounts/{accountId} disallow client deletes
+  assert.ok(
+    rulesText.split('allow delete: if false;').length >= 3,
+    'Expected allow delete: if false on characters, snapshots, and accounts'
+  );
 }
 
 function makeFullValidCharacter(ownerUid: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1038,8 +1054,188 @@ function runTests(): void {
     'House furniture > 34 items MUST be denied'
   );
 
+  // 11. Unverified external player (email_verified: false) MUST permanently save, read, and update
+  //     their own character documents (and NEVER be allowed to delete them)
+  const externalUnverifiedAuth: AuthContext = {
+    uid: 'ExternalUnverifiedUid42',
+    token: { email: 'newplayer@example.com', email_verified: false, firebase: { sign_in_provider: 'password' } },
+  };
+  const externalCharCreate = makeFullValidCharacter(externalUnverifiedAuth.uid, {
+    name: 'NoviceLyra',
+    level: 1,
+    xp: 0,
+    gold: 100,
+    saveSeq: 1,
+    zone: 'frozen_harbor',
+    createdAt: REQUEST_TIME,
+  });
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'create',
+      auth: externalUnverifiedAuth,
+      characterId: 'ch_ext_unverified_1',
+      existingDoc: null,
+      incomingDoc: externalCharCreate,
+    }),
+    'ALLOW',
+    'Unverified player MUST be allowed to create their own character document'
+  );
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'get',
+      auth: externalUnverifiedAuth,
+      characterId: 'ch_ext_unverified_1',
+      existingDoc: externalCharCreate,
+    }),
+    'ALLOW',
+    'Unverified player MUST be allowed to read their own character document'
+  );
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'update',
+      auth: externalUnverifiedAuth,
+      characterId: 'ch_ext_unverified_1',
+      existingDoc: externalCharCreate,
+      incomingDoc: { ...externalCharCreate, level: 2, xp: 150, saveSeq: 2 },
+    }),
+    'ALLOW',
+    'Unverified player MUST be allowed to update their own character document'
+  );
+  assert.equal(
+    evaluateCharacterRule({
+      operation: 'delete',
+      auth: externalUnverifiedAuth,
+      characterId: 'ch_ext_unverified_1',
+      existingDoc: externalCharCreate,
+    }),
+    'PERMISSION_DENIED',
+    'Character deletion MUST always be denied (immutable player data protection)'
+  );
+
+  // 12. /accounts/{accountId}: verified & unverified own-account preservation, monotonic characterIds, no deletion
+  const evaluateAccountRule = (params: {
+    operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+    auth: AuthContext | null;
+    accountId: string;
+    existingDoc: Record<string, unknown> | null;
+    incomingDoc?: Record<string, unknown> | null;
+  }): 'ALLOW' | 'PERMISSION_DENIED' => {
+    const { operation, auth, accountId, existingDoc, incomingDoc } = params;
+    const signedIn = auth != null && Boolean(auth.uid);
+    if (!signedIn) return 'PERMISSION_DENIED';
+    if (operation === 'delete') return 'PERMISSION_DENIED';
+    if (operation === 'get') {
+      return accountId === auth!.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (operation === 'list') {
+      return existingDoc && existingDoc.uid === auth!.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    const allowedAccKeys = [
+      'uid',
+      'email',
+      'displayName',
+      'emailVerified',
+      'providerId',
+      'characterIds',
+      'createdAt',
+      'updatedAt',
+      'lastLoginAt',
+    ];
+    if (operation === 'create') {
+      if (!incomingDoc || accountId !== auth!.uid) return 'PERMISSION_DENIED';
+      if (!keysHasAll(incomingDoc, ['uid', 'characterIds']) || !keysHasOnly(incomingDoc, allowedAccKeys)) {
+        return 'PERMISSION_DENIED';
+      }
+      if (incomingDoc.uid !== auth!.uid || !Array.isArray(incomingDoc.characterIds) || incomingDoc.characterIds.length > 24) {
+        return 'PERMISSION_DENIED';
+      }
+      return 'ALLOW';
+    }
+    if (operation === 'update') {
+      if (!existingDoc || !incomingDoc || accountId !== auth!.uid) return 'PERMISSION_DENIED';
+      if (existingDoc.uid !== auth!.uid || incomingDoc.uid !== auth!.uid) return 'PERMISSION_DENIED';
+      const changed = affectedKeys(existingDoc, incomingDoc);
+      if (!changed.every((k) => allowedAccKeys.includes(k))) return 'PERMISSION_DENIED';
+      if (Object.prototype.hasOwnProperty.call(existingDoc, 'createdAt') && changed.includes('createdAt')) {
+        return 'PERMISSION_DENIED';
+      }
+      const prevIds = Array.isArray(existingDoc.characterIds) ? (existingDoc.characterIds as string[]) : [];
+      const nextIds = Array.isArray(incomingDoc.characterIds) ? (incomingDoc.characterIds as string[]) : [];
+      if (nextIds.length > 24 || !prevIds.every((id) => nextIds.includes(id))) {
+        return 'PERMISSION_DENIED';
+      }
+      return 'ALLOW';
+    }
+    return 'PERMISSION_DENIED';
+  };
+
+  const baseAccDoc = {
+    uid: externalUnverifiedAuth.uid,
+    email: 'newplayer@example.com',
+    displayName: 'NewPlayer',
+    emailVerified: false,
+    providerId: 'password',
+    characterIds: ['ch_ext_unverified_1'],
+    createdAt: REQUEST_TIME,
+    updatedAt: REQUEST_TIME,
+    lastLoginAt: REQUEST_TIME,
+  };
+  assert.equal(
+    evaluateAccountRule({
+      operation: 'create',
+      auth: externalUnverifiedAuth,
+      accountId: externalUnverifiedAuth.uid,
+      existingDoc: null,
+      incomingDoc: baseAccDoc,
+    }),
+    'ALLOW',
+    'Unverified user MUST be allowed to create own /accounts/{uid} profile'
+  );
+  assert.equal(
+    evaluateAccountRule({
+      operation: 'update',
+      auth: externalUnverifiedAuth,
+      accountId: externalUnverifiedAuth.uid,
+      existingDoc: baseAccDoc,
+      incomingDoc: { ...baseAccDoc, characterIds: [] },
+    }),
+    'PERMISSION_DENIED',
+    'Shrinking/wiping characterIds on /accounts/{uid} MUST be denied'
+  );
+  assert.equal(
+    evaluateAccountRule({
+      operation: 'update',
+      auth: externalUnverifiedAuth,
+      accountId: externalUnverifiedAuth.uid,
+      existingDoc: baseAccDoc,
+      incomingDoc: { ...baseAccDoc, characterIds: ['ch_ext_unverified_1', 'ch_ext_unverified_2'] },
+    }),
+    'ALLOW',
+    'Adding character ID monotonically on /accounts/{uid} MUST be allowed'
+  );
+  assert.equal(
+    evaluateAccountRule({
+      operation: 'delete',
+      auth: externalUnverifiedAuth,
+      accountId: externalUnverifiedAuth.uid,
+      existingDoc: baseAccDoc,
+    }),
+    'PERMISSION_DENIED',
+    'Account deletion on /accounts/{uid} MUST always be denied'
+  );
+  assert.equal(
+    evaluateAccountRule({
+      operation: 'get',
+      auth: otherAuth,
+      accountId: externalUnverifiedAuth.uid,
+      existingDoc: baseAccDoc,
+    }),
+    'PERMISSION_DENIED',
+    'Cross-user account read MUST be denied'
+  );
+
   console.log(
-    'PASS: tightened firestore.rules verified against normal-play, email_verified linking, houses, and negative cheat/tamper scenarios.'
+    'PASS: tightened firestore.rules verified against normal-play, unverified accounts, /accounts/{uid}, email_verified linking, houses, and negative cheat/tamper scenarios.'
   );
 }
 

@@ -314,9 +314,66 @@
         }
       },
       "required": ["uid", "characterName", "vocation", "level", "rank", "joinedAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Permanent authenticated player account profile (verified or unverified) preserving owned character IDs.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Account email address if present",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Account display name",
+          "maxLength": 64
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether Firebase Auth reports emailVerified"
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Primary sign-in provider ID",
+          "maxLength": 64
+        },
+        "characterIds": {
+          "type": "array",
+          "description": "Monotonically preserved list of character document IDs belonging to this account"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account profile was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile sync"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of most recent sign-in"
+        }
+      },
+      "required": ["uid", "characterIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private persistent player account profiles (verified and unverified); readable and writable only by the owning authenticated user, deletion disabled."
+    },
     "/characters/{characterId}": {
       "schema": { "$ref": "#/entities/Character" },
       "description": "Private persistent character profiles (legacy UID slot and ch_* multi-character slots); readable and writable only by the owning authenticated player."

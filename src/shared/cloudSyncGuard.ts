@@ -275,3 +275,73 @@ export function buildCloudSaveFingerprint(char: Partial<CharacterData> | null | 
   ].join('|');
 }
 
+/**
+ * Computes a non-destructive union of account character IDs, always preserving
+ * every existing ID first so empty/partial client loads can never drop characters.
+ */
+export function mergeAccountCharacterIdsUnion(
+  existingIds: readonly unknown[] | null | undefined,
+  incomingIds: readonly unknown[] | null | undefined,
+  maxSlots = 24
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const appendList = (list: readonly unknown[] | null | undefined) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      if (out.length >= maxSlots) break;
+      const id = typeof raw === 'string' ? raw.trim().slice(0, 128) : '';
+      if (!id || id === 'guest-preview' || id.startsWith('guest_')) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+  };
+  appendList(existingIds);
+  appendList(incomingIds);
+  return out;
+}
+
+export function isAccountProfileOverwriteSafe(params: {
+  existing: Record<string, unknown>;
+  incoming: { uid: string; characterIds: readonly string[] };
+}): CloudOverwriteCheckResult {
+  const existingUid = typeof params.existing.uid === 'string' ? params.existing.uid.trim() : '';
+  if (existingUid && existingUid !== params.incoming.uid) {
+    return {
+      allowed: false,
+      reason: `Refused account profile overwrite due to UID mismatch (${existingUid} != ${params.incoming.uid}).`,
+    };
+  }
+  const existingChars = Array.isArray(params.existing.characterIds)
+    ? params.existing.characterIds.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+    : [];
+  const incomingSet = new Set(params.incoming.characterIds);
+  for (const cid of existingChars) {
+    if (!incomingSet.has(cid)) {
+      return {
+        allowed: false,
+        reason: `Refused account profile update that would drop existing character ID "${cid}".`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+/**
+ * Runtime safety guard ensuring no code path attempts to delete protected
+ * Firestore account or character documents.
+ */
+export function assertNoProtectedDocDeletion(path: string): void {
+  const normalized = String(path || '').trim().replace(/^\/+/, '');
+  if (
+    normalized === 'accounts' ||
+    normalized.startsWith('accounts/') ||
+    normalized === 'characters' ||
+    normalized.startsWith('characters/')
+  ) {
+    throw new Error(`Protected Firestore path "${normalized}" cannot be deleted: account and character data is permanent.`);
+  }
+}
+
+

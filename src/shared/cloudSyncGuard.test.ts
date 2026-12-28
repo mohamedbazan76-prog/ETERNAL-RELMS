@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assertNoProtectedDocDeletion,
   buildCloudSaveFingerprint,
   evaluateCloudOverwriteGuard,
+  isAccountProfileOverwriteSafe,
+  mergeAccountCharacterIdsUnion,
   mergeSessionSaveSeq,
 } from './cloudSyncGuard.ts';
 import { createStarterCharacter } from './gameData.ts';
@@ -80,3 +83,47 @@ test('world bounds allow saving positions across North Egypt and East Darkwood w
   assert.ok(WORLD_MIN_X < -100, `Expected WORLD_MIN_X (${WORLD_MIN_X}) < -100`);
   assert.ok(WORLD_MAX_Z >= 100, `Expected WORLD_MAX_Z (${WORLD_MAX_Z}) >= 100`);
 });
+
+test('account preservation guards never drop existing characterIds, block UID mismatch, and forbid protected deletion', () => {
+  const unioned = mergeAccountCharacterIdsUnion(
+    ['ch_mx1l2c7k_4db0de', 'MldX8WXNCce0FdrqvrCf6HINrkd2'],
+    ['ch_new_hero_1', 'guest_skip_me', 'ch_mx1l2c7k_4db0de']
+  );
+  assert.deepEqual(unioned, [
+    'ch_mx1l2c7k_4db0de',
+    'MldX8WXNCce0FdrqvrCf6HINrkd2',
+    'ch_new_hero_1',
+  ]);
+
+  const emptyIncoming = mergeAccountCharacterIdsUnion(['ch_existing_1'], []);
+  assert.deepEqual(emptyIncoming, ['ch_existing_1']);
+
+  assert.equal(
+    isAccountProfileOverwriteSafe({
+      existing: { uid: 'u_1', characterIds: ['ch_a', 'ch_b'] },
+      incoming: { uid: 'u_1', characterIds: ['ch_a'] },
+    }).allowed,
+    false
+  );
+
+  assert.equal(
+    isAccountProfileOverwriteSafe({
+      existing: { uid: 'u_1', characterIds: ['ch_a'] },
+      incoming: { uid: 'u_2', characterIds: ['ch_a'] },
+    }).allowed,
+    false
+  );
+
+  assert.equal(
+    isAccountProfileOverwriteSafe({
+      existing: { uid: 'u_1', characterIds: ['ch_a'] },
+      incoming: { uid: 'u_1', characterIds: ['ch_a', 'ch_b'] },
+    }).allowed,
+    true
+  );
+
+  assert.throws(() => assertNoProtectedDocDeletion('characters/ch_123'));
+  assert.throws(() => assertNoProtectedDocDeletion('/accounts/uid_123'));
+  assert.doesNotThrow(() => assertNoProtectedDocDeletion('guilds/g1/members/u1'));
+});
+

@@ -244,6 +244,92 @@ service cloud.firestore {
 
       // Immutable player data protection: never allow permanent client deletion of character documents
       allow delete: if false;
+
+      match /snapshots/{snapshotId} {
+        allow get, list: if isSignedIn()
+          && exists(/databases/$(database)/documents/characters/$(characterId))
+          && (
+            characterId == request.auth.uid
+            || get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.uid
+            || (hasVerifiedEmail() && get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.token.email)
+          );
+        allow create, update: if isSignedIn()
+          && snapshotId is string && snapshotId.size() >= 1 && snapshotId.size() <= 128
+          && exists(/databases/$(database)/documents/characters/$(characterId))
+          && (
+            characterId == request.auth.uid
+            || get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.uid
+            || (hasVerifiedEmail() && get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.token.email)
+          );
+        allow delete: if false;
+      }
+    }
+
+    function isValidAccountDocId(accountId) {
+      return accountId == request.auth.uid
+        && accountId is string
+        && accountId.size() >= 1
+        && accountId.size() <= 128;
+    }
+
+    function allowedAccountKeys() {
+      return [
+        'uid',
+        'email',
+        'displayName',
+        'emailVerified',
+        'providerId',
+        'characterIds',
+        'createdAt',
+        'updatedAt',
+        'lastLoginAt'
+      ];
+    }
+
+    function isValidAccountPayload(data) {
+      return data.get('uid', '') == request.auth.uid
+        && data.get('email', '') is string
+        && data.get('email', '').size() <= 160
+        && data.get('displayName', '') is string
+        && data.get('displayName', '').size() <= 64
+        && data.get('emailVerified', false) is bool
+        && data.get('providerId', '') is string
+        && data.get('providerId', '').size() <= 64
+        && data.get('characterIds', []) is list
+        && data.get('characterIds', []).size() <= 24
+        && (
+          data.get('characterIds', []).size() == 0
+          || (
+            data.get('characterIds', [])[0] is string
+            && data.get('characterIds', [])[0].size() >= 1
+            && data.get('characterIds', [])[0].size() <= 128
+          )
+        );
+    }
+
+    // Accounts Collection: permanently preserves both verified and unverified accounts;
+    // characterIds can only grow (never shrink/wipe) and accounts can never be deleted.
+    match /accounts/{accountId} {
+      allow get: if isSignedIn() && isValidAccountDocId(accountId);
+
+      allow list: if isSignedIn() && existing().get('uid', '') == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidAccountDocId(accountId)
+        && incoming().keys().hasAll(['uid', 'characterIds'])
+        && incoming().keys().hasOnly(allowedAccountKeys())
+        && isValidAccountPayload(incoming());
+
+      allow update: if isSignedIn()
+        && isValidAccountDocId(accountId)
+        && existing().get('uid', request.auth.uid) == request.auth.uid
+        && incoming().get('uid', '') == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(allowedAccountKeys())
+        && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
+        && isValidAccountPayload(incoming())
+        && incoming().get('characterIds', []).hasAll(existing().get('characterIds', []));
+
+      allow delete: if false;
     }
 
     // Guilds Collection: discoverable by signed-in players, managed by leader

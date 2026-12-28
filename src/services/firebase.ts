@@ -43,8 +43,11 @@ import {
   type ZoneId,
 } from '../shared/gameData';
 import {
+  assertNoProtectedDocDeletion,
   canLinkCharacterByEmail,
   evaluateCloudOverwriteGuard,
+  isAccountProfileOverwriteSafe,
+  mergeAccountCharacterIdsUnion,
   sanitizeEmailDocId,
 } from '../shared/cloudSyncGuard';
 import {
@@ -191,6 +194,12 @@ const VALID_ZONES: ZoneId[] = [
   'north_desert',
   'egypt',
   'underworld_caves',
+  'frozen_harbor',
+  'glacial_ridge',
+  'frostwood_forest',
+  'frozen_citadel_ruins',
+  'rimepeak_caverns',
+  'frost_sanctum',
 ];
 
 function sanitizeVocation(raw: unknown): VocationId {
@@ -423,17 +432,189 @@ export async function loadCharacterFromFirestore(docId: string, ownerUid = docId
   }
 }
 
-export async function loadAllUserCharactersFromFirestore(
+export interface UserAccountProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  providerId: string;
+  characterIds: string[];
+}
+
+export async function loadAccountProfileFromFirestore(uid: string): Promise<UserAccountProfile | null> {
+  if (!uid) return null;
+  const path = `accounts/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'accounts', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      uid: String(data.uid || uid),
+      email: typeof data.email === 'string' ? data.email : '',
+      displayName: typeof data.displayName === 'string' ? data.displayName : '',
+      emailVerified: data.emailVerified === true,
+      providerId: typeof data.providerId === 'string' ? data.providerId : '',
+      characterIds: mergeAccountCharacterIdsUnion(
+        Array.isArray(data.characterIds) ? data.characterIds : [],
+        []
+      ),
+    };
+  } catch (error) {
+    console.warn(`Firestore account profile load warning (${path}):`, error);
+    return null;
+  }
+}
+
+const accountSyncQueueByUid = new Map<string, Promise<UserAccountProfile | null>>();
+
+/**
+ * Permanently creates or updates `/accounts/{uid}` in Firestore for BOTH verified and unverified
+ * authenticated Firebase users. Uses getDocFromServer + monotonic union of characterIds so
+ * empty/default loads or offline cache misses can NEVER wipe existing account metadata.
+ */
+export async function syncAccountProfileInFirestore(
+  firebaseUser: Pick<User, 'uid' | 'email' | 'displayName' | 'emailVerified' | 'providerData'> | null,
+  additionalCharacterIds: readonly string[] = []
+): Promise<UserAccountProfile | null> {
+  const currentUid = auth.currentUser?.uid || null;
+  if (!firebaseUser || !firebaseUser.uid || !currentUid || currentUid !== firebaseUser.uid) {
+    return null;
+  }
+  const uid = firebaseUser.uid;
+  const prevTask = accountSyncQueueByUid.get(uid) ?? Promise.resolve(null);
+  const run = async (): Promise<UserAccountProfile | null> => {
+    const path = `accounts/${uid}`;
+    const ref = doc(db, 'accounts', uid);
+    let existingSnap;
+    try {
+      try {
+        existingSnap = await getDocFromServer(ref);
+      } catch (serverErr) {
+        const msg = serverErr instanceof Error ? serverErr.message : String(serverErr);
+        if (msg.includes('offline') || msg.includes('unavailable')) {
+          const cacheSnap = await getDoc(ref);
+          if (!cacheSnap.exists()) {
+            return null;
+          }
+          existingSnap = cacheSnap;
+        } else {
+          throw serverErr;
+        }
+      }
+    } catch (error) {
+      console.warn(`Firestore account profile pre-read deferred (${path}):`, error);
+      return null;
+    }
+
+    const incomingEmail = (firebaseUser.email || '').trim().slice(0, 160);
+    const incomingDisplayName = (firebaseUser.displayName || '').trim().slice(0, 64);
+    const incomingProvider =
+      (firebaseUser.providerData?.[0]?.providerId || (incomingEmail ? 'password' : 'firebase')).slice(0, 64);
+
+    try {
+      if (!existingSnap.exists()) {
+        const mergedIds = mergeAccountCharacterIdsUnion([], additionalCharacterIds);
+        const createPayload = {
+          uid,
+          email: incomingEmail,
+          displayName: incomingDisplayName,
+          emailVerified: firebaseUser.emailVerified === true,
+          providerId: incomingProvider,
+          characterIds: mergedIds,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+        };
+        await setDoc(ref, createPayload);
+        return {
+          uid,
+          email: incomingEmail,
+          displayName: incomingDisplayName,
+          emailVerified: firebaseUser.emailVerified === true,
+          providerId: incomingProvider,
+          characterIds: mergedIds,
+        };
+      }
+
+      const existingData = (existingSnap.data() || {}) as Record<string, unknown>;
+      const existingIds = Array.isArray(existingData.characterIds) ? existingData.characterIds : [];
+      const mergedIds = mergeAccountCharacterIdsUnion(existingIds, additionalCharacterIds);
+      const guard = isAccountProfileOverwriteSafe({
+        existing: existingData,
+        incoming: { uid, characterIds: mergedIds },
+      });
+      if (!guard.allowed) {
+        console.warn(`Blocked unsafe account profile write to ${path}: ${guard.reason}`);
+        return null;
+      }
+
+      const nextEmail =
+        incomingEmail || (typeof existingData.email === 'string' ? existingData.email.slice(0, 160) : '');
+      const nextDisplayName =
+        incomingDisplayName ||
+        (typeof existingData.displayName === 'string' ? existingData.displayName.slice(0, 64) : '');
+      const nextProvider =
+        incomingProvider ||
+        (typeof existingData.providerId === 'string' ? existingData.providerId.slice(0, 64) : '');
+      const nextVerified = firebaseUser.emailVerified === true || existingData.emailVerified === true;
+
+      const updatePayload: Record<string, unknown> = {
+        uid,
+        email: nextEmail,
+        displayName: nextDisplayName,
+        emailVerified: nextVerified,
+        providerId: nextProvider,
+        characterIds: mergedIds,
+        updatedAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
+      };
+      const hasValidCreatedAt = Boolean(
+        existingData.createdAt &&
+          typeof (existingData.createdAt as { toMillis?: unknown }).toMillis === 'function'
+      );
+      if (!hasValidCreatedAt) {
+        updatePayload.createdAt = serverTimestamp();
+      }
+      await updateDoc(ref, updatePayload);
+      return {
+        uid,
+        email: nextEmail,
+        displayName: nextDisplayName,
+        emailVerified: nextVerified,
+        providerId: nextProvider,
+        characterIds: mergedIds,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  };
+  const nextTask = prevTask.then(run, run);
+  accountSyncQueueByUid.set(uid, nextTask);
+  try {
+    return await nextTask;
+  } finally {
+    if (accountSyncQueueByUid.get(uid) === nextTask) {
+      accountSyncQueueByUid.delete(uid);
+    }
+  }
+}
+
+export function assertNoAccountOrCharacterDeletion(path: string): void {
+  assertNoProtectedDocDeletion(path);
+}
+
+export async function loadAllUserCharactersWithStatusFromFirestore(
   uid: string,
   email?: string | null,
   emailVerified?: boolean
-): Promise<CharacterData[]> {
+): Promise<{ characters: CharacterData[]; hadReadError: boolean }> {
   const byId = new Map<string, CharacterData>();
   const rawEmail = (email ?? auth.currentUser?.email ?? '').trim();
   const isVerifiedEmail = emailVerified ?? auth.currentUser?.emailVerified === true;
   const emailKey = isVerifiedEmail && rawEmail ? rawEmail : null;
+  let hadReadError = false;
 
-  // 1. Query by ownerUid == uid
+  // 1. Query by ownerUid == uid (works identically for verified and unverified accounts)
   try {
     const q1 = query(collection(db, 'characters'), where('ownerUid', '==', uid));
     const snap1 = await getDocs(q1);
@@ -441,6 +622,7 @@ export async function loadAllUserCharactersFromFirestore(
       byId.set(d.id, docToCharacterData(d.id, uid, d.data() as Record<string, unknown>));
     }
   } catch (error) {
+    hadReadError = true;
     console.warn('Firestore multi-character query by UID warning:', error);
   }
 
@@ -453,6 +635,7 @@ export async function loadAllUserCharactersFromFirestore(
         byId.set(d.id, docToCharacterData(d.id, emailKey, d.data() as Record<string, unknown>));
       }
     } catch (error) {
+      hadReadError = true;
       console.warn('Firestore multi-character query by email warning:', error);
     }
   }
@@ -463,7 +646,7 @@ export async function loadAllUserCharactersFromFirestore(
       const legacy = await loadCharacterFromFirestore(uid, uid);
       if (legacy) byId.set(uid, legacy);
     } catch {
-      // ignore
+      hadReadError = true;
     }
   }
 
@@ -471,18 +654,48 @@ export async function loadAllUserCharactersFromFirestore(
   if (emailKey) {
     try {
       const emailDocId = sanitizeEmailDocId(emailKey);
-      if (emailDocId) {
+      if (emailDocId && !byId.has(emailDocId)) {
         const emailSnap = await getDoc(doc(db, 'characters', emailDocId));
         if (emailSnap.exists()) {
           byId.set(emailDocId, docToCharacterData(emailDocId, emailKey, emailSnap.data() as Record<string, unknown>));
         }
       }
     } catch {
-      // ignore
+      hadReadError = true;
     }
   }
 
-  return Array.from(byId.values()).sort((a, b) => b.level - a.level || b.xp - a.xp);
+  // 5. Fallback recovery from /accounts/{uid}.characterIds if any owned ID was missed by query
+  try {
+    const profile = await loadAccountProfileFromFirestore(uid);
+    if (profile && profile.characterIds.length > 0) {
+      for (const cid of profile.characterIds) {
+        if (!cid || byId.has(cid)) continue;
+        try {
+          const charSnap = await getDoc(doc(db, 'characters', cid));
+          if (charSnap.exists()) {
+            byId.set(cid, docToCharacterData(cid, uid, charSnap.data() as Record<string, unknown>));
+          }
+        } catch {
+          hadReadError = true;
+        }
+      }
+    }
+  } catch {
+    // non-fatal account profile fallback
+  }
+
+  const characters = Array.from(byId.values()).sort((a, b) => b.level - a.level || b.xp - a.xp);
+  return { characters, hadReadError };
+}
+
+export async function loadAllUserCharactersFromFirestore(
+  uid: string,
+  email?: string | null,
+  emailVerified?: boolean
+): Promise<CharacterData[]> {
+  const res = await loadAllUserCharactersWithStatusFromFirestore(uid, email, emailVerified);
+  return res.characters;
 }
 
 export { sanitizeEmailDocId };
