@@ -32,6 +32,11 @@ export const ATLAS_REGION_LABELS: {
   { name: 'PORT SOLIS', sub: 'Safe Harbor', x: 172, z: 0, kind: 'city', priority: 96, accent: '#fde68a' },
   { name: 'AETHERPORT', sub: 'Safe City', x: 394, z: 0, kind: 'city', priority: 95, accent: '#fde68a' },
   { name: 'FROZEN HARBOR', sub: 'Safe · 30d Premium', x: 748, z: 1, kind: 'city', priority: 94, accent: '#7dd3fc' },
+  { name: 'AURELION', sub: 'Safe · 30d Premium', x: 787, z: -439, kind: 'city', priority: 94, accent: '#fde68a' },
+  { name: 'SYLVARIS', sub: 'Safe · 30d Premium', x: 1087, z: -395, kind: 'city', priority: 94, accent: '#6ee7b7' },
+  { name: 'AZRAKAR', sub: 'Safe · 30d Premium', x: 1339, z: -395, kind: 'city', priority: 94, accent: '#fbbf24' },
+  { name: 'FROSTHAVEN', sub: 'Safe · 30d Premium', x: 781, z: -223, kind: 'city', priority: 94, accent: '#bae6fd' },
+  { name: 'DREADMOOR', sub: 'Safe · 30d Premium', x: 1087, z: -49, kind: 'city', priority: 94, accent: '#c4b5fd' },
 
   // Tier 2: Major Regions (always visible)
   { name: 'NORTH DESERT', sub: 'Lv.45–100', x: 178, z: -292, kind: 'region', priority: 86, accent: '#f6cf83' },
@@ -41,6 +46,11 @@ export const ATLAS_REGION_LABELS: {
   { name: 'FROSTWOOD', sub: 'Lv.30–60', x: 836, z: 68, kind: 'region', priority: 83, accent: '#a5f3fc' },
   { name: 'ICE CITADEL', sub: 'Lv.60–90', x: 920, z: -64, kind: 'region', priority: 82, accent: '#93c5fd' },
   { name: 'FROST SANCTUM', sub: 'Lv.120–150', x: 944, z: 36, kind: 'region', priority: 84, accent: '#67e8f9' },
+  { name: 'SUNCREST PLAINS', sub: 'Lv.10–44', x: 904, z: -468, kind: 'region', priority: 83, accent: '#fde68a' },
+  { name: 'EMERALD GLADE', sub: 'Lv.20–64', x: 1185, z: -348, kind: 'region', priority: 83, accent: '#6ee7b7' },
+  { name: 'TWIN PYRAMIDS', sub: 'Lv.40–94', x: 1437, z: -348, kind: 'region', priority: 83, accent: '#f6cf83' },
+  { name: 'FROZEN LAKES', sub: 'Lv.50–108', x: 902, z: -235, kind: 'region', priority: 83, accent: '#bae6fd' },
+  { name: 'HAUNTED STREETS', sub: 'Lv.65–122', x: 1245, z: -68, kind: 'region', priority: 83, accent: '#d8b4fe' },
   { name: 'FROSTPEAK', sub: 'Snow', x: -64, z: -64, kind: 'region', priority: 82, accent: '#bae6fd' },
   { name: 'VENOM MARSH', sub: 'Swamp', x: 66, z: -64, kind: 'region', priority: 80, accent: '#a3e635' },
   { name: 'CATACOMBS', x: -64, z: 68, kind: 'region', priority: 78, accent: '#d8b4fe' },
@@ -136,19 +146,66 @@ function smoothNoise(x: number, y: number): number {
 
 // Biome region weights using smooth blended edges (visual only — zero world changes)
 function sampleBiomeWeights(wx: number, wz: number) {
-  const desert = smoothstep(-95, -135, wz);
+  const desert = smoothstep(-95, -135, wz) * (1 - smoothstep(696, 712, wx));
   const frost = Math.max(0, 1 - Math.hypot(wx + 66, wz + 64) / 76) * (1 - desert * 0.85);
   const marsh = Math.max(0, 1 - Math.hypot(wx - 66, wz + 64) / 70) * (1 - desert * 0.85);
   const catacomb = Math.max(0, 1 - Math.hypot(wx + 66, wz - 68) / 74);
   const infernal = Math.max(0, 1 - Math.hypot(wx - 66, wz - 68) / 74);
   const darkwood = smoothstep(415, 468, wx) * (1 - smoothstep(524, 540, wx)) * (1 - desert * 0.9);
   const ironfist = smoothstep(526, 544, wx) * (1 - smoothstep(684, 704, wx)) * (1 - desert * 0.95);
-  const iceContinent = smoothstep(696, 712, wx) * (1 - desert * 0.98);
+  const iceContinent = smoothstep(696, 712, wx) * (1 - smoothstep(992, 1004, wx)) * (wz > -120 ? 1 : 0);
   const nileBank =
     wx > -8 && wx < 310 && wz > -562 && wz < -516
       ? Math.max(0, 1 - Math.abs(wz + 544) / 28)
       : 0;
   return { desert, frost, marsh, catacomb, infernal, darkwood, ironfist, iceContinent, nileBank };
+}
+
+function getFiveCityAtlasColor(kind: TileKind, wx: number, wz: number): RGB | null {
+  if (kind === 'water' || kind === 'stairs') return null;
+  // Aurelion (Gold & Sunlit Marble Capital)
+  if (wx >= 706 && wx <= 982 && wz >= -554 && wz <= -352) {
+    if (kind === 'wall') return [184, 152, 88];
+    if (kind === 'cobble') return [228, 214, 182];
+    if (kind === 'sandstone') return [236, 198, 112];
+    if (kind === 'grass') return [114, 162, 86];
+    if (kind === 'tree') return [48, 104, 56];
+    return [198, 178, 134];
+  }
+  // Sylvaris (Emerald Canopy Sanctuary)
+  if (wx >= 996 && wx <= 1250 && wz >= -550 && wz <= -248) {
+    if (kind === 'wall') return [32, 92, 68];
+    if (kind === 'grass') return [34, 156, 108];
+    if (kind === 'tree') return [18, 112, 74];
+    if (kind === 'floor_wood') return [126, 98, 64];
+    return [68, 148, 104];
+  }
+  // Azrakar (Warm Sunken Sands & Amber Sandstone)
+  if (wx >= 1252 && wx <= 1510 && wz >= -550 && wz <= -248) {
+    if (kind === 'wall') return [168, 104, 48];
+    if (kind === 'sandstone') return [232, 174, 92];
+    if (kind === 'cobble') return [214, 162, 98];
+    if (kind === 'tree') return [56, 122, 58];
+    return [218, 162, 86];
+  }
+  // Frosthaven (Snowy Northern Fortress)
+  if (wx >= 706 && wx <= 982 && wz >= -344 && wz <= -132) {
+    if (kind === 'wall') return [92, 136, 178];
+    if (kind === 'grass') return [218, 236, 250];
+    if (kind === 'cobble') return [176, 206, 232];
+    if (kind === 'sandstone') return [192, 224, 246];
+    if (kind === 'tree') return [94, 146, 176];
+    return [154, 192, 222];
+  }
+  // Dreadmoor (Gothic Obsidian & Haunted Violet)
+  if (wx >= 996 && wx <= 1384 && wz >= -240 && wz <= 112) {
+    if (kind === 'wall') return [48, 34, 64];
+    if (kind === 'basalt') return [62, 48, 78];
+    if (kind === 'cobble') return [98, 82, 118];
+    if (kind === 'tree') return [42, 32, 54];
+    return [76, 58, 94];
+  }
+  return null;
 }
 
 function getBaseTileColor(
@@ -209,6 +266,9 @@ function getBaseTileColor(
   }
 
   if (kind === 'stairs') return [245, 178, 48];
+
+  const fiveCityColor = getFiveCityAtlasColor(kind, wx, wz);
+  if (fiveCityColor) return fiveCityColor;
 
   if (kind === 'grass') {
     let c: RGB = [72, 126, 66]; // sunlit Eldoria meadow

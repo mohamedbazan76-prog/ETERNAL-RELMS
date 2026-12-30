@@ -13,8 +13,10 @@ import {
   type HouseOwnershipRecord,
   type HouseVisitorAccessMode,
   type PlacedFurnitureItem,
+  type PremiumStatusSnapshot,
 } from '../shared/housingPremium';
 import { portalApi } from '../services/portalApi';
+import { getCurrentFirebaseIdToken } from '../services/firebasePremium';
 
 interface ExpansionQuestsPanelProps {
   characterId: string;
@@ -821,16 +823,22 @@ export const HousingAndDecorPanel: React.FC<HousingPanelProps> = ({
 
 interface PremiumPanelProps {
   hasPortalAccount: boolean;
+  livePremiumStatus?: PremiumStatusSnapshot | null;
 }
 
-export const PremiumSanctumPanel: React.FC<PremiumPanelProps> = ({ hasPortalAccount }) => {
-  const [status, setStatus] = useState<{
-    active: boolean;
-    expiresAtMs: number;
-    daysRemaining: number;
-    sanctumGate: { name: string; floor: number; x: number; z: number; minLevel: number; description: string };
-  } | null>(null);
+export const PremiumSanctumPanel: React.FC<PremiumPanelProps> = ({
+  hasPortalAccount,
+  livePremiumStatus,
+}) => {
+  const [status, setStatus] = useState<
+    (PremiumStatusSnapshot & {
+      canonicalAccountId?: string;
+      unlockedPremiumCities?: string[];
+      sanctumGate?: { name: string; floor: number; x: number; z: number; minLevel: number; description: string };
+    }) | null
+  >(null);
   const [gateMsg, setGateMsg] = useState<string | null>(null);
+  const [refreshBusy, setRefreshBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
     if (!hasPortalAccount) return;
@@ -844,7 +852,37 @@ export const PremiumSanctumPanel: React.FC<PremiumPanelProps> = ({ hasPortalAcco
 
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus]);
+  }, [loadStatus, livePremiumStatus?.syncVersion, livePremiumStatus?.active]);
+
+  const effective = livePremiumStatus
+    ? {
+        ...status,
+        ...livePremiumStatus,
+        canonicalAccountId: status?.canonicalAccountId,
+        unlockedPremiumCities: status?.unlockedPremiumCities,
+        sanctumGate: status?.sanctumGate,
+      }
+    : status;
+
+  const handleRefreshStatus = async () => {
+    if (!hasPortalAccount) return;
+    setRefreshBusy(true);
+    setGateMsg(null);
+    try {
+      const idToken = await getCurrentFirebaseIdToken();
+      const res = await portalApi.refreshPremiumStatus(idToken);
+      setStatus(res);
+      setGateMsg(
+        res.active
+          ? `Verified active (${res.daysRemaining}d left). All 5 Premium cities & Ice Continent unlocked.`
+          : `Status verified: ${res.status === 'expired' ? 'Expired' : res.status === 'revoked' ? 'Revoked' : 'Free Account'}.`
+      );
+    } catch (err) {
+      setGateMsg(err instanceof Error ? err.message : 'Unable to refresh Premium status right now.');
+    } finally {
+      setRefreshBusy(false);
+    }
+  };
 
   const handleTestGate = async () => {
     setGateMsg(null);
@@ -866,15 +904,65 @@ export const PremiumSanctumPanel: React.FC<PremiumPanelProps> = ({ hasPortalAcco
           </div>
           <span
             className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-              status?.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-300'
+              effective?.active
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : effective?.status === 'expired'
+                ? 'bg-amber-500/20 text-amber-300'
+                : effective?.status === 'revoked'
+                ? 'bg-rose-500/20 text-rose-300'
+                : 'bg-slate-800 text-slate-300'
             }`}
           >
-            {status?.active ? `ACTIVE · ${status.daysRemaining}d left` : 'FREE ACCOUNT'}
+            {effective?.active
+              ? `ACTIVE · ${effective.daysRemaining}d left`
+              : effective?.status === 'expired'
+              ? 'EXPIRED'
+              : effective?.status === 'revoked'
+              ? 'REVOKED'
+              : 'FREE ACCOUNT'}
           </span>
         </div>
         <p className="text-[11px] text-slate-300">
-          Authoritative 30-day Premium grants access to the Crown of Aether Sanctum gate and exclusive seasonal titles.
+          Authoritative 30-day Premium unlocks the Ice Continent, Aurelion, Sylvaris, Azrakar, Frosthaven, Dreadmoor, Frozen Harbor housing, and Crown of Aether Sanctum.
         </p>
+        {effective && (
+          <div className="space-y-1 text-[10px] text-slate-300 border-t border-amber-500/20 pt-1.5">
+            {effective.canonicalAccountId && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-400">Account ID</span>
+                <span className="font-mono text-slate-200">{effective.canonicalAccountId}</span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {effective.expiresAtMs > 0
+                  ? `${effective.active ? 'Expires' : 'Expired'} ${new Date(effective.expiresAtMs).toLocaleDateString()}`
+                  : effective.planName || 'Standard Account'}
+              </span>
+              <span
+                className={`font-semibold uppercase ${
+                  effective.syncStatus === 'failed'
+                    ? 'text-rose-400'
+                    : effective.syncStatus === 'pending'
+                    ? 'text-amber-300'
+                    : 'text-cyan-300'
+                }`}
+              >
+                Sync: {effective.syncStatus || 'synced'}
+              </span>
+            </div>
+            {effective.lastSyncedAtMs ? (
+              <div className="text-[10px] text-slate-400">
+                Last synced: {new Date(effective.lastSyncedAtMs).toLocaleString()}
+              </div>
+            ) : null}
+            {effective.lastSyncError ? (
+              <div className="text-[10px] text-rose-300">
+                Sync error: {effective.lastSyncError}
+              </div>
+            ) : null}
+          </div>
+        )}
         {!hasPortalAccount ? (
           <div className="text-[11px] text-amber-200/80">Sign in to inspect your Premium entitlement.</div>
         ) : (
@@ -882,21 +970,32 @@ export const PremiumSanctumPanel: React.FC<PremiumPanelProps> = ({ hasPortalAcco
             <div className="rounded-lg border border-slate-700 bg-[#111722] p-2.5 text-[11px] text-slate-200 space-y-1">
               <div className="flex items-center gap-1 font-semibold text-amber-300">
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>{status?.sanctumGate.name || 'Crown of Aether Sanctum'}</span>
+                <span>{effective?.sanctumGate?.name || 'Crown of Aether Sanctum'}</span>
               </div>
               <div className="text-slate-400">
-                {status?.sanctumGate.description ||
+                {effective?.sanctumGate?.description ||
                   'A gilded sanctuary overlooking Aetherport reserved for Premium adventurers.'}
               </div>
             </div>
-            <button
-              type="button"
-              data-testid="premium-test-gate-btn"
-              onClick={() => void handleTestGate()}
-              className="min-h-[36px] w-full rounded-lg bg-[#b8914c] px-3 text-xs font-bold text-[#0d1117]"
-            >
-              Verify Sanctum Gate Access
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="premium-refresh-status-btn"
+                disabled={refreshBusy}
+                onClick={() => void handleRefreshStatus()}
+                className="min-h-[36px] rounded-lg border border-cyan-500/50 bg-cyan-950/40 px-3 text-xs font-semibold text-cyan-200 disabled:opacity-60"
+              >
+                {refreshBusy ? 'Refreshing...' : 'Refresh Status'}
+              </button>
+              <button
+                type="button"
+                data-testid="premium-test-gate-btn"
+                onClick={() => void handleTestGate()}
+                className="min-h-[36px] rounded-lg bg-[#b8914c] px-3 text-xs font-bold text-[#0d1117]"
+              >
+                Verify Sanctum Gate Access
+              </button>
+            </div>
             {gateMsg && (
               <div className="rounded-lg border border-slate-600 bg-[#0e141f] px-3 py-1.5 text-xs text-amber-200">
                 {gateMsg}

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../shared/gameData';
+import { computeSobelNormalAndRoughnessBytes } from './materialHeightGen';
 
 export interface DamageWeatherUniformRef {
   value: THREE.Vector3; // x = blood/damage [0..1], y = battle grime/soot [0..1], z = wetness [0..1]
@@ -224,51 +225,17 @@ function createNormalAndRoughnessFromHeight(
   const nd = nImg.data;
   const rd = rImg.data;
 
-  const sampleH = (x: number, y: number): number => {
-    const wx = ((x % w) + w) % w;
-    const wy = ((y % h) + h) % h;
-    return src[(wy * w + wx) * 4] * (1 / 255);
-  };
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const tl = sampleH(x - 1, y - 1);
-      const t = sampleH(x, y - 1);
-      const tr = sampleH(x + 1, y - 1);
-      const l = sampleH(x - 1, y);
-      const c = sampleH(x, y);
-      const r = sampleH(x + 1, y);
-      const bl = sampleH(x - 1, y + 1);
-      const b = sampleH(x, y + 1);
-      const br = sampleH(x + 1, y + 1);
-
-      // Sobel X and Y gradients
-      const dx = tr + 2 * r + br - (tl + 2 * l + bl);
-      const dy = bl + 2 * b + br - (tl + 2 * t + tr);
-
-      let nx = -dx * normalStrength;
-      let ny = dy * normalStrength;
-      let nz = 1.0;
-      const invLen = 1 / Math.hypot(nx, ny, nz);
-      nx *= invLen;
-      ny *= invLen;
-      nz *= invLen;
-
-      const idx = (y * w + x) * 4;
-      nd[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
-      nd[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
-      nd[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
-      nd[idx + 3] = 255;
-
-      const hc = invertRoughness ? c - 0.5 : 0.5 - c;
-      const rv = Math.max(0.08, Math.min(1.0, baseRoughness + hc * roughnessRange));
-      const rByte = Math.round(rv * 255);
-      rd[idx] = rByte;
-      rd[idx + 1] = rByte;
-      rd[idx + 2] = rByte;
-      rd[idx + 3] = 255;
-    }
-  }
+  const { normalBytes, roughnessBytes } = computeSobelNormalAndRoughnessBytes(
+    src,
+    w,
+    h,
+    normalStrength,
+    baseRoughness,
+    roughnessRange,
+    invertRoughness
+  );
+  nd.set(normalBytes);
+  rd.set(roughnessBytes);
 
   nCtx.putImageData(nImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
@@ -2116,7 +2083,7 @@ export function createMaterialLibrary(
     transparent: true,
     opacity: 0.88,
   });
-  water.customProgramCacheKey = () => 'er_water_ripple_v3';
+  water.customProgramCacheKey = () => 'er_water_ripple_v4';
   water.onBeforeCompile = (shader) => {
     try {
       if (
@@ -2143,7 +2110,7 @@ vec4 wPos0 = vec4( transformed, 1.0 );
   wPos0 = instanceMatrix * wPos0;
 #endif
 wPos0 = modelMatrix * wPos0;
-float waveAmp = uWaterDetail * 0.036;
+float waveAmp = uWaterDetail * 0.042;
 float wv1 = sin(dot(wPos0.xz, vec2(0.58, 0.42)) + uWaterTime * 1.35);
 float wv2 = sin(dot(wPos0.xz, vec2(-0.48, 0.72)) - uWaterTime * 1.15);
 transformed.y += (wv1 * 0.6 + wv2 * 0.4) * waveAmp;
@@ -2168,14 +2135,20 @@ if (uWaterDetail > 0.05) {
   float w2 = sin(p2 * 1.65 - uWaterTime * 1.2 + cos(p3 * 0.55 + uWaterTime * 0.8));
   float w3 = sin(p3 * 2.35 + uWaterTime * 1.9);
   float swell = (w1 * 0.45 + w2 * 0.35 + w3 * 0.2);
-  float band = smoothstep(0.28, 0.90, swell);
-  float glint = smoothstep(0.76, 0.98, swell) * (0.5 + 0.5 * sin(p1 * 4.2 - uWaterTime * 2.7));
-  float trough = smoothstep(-0.2, -0.85, swell);
-  float foam = smoothstep(0.68, 0.96, swell) * (0.55 + 0.45 * sin(p2 * 3.2 + uWaterTime * 1.8));
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.07, 0.25, 0.39), trough * 0.30 * uWaterDetail);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.62, 0.76), band * 0.20 * uWaterDetail);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.68, 0.82, 0.82), foam * 0.18 * uWaterDetail);
-  diffuseColor.rgb += vec3(0.18, 0.30, 0.36) * glint * 0.35 * uWaterDetail;
+  float causticA = abs(sin(p1 * 2.8 + w2 * 1.1 + uWaterTime * 1.25));
+  float causticB = abs(cos(p2 * 3.1 - w1 * 1.1 - uWaterTime * 1.05));
+  float caustic = pow(clamp(1.0 - min(causticA, causticB), 0.0, 1.0), 3.0);
+  float band = smoothstep(0.26, 0.88, swell);
+  float glint = smoothstep(0.74, 0.98, swell) * (0.5 + 0.5 * sin(p1 * 4.4 - uWaterTime * 2.7));
+  float trough = smoothstep(-0.18, -0.86, swell);
+  float foam = smoothstep(0.66, 0.95, swell) * (0.55 + 0.45 * sin(p2 * 3.2 + uWaterTime * 1.8));
+  float fresnel = pow(clamp(1.0 - abs(normalize(cameraPosition - vWaterWorldPos).y), 0.0, 1.0), 2.4);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.24, 0.38), trough * 0.32 * uWaterDetail);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.64, 0.79), band * 0.22 * uWaterDetail);
+  diffuseColor.rgb += vec3(0.12, 0.34, 0.42) * caustic * 0.22 * uWaterDetail;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.78, 0.92), fresnel * 0.22 * uWaterDetail);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.86, 0.88), foam * 0.19 * uWaterDetail);
+  diffuseColor.rgb += vec3(0.22, 0.34, 0.40) * glint * 0.38 * uWaterDetail;
 }`
       )
       .replace(
@@ -3155,20 +3128,31 @@ if (uOcclEnabled > 0.5) {
     applyQualityToSingleMat(mat, currentQuality);
   };
 
+  const activeColorMaps = new Set<THREE.Texture>();
+  for (const m of materials) {
+    if (m instanceof THREE.MeshStandardMaterial && m.map) {
+      activeColorMaps.add(m.map);
+    }
+  }
+
   const applyQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
     const aniso = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, maxAniso) : maxAniso;
     const maxTexSize = quality === 'low' ? 128 : quality === 'medium' ? 256 : 512;
-    for (let i = 0; i < textures.length; i++) {
-      applyTextureMaxSize(textures[i], maxTexSize);
-      if (textures[i].anisotropy !== aniso) {
-        textures[i].anisotropy = aniso;
-        textures[i].needsUpdate = true;
-      }
-    }
     for (const m of materials) {
       if (m instanceof THREE.MeshStandardMaterial) {
         applyQualityToSingleMat(m, quality);
+      }
+    }
+    for (let i = 0; i < textures.length; i++) {
+      const tex = textures[i];
+      if (quality === 'low' && !activeColorMaps.has(tex)) {
+        continue;
+      }
+      applyTextureMaxSize(tex, maxTexSize);
+      if (tex.anisotropy !== aniso) {
+        tex.anisotropy = aniso;
+        tex.needsUpdate = true;
       }
     }
     const targetClearcoat =

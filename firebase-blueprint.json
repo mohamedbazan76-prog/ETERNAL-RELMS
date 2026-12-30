@@ -407,13 +407,27 @@
         "type": "object",
         "properties": {
           "accountId": { "type": "string" },
+          "firebaseUid": { "type": "string" },
+          "canonicalAccountId": { "type": "string" },
           "active": { "type": "boolean" },
           "expiresAtMs": { "type": "integer" },
-          "updatedAtMs": { "type": "integer" }
+          "updatedAtMs": { "type": "integer" },
+          "activatedAtMs": { "type": "integer" },
+          "approvedAtMs": { "type": "integer" },
+          "approvedBy": { "type": "string" },
+          "grantedBy": { "type": "string" },
+          "renewalStatus": { "type": "string", "enum": ["one_time", "active", "expired", "revoked"] },
+          "planId": { "type": "string" },
+          "planName": { "type": "string" },
+          "durationDays": { "type": "integer" },
+          "orderId": { "type": "string" },
+          "paymentReference": { "type": "string" },
+          "lastTransactionId": { "type": "string" },
+          "syncVersion": { "type": "integer" }
         },
-        "required": ["accountId", "active", "expiresAtMs", "updatedAtMs"]
+        "required": ["accountId", "firebaseUid", "active", "expiresAtMs", "updatedAtMs", "renewalStatus", "syncVersion"]
       },
-      "description": "Server-authoritative 30-day Premium status flags; readable only by owner, written only by server/admin."
+      "description": "Authoritative 30-day Premium entitlements keyed by Firebase UID; readable only by owner or verified admin, writable only by verified admin, deletion disabled."
     },
     "/payment_orders/{orderId}": {
       "schema": {
@@ -421,15 +435,31 @@
         "properties": {
           "id": { "type": "string" },
           "accountId": { "type": "string" },
+          "canonicalAccountId": { "type": "string" },
+          "firebaseUid": { "type": "string" },
+          "accountEmail": { "type": "string" },
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
           "provider": { "type": "string", "enum": ["paymob_instapay", "manual_instapay", "admin_grant"] },
           "amountEgp": { "type": "number" },
           "currency": { "type": "string", "enum": ["EGP"] },
+          "daysGranted": { "type": "integer" },
           "status": { "type": "string", "enum": ["pending", "paid", "rejected", "failed", "refunded"] },
-          "createdAtMs": { "type": "integer" }
+          "referenceNumber": { "type": "string" },
+          "proofNote": { "type": "string" },
+          "adminNote": { "type": "string" },
+          "decidedBy": { "type": "string" },
+          "approvedBy": { "type": "string" },
+          "approvedAtMs": { "type": "integer" },
+          "paidAtMs": { "type": "integer" },
+          "grantedTransactionId": { "type": "string" },
+          "premiumExpiresAtMs": { "type": "integer" },
+          "createdAtMs": { "type": "integer" },
+          "updatedAtMs": { "type": "integer" }
         },
-        "required": ["id", "accountId", "provider", "amountEgp", "currency", "status", "createdAtMs"]
+        "required": ["id", "accountId", "firebaseUid", "provider", "amountEgp", "currency", "daysGranted", "status", "createdAtMs", "updatedAtMs"]
       },
-      "description": "Server-authoritative Premium payment orders; owner read-only, client writes denied."
+      "description": "Premium payment orders; signed-in owner may create pending orders only, only verified admin may atomically approve/reject with entitlement write, deletion disabled."
     },
     "/payment_transactions/{txId}": {
       "schema": {
@@ -438,14 +468,19 @@
           "id": { "type": "string" },
           "orderId": { "type": "string" },
           "accountId": { "type": "string" },
+          "canonicalAccountId": { "type": "string" },
+          "firebaseUid": { "type": "string" },
+          "provider": { "type": "string" },
           "externalTxId": { "type": "string" },
           "amountEgp": { "type": "number" },
+          "currency": { "type": "string", "enum": ["EGP"] },
           "daysGranted": { "type": "integer" },
+          "premiumExpiresAtMs": { "type": "integer" },
           "createdAtMs": { "type": "integer" }
         },
-        "required": ["id", "orderId", "accountId", "externalTxId", "amountEgp", "daysGranted", "createdAtMs"]
+        "required": ["id", "orderId", "accountId", "firebaseUid", "externalTxId", "amountEgp", "currency", "daysGranted", "premiumExpiresAtMs", "createdAtMs"]
       },
-      "description": "Immutable verified payment ledger; owner read-only, client writes denied."
+      "description": "Immutable verified payment ledger; readable by owner or verified admin, creatable only by verified admin alongside a paid order, updates and deletion disabled."
     },
     "/market_listings/{listingId}": {
       "schema": {

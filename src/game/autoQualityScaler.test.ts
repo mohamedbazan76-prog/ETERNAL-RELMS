@@ -8,6 +8,7 @@ import {
   createAutoQualityScalerState,
   isWeakOrMobileDevice,
   stepAutoQualityScaler,
+  stepFrameTimeEma,
 } from './autoQualityScaler';
 
 test('caps pixelRatio at 1.25 on mobile and weak devices while respecting profile caps on desktop', () => {
@@ -110,3 +111,16 @@ test('FPS auto quality scaler switches to Low graphics after sustained FPS < 40 
     assert.equal(dec.action, 'none');
   }
 });
+
+test('stepFrameTimeEma tracks slow frames cleanly up to 4500ms while ignoring long tab switches', () => {
+  let ema = 16.6;
+  for (let i = 0; i < 6; i++) {
+    ema = stepFrameTimeEma(ema, 1200);
+  }
+  assert.ok(ema > 900, `Expected slow-frame EMA to climb past 900ms, got ${ema}`);
+  const afterTabSwitch = stepFrameTimeEma(ema, 12000);
+  assert.equal(afterTabSwitch, ema);
+  const afterZero = stepFrameTimeEma(ema, 0);
+  assert.equal(afterZero, ema);
+});
+

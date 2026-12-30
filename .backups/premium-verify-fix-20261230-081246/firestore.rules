@@ -1,0 +1,457 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Easy-to-tune progression & wealth per-write caps
+    // Normal saves fire every 20s; these limits leave generous headroom for
+    // bank withdrawals, trades, quests, and offline catch-up while blocking cheats.
+    // -------------------------------------------------------------------------
+    function maxLevelGainPerWrite() { return 10; }
+    function maxXpGainPerWrite() { return 50000; }
+    function maxGoldGainPerWrite() { return 250000; }
+    function maxBankGoldGainPerWrite() { return 250000; }
+
+    // Caps applied when creating a new character document in Firestore
+    function maxCreateLevel() { return 100; }
+    function maxCreateXp() { return 500000; }
+    function maxCreateGold() { return 250000; }
+    function maxCreateBankGold() { return 250000; }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    // Enterprise-safe path ID check without regex matching
+    function isValidCharacterDocId(characterId) {
+      return characterId == request.auth.uid
+        || (characterId is string && characterId.size() >= 4 && characterId.size() <= 128);
+    }
+
+    function allowedCharacterKeys() {
+      return [
+        'ownerUid',
+        'name',
+        'vocation',
+        'level',
+        'xp',
+        'hp',
+        'maxHp',
+        'mp',
+        'maxMp',
+        'soul',
+        'maxSoul',
+        'feedSeconds',
+        'gold',
+        'bankGold',
+        'blessings',
+        'skills',
+        'equipment',
+        'ammoCount',
+        'backpack',
+        'depot',
+        'quests',
+        'zone',
+        'posX',
+        'posZ',
+        'floor',
+        'guildId',
+        'appearance',
+        'dailyStreak',
+        'lastDailyClaimDate',
+        'runeMigrationVersion',
+        'runeCompensationNotice',
+        'itemCleanupNotice',
+        'itemCleanupVersion',
+        'skull',
+        'skullUntil',
+        'unjustifiedKills',
+        'saveSeq',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function isValidInventorySlot(slot) {
+      return slot is map
+        && slot.keys().hasAll(['uid', 'itemId', 'qty'])
+        && slot.keys().hasOnly(['uid', 'itemId', 'qty'])
+        && slot.uid is string
+        && slot.uid.size() >= 1
+        && slot.uid.size() <= 64
+        && slot.itemId is string
+        && slot.itemId.size() >= 1
+        && slot.itemId.size() <= 64
+        && slot.qty is number
+        && slot.qty >= 1
+        && slot.qty <= 100;
+    }
+
+    function isValidItemContainer(container, maxSlots) {
+      return container is list
+        && container.size() <= maxSlots
+        && (container.size() == 0 || isValidInventorySlot(container[0]));
+    }
+
+    function isValidCharacterPayload(data) {
+      return data.get('ownerUid', '') is string
+        && data.get('ownerUid', '').size() >= 1
+        && data.get('ownerUid', '').size() <= 128
+        && data.get('name', 'Adventurer') is string
+        && data.get('name', 'Adventurer').size() >= 1
+        && data.get('name', 'Adventurer').size() <= 24
+        && data.get('vocation', 'knight') in ['knight', 'sorcerer', 'druid', 'paladin']
+        && data.get('zone', 'eldoria') in [
+          'eldoria',
+          'eldoria_harbor',
+          'greenwood',
+          'ruins',
+          'dark_cave',
+          'frostpeak',
+          'venom_marsh',
+          'catacombs',
+          'infernal_abyss',
+          'port_solis',
+          'solis_shores',
+          'solis_cove',
+          'solis_abyss',
+          'aetherport',
+          'darkwood_forest',
+          'north_desert',
+          'egypt',
+          'underworld_caves',
+          'frozen_harbor',
+          'glacial_ridge',
+          'frostwood_forest',
+          'frozen_citadel_ruins',
+          'rimepeak_caverns',
+          'frost_sanctum'
+        ]
+        && data.get('level', 1) is number
+        && data.get('level', 1) >= 1
+        && data.get('level', 1) <= 500
+        && data.get('xp', 0) is number
+        && data.get('xp', 0) >= 0
+        && data.get('xp', 0) <= 999999999
+        && data.get('hp', 0) is number
+        && data.get('hp', 0) >= 0
+        && data.get('hp', 0) <= 100000
+        && data.get('maxHp', 150) is number
+        && data.get('maxHp', 150) >= 50
+        && data.get('maxHp', 150) <= 100000
+        && data.get('mp', 0) is number
+        && data.get('mp', 0) >= 0
+        && data.get('mp', 0) <= 100000
+        && data.get('maxMp', 60) is number
+        && data.get('maxMp', 60) >= 20
+        && data.get('maxMp', 60) <= 100000
+        && data.get('soul', 100) is number
+        && data.get('soul', 100) >= 0
+        && data.get('soul', 100) <= 200
+        && data.get('maxSoul', 100) is number
+        && data.get('maxSoul', 100) >= 100
+        && data.get('maxSoul', 100) <= 200
+        && data.get('gold', 0) is number
+        && data.get('gold', 0) >= 0
+        && data.get('gold', 0) <= 999999999
+        && data.get('bankGold', 0) is number
+        && data.get('bankGold', 0) >= 0
+        && data.get('bankGold', 0) <= 999999999
+        && data.get('blessings', 0) is number
+        && data.get('blessings', 0) >= 0
+        && data.get('blessings', 0) <= 5
+        && data.get('ammoCount', 0) is number
+        && data.get('ammoCount', 0) >= 0
+        && data.get('ammoCount', 0) <= 100
+        && isValidItemContainer(data.get('backpack', []), 24)
+        && isValidItemContainer(data.get('depot', []), 40)
+        && data.get('floor', 0) is number
+        && data.get('floor', 0) >= -5
+        && data.get('floor', 0) <= 0
+        && data.get('feedSeconds', 300) is number
+        && data.get('feedSeconds', 300) >= 0
+        && data.get('feedSeconds', 300) <= 1800
+        && data.get('saveSeq', 1) is number
+        && data.get('saveSeq', 1) >= 1
+        && data.get('saveSeq', 1) <= 999999999;
+    }
+
+    function hasVerifiedEmail() {
+      return request.auth.token.keys().hasAll(['email', 'email_verified'])
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(data) {
+      return data.get('ownerUid', '') == request.auth.uid
+        || (hasVerifiedEmail() && data.get('ownerUid', '') == request.auth.token.email);
+    }
+
+    // Characters Collection: strict owner-only access, no unknown fields,
+    // monotonic saveSeq, bounded containers/stacks, and bounded progression/wealth per write.
+    match /characters/{characterId} {
+      allow get: if isSignedIn()
+        && isValidCharacterDocId(characterId)
+        && (resource == null || characterId == request.auth.uid || resource.data.get('ownerUid', '') == request.auth.uid || isOwner(existing()));
+
+      allow list: if isSignedIn()
+        && (resource.data.get('ownerUid', '') == request.auth.uid || isOwner(existing()));
+
+      allow create: if isSignedIn()
+        && isValidCharacterDocId(characterId)
+        && incoming().keys().hasAll(['ownerUid', 'name', 'vocation', 'level', 'xp', 'gold', 'saveSeq'])
+        && incoming().keys().hasOnly(allowedCharacterKeys())
+        && (incoming().get('ownerUid', '') == request.auth.uid || characterId == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
+        && isValidCharacterPayload(incoming())
+        && incoming().level <= maxCreateLevel()
+        && incoming().xp <= maxCreateXp()
+        && incoming().gold <= maxCreateGold()
+        && incoming().get('bankGold', 0) <= maxCreateBankGold();
+
+      allow update: if isSignedIn()
+        && isValidCharacterDocId(characterId)
+        && (characterId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || isOwner(existing()) || !('ownerUid' in existing()) || existing().get('ownerUid', '') == '')
+        && (incoming().get('ownerUid', '') == request.auth.uid || characterId == request.auth.uid || (hasVerifiedEmail() && incoming().get('ownerUid', '') == request.auth.token.email))
+        && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid || existing().get('ownerUid', '') == '' || incoming().ownerUid == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(allowedCharacterKeys())
+        && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          'skull',
+          'skullUntil',
+          'unjustifiedKills',
+          'itemCleanupNotice',
+          'itemCleanupVersion'
+        ])
+        && isValidCharacterPayload(incoming())
+        && (!('saveSeq' in existing()) || !(existing().saveSeq is number) || incoming().saveSeq >= existing().saveSeq)
+        && incoming().level <= existing().get('level', 1) + maxLevelGainPerWrite()
+        && incoming().xp <= existing().get('xp', 0) + maxXpGainPerWrite()
+        && incoming().gold <= existing().get('gold', 0) + maxGoldGainPerWrite()
+        && incoming().get('bankGold', 0) <= existing().get('bankGold', 0) + maxBankGoldGainPerWrite();
+
+      // Immutable player data protection: never allow permanent client deletion of character documents
+      allow delete: if false;
+
+      match /snapshots/{snapshotId} {
+        allow get, list: if isSignedIn()
+          && exists(/databases/$(database)/documents/characters/$(characterId))
+          && (
+            characterId == request.auth.uid
+            || get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.uid
+            || (hasVerifiedEmail() && get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.token.email)
+          );
+        allow create, update: if isSignedIn()
+          && snapshotId is string && snapshotId.size() >= 1 && snapshotId.size() <= 128
+          && exists(/databases/$(database)/documents/characters/$(characterId))
+          && (
+            characterId == request.auth.uid
+            || get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.uid
+            || (hasVerifiedEmail() && get(/databases/$(database)/documents/characters/$(characterId)).data.get('ownerUid', '') == request.auth.token.email)
+          );
+        allow delete: if false;
+      }
+    }
+
+    function isValidAccountDocId(accountId) {
+      return accountId == request.auth.uid
+        && accountId is string
+        && accountId.size() >= 1
+        && accountId.size() <= 128;
+    }
+
+    function allowedAccountKeys() {
+      return [
+        'uid',
+        'email',
+        'displayName',
+        'emailVerified',
+        'providerId',
+        'characterIds',
+        'createdAt',
+        'updatedAt',
+        'lastLoginAt'
+      ];
+    }
+
+    function isValidAccountPayload(data) {
+      return data.get('uid', '') == request.auth.uid
+        && data.get('email', '') is string
+        && data.get('email', '').size() <= 160
+        && data.get('displayName', '') is string
+        && data.get('displayName', '').size() <= 64
+        && data.get('emailVerified', false) is bool
+        && data.get('providerId', '') is string
+        && data.get('providerId', '').size() <= 64
+        && data.get('characterIds', []) is list
+        && data.get('characterIds', []).size() <= 24
+        && (
+          data.get('characterIds', []).size() == 0
+          || (
+            data.get('characterIds', [])[0] is string
+            && data.get('characterIds', [])[0].size() >= 1
+            && data.get('characterIds', [])[0].size() <= 128
+          )
+        );
+    }
+
+    // Accounts Collection: permanently preserves both verified and unverified accounts;
+    // characterIds can only grow (never shrink/wipe) and accounts can never be deleted.
+    match /accounts/{accountId} {
+      allow get: if isSignedIn() && isValidAccountDocId(accountId);
+
+      allow list: if isSignedIn() && existing().get('uid', '') == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidAccountDocId(accountId)
+        && incoming().keys().hasAll(['uid', 'characterIds'])
+        && incoming().keys().hasOnly(allowedAccountKeys())
+        && isValidAccountPayload(incoming());
+
+      allow update: if isSignedIn()
+        && isValidAccountDocId(accountId)
+        && existing().get('uid', request.auth.uid) == request.auth.uid
+        && incoming().get('uid', '') == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(allowedAccountKeys())
+        && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
+        && isValidAccountPayload(incoming())
+        && incoming().get('characterIds', []).hasAll(existing().get('characterIds', []));
+
+      allow delete: if false;
+    }
+
+    // Guilds Collection: discoverable by signed-in players, managed by leader
+    match /guilds/{guildId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && existing().get('memberCount', 1) >= 1;
+      allow create: if isSignedIn()
+        && incoming().keys().hasAll([
+          'name', 'tag', 'description', 'leaderUid', 'leaderName', 'memberCount', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'name', 'tag', 'description', 'leaderUid', 'leaderName', 'memberCount', 'createdAt', 'updatedAt'
+        ])
+        && incoming().name is string && incoming().name.size() >= 3 && incoming().name.size() <= 32
+        && incoming().tag is string && incoming().tag.size() >= 2 && incoming().tag.size() <= 5
+        && incoming().description is string && incoming().description.size() <= 200
+        && incoming().leaderUid == request.auth.uid
+        && incoming().leaderName is string && incoming().leaderName.size() >= 2 && incoming().leaderName.size() <= 24
+        && incoming().memberCount == 1;
+      allow update: if isSignedIn()
+        && incoming().get('leaderUid', '') == existing().get('leaderUid', '')
+        && (!('createdAt' in existing()) || !('createdAt' in incoming().diff(existing()).affectedKeys()))
+        && (
+          existing().get('leaderUid', '') == request.auth.uid
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+            && (
+              (incoming().get('memberCount', 0) == existing().get('memberCount', 0) + 1
+                && existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)))
+              || (incoming().get('memberCount', 0) == existing().get('memberCount', 0) - 1
+                && !existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)))
+            )
+          )
+        );
+      allow delete: if isSignedIn()
+        && existing().get('leaderUid', '') == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get, list: if isSignedIn()
+          && exists(/databases/$(database)/documents/guilds/$(guildId));
+        allow create: if isSignedIn()
+          && memberUid == request.auth.uid
+          && incoming().keys().hasAll(['uid', 'characterName', 'vocation', 'level', 'rank', 'joinedAt'])
+          && incoming().keys().hasOnly(['uid', 'characterName', 'vocation', 'level', 'rank', 'joinedAt'])
+          && incoming().uid == request.auth.uid
+          && incoming().characterName is string && incoming().characterName.size() >= 2 && incoming().characterName.size() <= 24
+          && incoming().vocation in ['knight', 'sorcerer', 'druid', 'paladin']
+          && incoming().level is number && incoming().level >= 1 && incoming().level <= 500
+          && existsAfter(/databases/$(database)/documents/guilds/$(guildId))
+          && (
+            incoming().rank == 'member'
+            || (
+              incoming().rank == 'leader'
+              && getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.leaderUid == request.auth.uid
+            )
+          );
+        allow update: if isSignedIn()
+          && exists(/databases/$(database)/documents/guilds/$(guildId))
+          && incoming().get('uid', '') == existing().get('uid', '')
+          && (!('joinedAt' in existing()) || !('joinedAt' in incoming().diff(existing()).affectedKeys()))
+          && (
+            memberUid == request.auth.uid
+            || get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderUid == request.auth.uid
+          );
+        allow delete: if isSignedIn()
+          && exists(/databases/$(database)/documents/guilds/$(guildId))
+          && (
+            memberUid == request.auth.uid
+            || get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderUid == request.auth.uid
+          );
+      }
+    }
+
+    // Purchasable Houses (Eldoria & Frozen Harbor Town): publicly readable by signed-in players, editable only by owner
+    match /houses/{houseId} {
+      allow get, list: if isSignedIn();
+      allow create, delete: if false;
+      allow update: if isSignedIn()
+        && existing().get('ownerAccountId', '') == request.auth.uid
+        && incoming().get('ownerAccountId', '') == existing().get('ownerAccountId', '')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['furniture', 'visitorAccessMode', 'allowedVisitorNames', 'updatedAtMs'])
+        && incoming().get('furniture', []) is list
+        && incoming().get('furniture', []).size() <= 34
+        && incoming().get('visitorAccessMode', 'private') in ['private', 'friends', 'public']
+        && incoming().get('allowedVisitorNames', []) is list
+        && incoming().get('allowedVisitorNames', []).size() <= 20;
+    }
+
+    // Server-authoritative Premium flags: readable only by owning user; client writes strictly denied
+    match /premium_accounts/{accountId} {
+      allow get: if isSignedIn() && accountId == request.auth.uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Payment orders & transactions: strictly server-written, readable only by owning user
+    match /payment_orders/{orderId} {
+      allow get: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow list: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /payment_transactions/{txId} {
+      allow get: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow list: if isSignedIn() && existing().get('accountId', '') == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Market Board, Arena Ratings, Guild Banks: server-authoritative writes only
+    match /market_listings/{listingId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    match /arena_ratings/{accountId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    match /guild_banks/{guildId} {
+      allow get: if isSignedIn()
+        && exists(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid));
+      allow list, create, update, delete: if false;
+    }
+  }
+}

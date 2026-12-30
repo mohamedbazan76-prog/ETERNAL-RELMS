@@ -98,7 +98,7 @@ export const GameClockHud: React.FC<GameClockHudProps> = React.memo(
         className={!layout.visible ? 'opacity-45' : ''}
       >
         <div
-          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 shadow-lg backdrop-blur-sm select-none ${accent.border} ${accent.bg}`}
+          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 shadow-lg select-none ${accent.border} ${accent.bg}`}
           style={{ transform: `scale(${scale})`, transformOrigin: 'top left' }}
           title={
             isUnderground

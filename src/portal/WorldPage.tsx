@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { MONSTER_TEMPLATES, ZONES, type ZoneId } from '../shared/gameData';
 import { isIceContinentZone } from '../shared/iceContinent';
+import { isFiveCitiesZone } from '../shared/premiumWorldExpansion';
 import {
   FLOOR_IDS,
   GRID_HEIGHT,
@@ -1012,15 +1013,7 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                 className="rounded-xl border border-slate-800 bg-[#0e131d] p-5 space-y-2 flex flex-col justify-between"
               >
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="font-display text-lg font-bold text-[#fff7e6] truncate">{z.name}</h3>
-                      {isIceContinentZone(z.id) && (
-                        <span className="shrink-0 rounded border border-sky-400/50 bg-sky-950/70 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
-                          30d Premium
-                        </span>
-                      )}
-                    </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-mono-num text-[#cbbda4] shrink-0">
                       {z.safeZone ? (
                         <>
@@ -1034,7 +1027,13 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                         </>
                       )}
                     </span>
+                    {(isIceContinentZone(z.id) || isFiveCitiesZone(z.id)) && (
+                      <span className="shrink-0 rounded border border-sky-400/50 bg-sky-950/70 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                        30d Premium
+                      </span>
+                    )}
                   </div>
+                  <h3 className="font-display text-lg font-bold text-[#fff7e6] leading-snug">{z.name}</h3>
                   <p className="text-sm text-[#b9b2a4]">{z.subtitle}</p>
                 </div>
                 <div className="pt-2 flex items-center justify-between text-xs text-slate-400">

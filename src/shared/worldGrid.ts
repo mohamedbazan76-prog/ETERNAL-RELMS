@@ -30,19 +30,30 @@ import {
   ICE_TREASURE_CHESTS,
   isFrozenHarborSafeZone,
 } from './iceContinent.ts';
+import {
+  applyFiveCitiesSurface,
+  applyFiveCitiesUnderground,
+  FIVE_CITIES_LANDMARKS,
+  FIVE_CITIES_NPCS,
+  FIVE_CITIES_SECRET_PASSAGES,
+  FIVE_CITIES_SIGNPOSTS,
+  FIVE_CITIES_TREASURE_CHESTS,
+  getFiveCityAtWorld,
+  isFiveCitiesSafeZone,
+} from './premiumWorldExpansion.ts';
 
 // Legacy square reference kept for backwards compatibility with older callers
 export const GRID_HALF = 52;
 export const GRID_SIZE = GRID_HALF * 2;
 
-// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt + Ironfist Giant Camp + Premium Ice Continent
+// Expanded rectangular world grid covering Eldoria + West Harbor + Azure Sea + Port Solis + Aetherport + Darkwood Forest + North Desert & Egypt + Ironfist Giant Camp + Premium Ice Continent + Five Premium Cities (Aurelion, Sylvaris, Azrakar, Frosthaven, Dreadmoor)
 export const GRID_MIN_TX = -68; // -136m
-export const GRID_MAX_TX = 495; // +992m (expanded east past Glacial Strait for the Premium Ice Continent)
+export const GRID_MAX_TX = 755; // +1512m (expanded east for Five Premium Cities — zero shift to existing coordinates)
 export const GRID_MIN_TZ = -280; // -560m (expands NORTH for North Desert & Egypt)
 export const GRID_MAX_TZ = 55;  // +112m
 export const LEGACY_MIN_TZ = -56; // Original northern boundary preserved for existing zones & PRNG trees
 export const LEGACY_GRID_HEIGHT = GRID_MAX_TZ - LEGACY_MIN_TZ + 1; // 112 tiles (224m)
-export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 564 tiles (1128m)
+export const GRID_WIDTH = GRID_MAX_TX - GRID_MIN_TX + 1;  // 824 tiles (1648m)
 export const GRID_HEIGHT = GRID_MAX_TZ - GRID_MIN_TZ + 1; // 336 tiles (672m)
 
 export const WORLD_MIN_X = GRID_MIN_TX * TILE_SIZE;
@@ -1114,6 +1125,14 @@ function buildSurfaceFloor() {
     carveCorridor,
     buildWalledRoom,
   });
+
+  // 19. FIVE PREMIUM CITIES & MASSIVE WORLD EXPANSION (Aurelion, Sylvaris, Azrakar, Frosthaven, Dreadmoor)
+  applyFiveCitiesSurface({
+    setTile,
+    fillRect,
+    carveCorridor,
+    buildWalledRoom,
+  });
 }
 
 function buildUndergroundFloors() {
@@ -2157,6 +2176,16 @@ function buildAdditiveCaveExpansions() {
     carveCorridor,
     addStairLink,
   });
+
+  // =========================================================================
+  // 16. FIVE PREMIUM CITIES — CRYPT, ROOT, TOMB, GLACIER & DREAD DUNGEONS (-1..-3)
+  // =========================================================================
+  applyFiveCitiesUnderground({
+    setTileOn,
+    fillRectOn,
+    carveCorridor,
+    addStairLink,
+  });
 }
 
 function buildGrid() {
@@ -2431,6 +2460,8 @@ export const WORLD_LANDMARKS: WorldLandmark[] = [
   ...IRONFIST_LANDMARKS,
   // Premium Ice Continent (8 unique surface & underground landmarks)
   ...ICE_LANDMARKS,
+  // Five Premium Cities (Aurelion, Sylvaris, Azrakar, Frosthaven, Dreadmoor)
+  ...FIVE_CITIES_LANDMARKS,
 ];
 
 export const WORLD_NPCS: WorldNpcMarker[] = [
@@ -2495,6 +2526,8 @@ export const WORLD_NPCS: WorldNpcMarker[] = [
   ...IRONFIST_NPCS,
   // Frozen Harbor Town Safe-Zone NPCs (Premium Ice Continent Hub)
   ...ICE_NPCS,
+  // Five Premium Cities Safe-Zone NPCs
+  ...FIVE_CITIES_NPCS,
 ];
 
 export interface WorldSignpost {
@@ -2610,6 +2643,7 @@ export const WORLD_SIGNPOSTS: WorldSignpost[] = [
     body: 'Welcome traveler! Protection Zone ahead: Temple of the Sun, Royal Palace, Depot, Bank, Market, Shops, and Nile Harbor.',
   },
   ...ICE_SIGNPOSTS,
+  ...FIVE_CITIES_SIGNPOSTS,
 ];
 
 export const WORLD_DIG_SPOTS: WorldDigSpot[] = [
@@ -2766,6 +2800,8 @@ export const WORLD_SECRET_PASSAGES: WorldSecretPassage[] = [
   ...IRONFIST_SECRET_PASSAGES,
   // Premium Ice Continent Crystal Secret Wall
   ...ICE_SECRET_PASSAGES,
+  // Five Premium Cities Secret Passages
+  ...FIVE_CITIES_SECRET_PASSAGES,
 ];
 
 export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
@@ -3181,6 +3217,8 @@ export const WORLD_TREASURE_CHESTS: WorldTreasureChest[] = [
   ...IRONFIST_TREASURE_CHESTS,
   // Premium Ice Continent Treasure Chests (4 chests)
   ...ICE_TREASURE_CHESTS,
+  // Five Premium Cities Treasure Chests (10 chests)
+  ...FIVE_CITIES_TREASURE_CHESTS,
 ];
 
 // Stage 3: Authoritative Cave Traps (Spike Plates & Poison Dart Vents on Floors -1..-3)
@@ -3293,6 +3331,8 @@ export function isInCitySafeZone(x: number, z: number, floor: FloorId = 0): bool
   if (x >= 112 && x <= 136 && z >= -248 && z <= -232) return true;
   // Premium Ice Continent: Frozen Harbor Town Safe Hub
   if (isFrozenHarborSafeZone(x, z, floor)) return true;
+  // Five Premium Cities Safe Hubs & Piers
+  if (isFiveCitiesSafeZone(x, z, floor)) return true;
   return false;
 }
 
@@ -3303,6 +3343,11 @@ export function getLandmarkAt(x: number, z: number, floor: FloorId = 0): string 
   const f = normalizeFloor(floor);
   const cell = getTileAtWorld(x, z, f);
   if (cell.landmark) return f < 0 ? `${cell.landmark} (Floor ${f})` : cell.landmark;
+  const fiveCity = getFiveCityAtWorld(x, z);
+  if (fiveCity) {
+    if (f < 0) return `${fiveCity.name} Depths (Floor ${f})`;
+    return isFiveCitiesSafeZone(x, z, 0) ? `${fiveCity.name} — ${fiveCity.title}` : `${fiveCity.name} Outer Realms`;
+  }
   if (f < 0 && x >= 706) return `Rimepeak Caverns (Floor ${f})`;
   if (f < 0) return `Subterranean Caverns (Floor ${f})`;
   if (x >= 706 && z > -114) {

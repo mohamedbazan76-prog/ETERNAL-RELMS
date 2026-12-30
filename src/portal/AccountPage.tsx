@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Crown,
   KeyRound,
   LogOut,
   MailCheck,
@@ -23,6 +24,7 @@ import {
 import { getVocationDisplayName } from '../shared/portalCatalog';
 import { getBreadcrumbTrail } from '../shared/portalShowcase';
 import type { AccountCharacterSummary, PublicAccount } from '../shared/portalTypes';
+import type { PremiumStatusSnapshot } from '../shared/housingPremium';
 import { portalApi } from '../services/portalApi';
 import { auth, saveCharacterToFirestore, syncAccountProfileInFirestore } from '../services/firebase';
 import { PageBannerHeader, VocationGlyph, formatDateTime, formatShortDate } from './portalHelpers';
@@ -56,6 +58,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [pendingInvites, setPendingInvites] = useState<
     { guildId: string; guildName: string; guildTag: string; charId: string; charName: string; invitedBy: string }[]
   >([]);
+  const [premiumStatus, setPremiumStatus] = useState<PremiumStatusSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +77,12 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       .getAccountMe()
       .then((res) => {
         if (active) setPendingInvites(res.pendingInvites || []);
+      })
+      .catch(() => {});
+    portalApi
+      .getPremiumStatus()
+      .then((res) => {
+        if (active) setPremiumStatus(res);
       })
       .catch(() => {});
     return () => {
@@ -358,6 +367,57 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               {account.lastLoginIp ? ` (${account.lastLoginIp})` : ''}
             </div>
           </div>
+        </div>
+
+        {/* Premium Membership Sync Status Card */}
+        <div className="rounded-xl border border-[#c5a059]/35 bg-[#111722] p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+              premiumStatus?.active
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-slate-700 bg-slate-900 text-slate-400'
+            }`}>
+              <Crown className="h-5 w-5" />
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
+                <span>
+                  {premiumStatus?.active
+                    ? `Premium Active · ${premiumStatus.daysRemaining}d remaining`
+                    : premiumStatus?.status === 'expired'
+                    ? 'Premium Expired'
+                    : premiumStatus?.status === 'revoked'
+                    ? 'Premium Revoked'
+                    : 'Free Account'}
+                </span>
+                {premiumStatus && (
+                  <span className={`text-[10px] font-bold uppercase ${
+                    premiumStatus.syncStatus === 'failed'
+                      ? 'text-rose-400'
+                      : premiumStatus.syncStatus === 'pending'
+                      ? 'text-amber-300'
+                      : 'text-cyan-300'
+                  }`}>
+                    · Sync: {premiumStatus.syncStatus === 'failed' ? 'Failed' : premiumStatus.syncStatus === 'pending' ? 'Pending' : 'Synced'}
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-slate-400">
+                {premiumStatus?.active
+                  ? `Expires ${formatDateTime(premiumStatus.expiresAtMs)} · Shared automatically across all characters on this account.`
+                  : premiumStatus?.status === 'expired' && premiumStatus.expiresAtMs > 0
+                  ? `Expired on ${formatDateTime(premiumStatus.expiresAtMs)}. Renew in the Premium Store to regain Ice Continent & Frozen Harbor access.`
+                  : 'Upgrade in the Premium Store to unlock the Ice Continent & Frozen Harbor housing district.'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/store')}
+            className="min-h-[38px] rounded-lg border border-[#c5a059]/50 bg-[#b8914c]/20 px-4 text-xs font-bold text-[#f6d365] hover:bg-[#b8914c]/30"
+          >
+            {premiumStatus?.active ? 'Extend / Manage Premium' : 'Open Premium Store'}
+          </button>
         </div>
 
         {/* Pending Guild Invitations */}

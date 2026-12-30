@@ -6,6 +6,14 @@ import {
   validateBackupTargetCompatibility,
   type EnvironmentIdentity,
 } from './envIdentity.ts';
+import { computeManifestTotalSha256 } from './safePersistence.ts';
+
+export type CloudBackupOperationalStatus =
+  | 'QUEUED'
+  | 'UPLOADING'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'RESTORE_TESTED';
 
 export interface CloudBackupFileEntry {
   name: string;
@@ -16,6 +24,7 @@ export interface CloudBackupFileEntry {
 export interface CloudBackupManifest {
   version: number;
   schemaVersion?: number;
+  backupId?: string;
   createdAt: number;
   isoTimestamp: string;
   label: string;
@@ -26,6 +35,7 @@ export interface CloudBackupManifest {
   nodeEnv: string;
   accountsCount: number;
   sessionsCount: number;
+  totalSha256?: string;
   files: CloudBackupFileEntry[];
 }
 
@@ -189,26 +199,58 @@ export class CloudBackupService {
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
       const tmp = `${this.queueFile}.tmp`;
-      fs.writeFileSync(
-        tmp,
-        JSON.stringify(
-          {
-            version: 1,
-            updatedAt: Date.now(),
-            lastSuccessfulCloudBackupAt: this.lastSuccessfulCloudBackupAt,
-            lastVerifiedCloudBackupChecksum: this.lastVerifiedCloudBackupChecksum,
-            lastSuccessfulRestoreTestAt: this.lastSuccessfulRestoreTestAt,
-            pendingUploads: this.pendingUploads,
-          },
-          null,
-          2
-        ),
-        'utf8'
+      const serialized = JSON.stringify(
+        {
+          version: 1,
+          updatedAt: Date.now(),
+          lastSuccessfulCloudBackupAt: this.lastSuccessfulCloudBackupAt,
+          lastVerifiedCloudBackupChecksum: this.lastVerifiedCloudBackupChecksum,
+          lastSuccessfulRestoreTestAt: this.lastSuccessfulRestoreTestAt,
+          pendingUploads: this.pendingUploads,
+        },
+        null,
+        2
       );
+      const expectedBytes = Buffer.byteLength(serialized, 'utf8');
+      fs.writeFileSync(tmp, serialized, 'utf8');
+      if (fs.statSync(tmp).size !== expectedBytes) {
+        fs.unlinkSync(tmp);
+        return;
+      }
       fs.renameSync(tmp, this.queueFile);
     } catch {
       // non-fatal
     }
+  }
+
+  public getOperationalStatus(): CloudBackupOperationalStatus {
+    const identity = this.getIdentity();
+    if (this.uploading) {
+      return 'UPLOADING';
+    }
+    if (
+      this.lastCloudStatus === 'access_denied' ||
+      this.lastCloudStatus === 'error' ||
+      this.lastCloudStatus === 'pending_retry' ||
+      this.pendingUploads.some((p) => p.attempts > 0 && Boolean(p.lastError))
+    ) {
+      return 'FAILED';
+    }
+    if (
+      this.lastSuccessfulRestoreTestAt &&
+      (!this.lastSuccessfulCloudBackupAt || this.lastSuccessfulRestoreTestAt >= this.lastSuccessfulCloudBackupAt) &&
+      this.pendingUploads.length === 0 &&
+      !this.lastCloudError
+    ) {
+      return 'RESTORE_TESTED';
+    }
+    if (!identity.cloudBackupBucket || !this.lastSuccessfulCloudBackupAt || !this.lastVerifiedCloudBackupChecksum) {
+      return this.failedBackupUploads > 0 ? 'FAILED' : 'QUEUED';
+    }
+    if (this.lastCloudStatus === 'connected' && this.pendingUploads.length === 0) {
+      return 'VERIFIED';
+    }
+    return 'QUEUED';
   }
 
   public getStatusSnapshot() {
@@ -221,6 +263,7 @@ export class CloudBackupService {
       bucket: identity.cloudBackupBucket,
       prefix: identity.cloudBackupPrefix,
       status: identity.cloudBackupBucket ? this.lastCloudStatus : 'not_configured',
+      operationalStatus: this.getOperationalStatus(),
       lastSuccessfulCloudBackupAt: this.lastSuccessfulCloudBackupAt,
       lastVerifiedCloudBackupChecksum: this.lastVerifiedCloudBackupChecksum,
       lastSuccessfulRestoreTestAt: this.lastSuccessfulRestoreTestAt,
@@ -230,6 +273,7 @@ export class CloudBackupService {
       pendingQueue: this.pendingUploads.map((p) => ({
         snapshotName: p.snapshotName,
         tier: p.tier,
+        operationalStatus: p.attempts > 0 && p.lastError ? ('FAILED' as const) : ('QUEUED' as const),
         attempts: p.attempts,
         nextRetryAt: p.nextRetryAt,
         lastError: p.lastError,
@@ -701,6 +745,19 @@ export class CloudBackupService {
           error: 'invalid_remote_manifest',
         };
       }
+      if (manifest.totalSha256) {
+        const expectedTotal = computeManifestTotalSha256(manifest.files);
+        if (expectedTotal !== manifest.totalSha256) {
+          return {
+            ok: false,
+            verified: false,
+            restoredDir: null,
+            manifest,
+            restoredFiles: [],
+            error: 'manifest_total_checksum_mismatch',
+          };
+        }
+      }
 
       // 2. Validate environment, project, and database compatibility BEFORE writing anything
       const compat = validateBackupTargetCompatibility({
@@ -797,6 +854,8 @@ export class CloudBackupService {
       fs.writeFileSync(path.join(resolvedTarget, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
 
       if (params.isIsolatedTest) {
+        this.lastCloudStatus = 'connected';
+        this.lastCloudError = null;
         this.lastSuccessfulRestoreTestAt = Date.now();
         this.saveQueue();
       }

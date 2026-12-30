@@ -408,10 +408,10 @@ export function getEldoriaWildflowerCoords(): { x: number; z: number; color: num
   const out: { x: number; z: number; color: number; scale: number }[] = [];
   const palette = [0xfde047, 0xfb7185, 0xc084fc, 0xfef3c7, 0x38bdf8, 0xfbbf24];
   const r = seededRand(20261219);
-  // 4 courtyard fountain garden pockets + meadows outside Eldoria citadel walls
+  // Natural meadow pockets outside Eldoria's cobbled citadel walls (never bare plaza cobbles)
   const gardenCenters: [number, number, number][] = [
-    [-7.5, -7.5, 2.2], [7.5, -7.5, 2.2], [-7.5, 7.5, 2.2], [7.5, 7.5, 2.2],
-    [-21, -21, 3.2], [21, -21, 3.2], [-21, 21, 3.2], [21, 21, 3.2],
+    [-30, -28, 3.2], [30, -28, 3.2], [-30, 28, 3.2], [30, 28, 3.2],
+    [-38, -22, 3.8], [38, -22, 3.8], [-38, 22, 3.8], [38, 22, 3.8],
     [-32, -16, 4.5], [32, -16, 4.5], [-32, 16, 4.5], [32, 16, 4.5],
     [-16, -34, 4.8], [16, -34, 4.8], [-16, 34, 4.8], [16, 34, 4.8],
     [-40, -32, 5.0], [40, 32, 5.0], [-40, 32, 5.0], [40, -32, 5.0],
@@ -745,7 +745,10 @@ export type AmbientRegionMood =
   | 'frostpeak'
   | 'marsh'
   | 'caldera'
-  | 'ruins';
+  | 'ruins'
+  | 'aurelion'
+  | 'sylvaris'
+  | 'dreadmoor';
 
 /**
  * Coastal flowerbeds for Port Solis keeping main roads, gates & fountain clear.
@@ -1312,7 +1315,7 @@ export class AmbientWorldLife {
     for (let i = 0; i < birdCount; i++) {
       this.birdActors.push({
         ox: (r() - 0.5) * 34,
-        oy: 11 + r() * 10,
+        oy: 26 + r() * 12,
         oz: (r() - 0.5) * 34,
         speed: 0.24 + r() * 0.22,
         phase: r() * Math.PI * 2,
@@ -1322,24 +1325,55 @@ export class AmbientWorldLife {
     }
     this.group.add(this.birds);
 
-    // 2. Fluttering Butterflies (1 draw call, per-instance cheerful colors)
-    const bflyCount = scaleCount(22);
-    const bflyGeo = new THREE.PlaneGeometry(0.28, 0.18);
-    const bflyMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    // 2. Fluttering Butterflies (alpha-cutout wing silhouette, 1 draw call, per-instance natural colors)
+    const [bflyCanvas, bflyCtx] = makeCanvas2D(64, 64);
+    if (bflyCtx) {
+      bflyCtx.clearRect(0, 0, 64, 64);
+      bflyCtx.fillStyle = '#ffffff';
+      // Forewings
+      bflyCtx.beginPath();
+      bflyCtx.ellipse(19, 25, 13, 10, -0.45, 0, Math.PI * 2);
+      bflyCtx.ellipse(45, 25, 13, 10, 0.45, 0, Math.PI * 2);
+      bflyCtx.fill();
+      // Hindwings
+      bflyCtx.beginPath();
+      bflyCtx.ellipse(22, 42, 9, 8, 0.35, 0, Math.PI * 2);
+      bflyCtx.ellipse(42, 42, 9, 8, -0.35, 0, Math.PI * 2);
+      bflyCtx.fill();
+      // Slender body
+      bflyCtx.fillStyle = 'rgba(30, 30, 35, 0.9)';
+      bflyCtx.beginPath();
+      bflyCtx.ellipse(32, 33, 2.2, 13, 0, 0, Math.PI * 2);
+      bflyCtx.fill();
+    }
+    const bflyTex = new THREE.CanvasTexture(bflyCanvas);
+    bflyTex.colorSpace = THREE.SRGBColorSpace;
+    this.disposables.tex.push(bflyTex);
+
+    const bflyCount = scaleCount(18);
+    const bflyGeo = new THREE.PlaneGeometry(0.22, 0.16);
+    const bflyMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: bflyTex,
+      transparent: true,
+      alphaTest: 0.35,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
     this.disposables.geo.push(bflyGeo);
     this.disposables.mat.push(bflyMat);
     this.butterflies = new THREE.InstancedMesh(bflyGeo, bflyMat, bflyCount);
     this.butterflies.frustumCulled = false;
-    const bflyCols = [0xfde047, 0x7dd3fc, 0xfb923c, 0xf472b6, 0xfef9c3];
+    const bflyCols = [0xfef08a, 0xbae6fd, 0xfed7aa, 0xfbcfe8, 0xfef9c3];
     for (let i = 0; i < bflyCount; i++) {
       this.butterflyActors.push({
-        ox: (r() - 0.5) * 26,
-        oy: 0.9 + r() * 2.1,
-        oz: (r() - 0.5) * 26,
+        ox: (r() - 0.5) * 30,
+        oy: 1.05 + r() * 2.0,
+        oz: (r() - 0.5) * 30,
         speed: 0.65 + r() * 0.55,
         phase: r() * Math.PI * 2,
-        radius: 2.2 + r() * 4.5,
-        scale: 0.75 + r() * 0.55,
+        radius: 2.4 + r() * 4.8,
+        scale: 0.72 + r() * 0.45,
       });
       _ambColor.setHex(bflyCols[i % bflyCols.length]);
       this.butterflies.setColorAt(i, _ambColor);
@@ -1375,10 +1409,25 @@ export class AmbientWorldLife {
     this.group.add(this.fireflies);
 
     // 4. Drifting Golden Desert Dust Motes (Egypt & North Desert)
+    const [moteCanvas, moteCtx] = makeCanvas2D(32, 32);
+    if (moteCtx) {
+      moteCtx.clearRect(0, 0, 32, 32);
+      const mg = moteCtx.createRadialGradient(16, 16, 1, 16, 16, 14);
+      mg.addColorStop(0, 'rgba(255,255,255,0.95)');
+      mg.addColorStop(0.55, 'rgba(255,255,255,0.45)');
+      mg.addColorStop(1, 'rgba(255,255,255,0)');
+      moteCtx.fillStyle = mg;
+      moteCtx.fillRect(0, 0, 32, 32);
+    }
+    const moteTex = new THREE.CanvasTexture(moteCanvas);
+    moteTex.colorSpace = THREE.SRGBColorSpace;
+    this.disposables.tex.push(moteTex);
+
     const dustCount = scaleCount(44);
-    const dustGeo = new THREE.PlaneGeometry(0.18, 0.12);
+    const dustGeo = new THREE.PlaneGeometry(0.18, 0.14);
     this.desertDustMat = new THREE.MeshBasicMaterial({
       color: 0xf7d89c,
+      map: moteTex,
       transparent: true,
       opacity: 0.0,
       depthWrite: false,
@@ -1401,12 +1450,29 @@ export class AmbientWorldLife {
     }
     this.group.add(this.desertDust);
 
-    // 5. Gentle Falling Meadow Leaves (Eldoria daytime)
-    const leafCount = scaleCount(24);
-    const leafGeo = new THREE.PlaneGeometry(0.18, 0.11);
+    // 5. Gentle Falling Meadow Leaves (alpha-cutout leaf silhouette, never squares)
+    const [leafCanvas, leafCtx] = makeCanvas2D(64, 64);
+    if (leafCtx) {
+      leafCtx.clearRect(0, 0, 64, 64);
+      leafCtx.fillStyle = '#ffffff';
+      leafCtx.beginPath();
+      leafCtx.moveTo(8, 34);
+      leafCtx.bezierCurveTo(20, 14, 44, 14, 56, 32);
+      leafCtx.bezierCurveTo(44, 50, 20, 48, 8, 34);
+      leafCtx.closePath();
+      leafCtx.fill();
+    }
+    const leafTex = new THREE.CanvasTexture(leafCanvas);
+    leafTex.colorSpace = THREE.SRGBColorSpace;
+    this.disposables.tex.push(leafTex);
+
+    const leafCount = scaleCount(20);
+    const leafGeo = new THREE.PlaneGeometry(0.16, 0.1);
     this.leafMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
+      map: leafTex,
       transparent: true,
+      alphaTest: 0.25,
       opacity: 0.0,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -1712,10 +1778,10 @@ export class AmbientWorldLife {
       return;
     }
 
-    // Birds circle high gently
+    // Birds circle high gently (roost during deep night)
     if (this.birds) {
-      this.birds.visible = showLife;
-      if (showLife) {
+      this.birds.visible = showLife && nightMix < 0.72;
+      if (this.birds.visible) {
         for (let i = 0; i < this.birdActors.length; i++) {
           const a = this.birdActors[i];
           const ang = elapsed * a.speed + a.phase;
@@ -1806,10 +1872,17 @@ export class AmbientWorldLife {
       }
     }
 
-    // Falling sunlit meadow leaves in Eldoria / green regions
+    // Falling sunlit meadow/canopy leaves in Eldoria, Sylvaris & golden Aurelion gardens
     if (this.leaves && this.leafMat) {
-      const inEldoriaArea = showLife && mood === 'eldoria' && Math.hypot(focusX, focusZ) < 110;
-      const lOp = inEldoriaArea ? 0.72 * (1 - nightMix * 0.5) : 0.0;
+      const inLeafyArea =
+        showLife &&
+        ((mood === 'eldoria' && Math.hypot(focusX, focusZ) < 110) ||
+          mood === 'sylvaris' ||
+          mood === 'aurelion');
+      const lOp = inLeafyArea ? (mood === 'sylvaris' ? 0.82 : 0.72) * (1 - nightMix * 0.5) : 0.0;
+      this.leafMat.color.setHex(
+        mood === 'aurelion' ? 0xfde68a : mood === 'sylvaris' ? 0x6ee7b7 : 0xa8c66c
+      );
       if (lOp > 0 || this.leafMat.opacity > 0.005) {
         this.leafMat.opacity += (lOp - this.leafMat.opacity) * weatherFade;
       } else {
@@ -1844,9 +1917,12 @@ export class AmbientWorldLife {
       }
     }
 
-    // Snow flurries in Frostpeak & Ice Continent surface sub-zones
+    // Snow flurries strictly in Frostpeak, Ice Continent & Frosthaven (never in sunny/desert/emerald/gothic regions)
     if (this.snow && this.snowMat) {
-      const inIceBiome = mood === 'frostpeak' || focusX >= 680;
+      const inIceBiome =
+        mood === 'frostpeak' ||
+        (focusX >= 680 && focusX <= 996 && focusZ > -114) ||
+        (focusX >= 708 && focusX <= 984 && focusZ >= -344 && focusZ <= -128);
       const targetOp = showWeather && inIceBiome ? 0.88 : 0.0;
       if (targetOp > 0 || this.snowMat.opacity > 0.005) {
         this.snowMat.opacity += (targetOp - this.snowMat.opacity) * weatherFade;
@@ -1899,9 +1975,19 @@ export class AmbientWorldLife {
       }
     }
 
-    // Luminous drifting spores in Venomfang Marsh & Darkwood
+    // Luminous drifting spores / wisps in Venomfang Marsh, Darkwood, Sylvaris & haunted Dreadmoor
     if (this.spores && this.sporeMat) {
-      const targetOp = showWeather ? (mood === 'marsh' ? 0.78 : mood === 'darkwood' ? 0.65 : 0.0) : 0.0;
+      const targetOp = showWeather
+        ? mood === 'marsh'
+          ? 0.78
+          : mood === 'dreadmoor'
+          ? 0.72
+          : mood === 'darkwood'
+          ? 0.65
+          : mood === 'sylvaris'
+          ? 0.42
+          : 0.0
+        : 0.0;
       if (targetOp > 0 || this.sporeMat.opacity > 0.005) {
         this.sporeMat.opacity += (targetOp - this.sporeMat.opacity) * weatherFade;
       } else {
@@ -1909,7 +1995,14 @@ export class AmbientWorldLife {
       }
       this.spores.visible = showWeather && this.sporeMat.opacity > 0.02;
       if (this.spores.visible) {
-        const spHex = mood === 'marsh' ? 0xa3e635 : 0x5eead4;
+        const spHex =
+          mood === 'marsh'
+            ? 0xa3e635
+            : mood === 'dreadmoor'
+            ? 0xc084fc
+            : mood === 'sylvaris'
+            ? 0x6ee7b7
+            : 0x5eead4;
         if (this.lastSporeHex !== spHex) {
           this.lastSporeHex = spHex;
           this.sporeMat.color.setHex(spHex);
@@ -1965,7 +2058,8 @@ export class AmbientWorldLife {
       nightMix,
       skyTint,
       showLife,
-      showWeather
+      showWeather,
+      mood
     );
   }
 

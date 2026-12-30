@@ -101,9 +101,21 @@ import {
   isIceContinentZone,
   isInsideIceContinentWorld,
 } from './src/shared/iceContinent.ts';
+import {
+  FIVE_CITIES_DIALOGUE_MAP,
+  FIVE_CITIES_DIALOGUES,
+  FIVE_CITIES_PORT_DESTINATIONS,
+  FIVE_CITIES_PORT_IDS,
+  buildFiveCitiesSpawns,
+  getFiveCityAtWorld,
+  isFiveCitiesZone,
+  isFiveCityPortId,
+  isInsideFiveCitiesWorld,
+} from './src/shared/premiumWorldExpansion.ts';
 import { isPremiumActive } from './src/shared/housingPremium.ts';
 import { getShopRejectionReason } from './src/shared/shopPolicy.ts';
 import {
+  computeMonsterXpMultiplier,
   computePlayerCombatStats,
   computeSpellPowerScale,
   computeTieredMonsterPower,
@@ -170,14 +182,41 @@ import {
 } from './src/shared/entityCollision.ts';
 import { computeActiveEventMultipliers } from './src/shared/expansionQuestsEvents.ts';
 import { rollClassBalancedBonusLoot } from './src/shared/lootBalance.ts';
-import { getPremiumRecord, recordExpansionMonsterKill } from './src/server/expansionStore.ts';
-import { recordBossKillTimestamp } from './src/server/commercialStore.ts';
+import {
+  consumePendingPremiumNotification,
+  flushExpansionStateSync,
+  getPendingSyncAccounts,
+  getPremiumRecord,
+  getPremiumStatusSnapshot,
+  markPremiumSyncResult,
+  recordExpansionMonsterKill,
+  recordPremiumExpiredIfNeeded,
+  setExpansionEventLogger,
+  setPremiumAccountResolver,
+} from './src/server/expansionStore.ts';
+import {
+  flushCommercialStateSync,
+  recordBossKillTimestamp,
+  setCommercialEventLogger,
+} from './src/server/commercialStore.ts';
+import {
+  parseJsonStrict,
+  safeWriteJsonAtomic,
+  verifyFileParsesAsJson,
+} from './src/server/safePersistence.ts';
+import {
+  reconcileAllPaidOrders,
+  reconcilePaidOrdersForAccount,
+} from './src/server/paymobRoutes.ts';
 import {
   OWNER_ADMIN_EMAIL,
   appendAuditLog,
   attachCharacterToAccount,
+  checkRateLimit,
   createAutomatedBackupSnapshot,
+  findAccountByGoogleUid,
   findGuildForCharacter,
+  getAllAliasIdsForCanonical,
   findLatestVerifiedBackupFile,
   flushPortalStateAsync,
   flushPortalStateSync,
@@ -191,12 +230,23 @@ import {
   recordCharacterDeath,
   recordCharacterMonsterKill,
   recordPersistenceEvent,
+  resolveCanonicalAccountId,
   schedulePortalPersist,
   trackCharacterCountSnapshot,
   updateCharacterFistSkill,
   updateCharacterLoginTimestamp,
   verifyAuthToken,
 } from './src/server/portalStore.ts';
+import { verifyFirestoreGuildMembership } from './src/server/firestoreEntitlementVerifier.ts';
+import {
+  MAX_SAFE_GOLD,
+  consumePartyInvite,
+  createSocketRateLimiter,
+  isPlainJsonObject,
+  parseSafeGoldAmount,
+  tokensEqual,
+  verifyOwnerUidMatch,
+} from './src/server/securityHelpers.ts';
 import { getEnvironmentIdentity } from './src/server/envIdentity.ts';
 import { createPortalRouter, parseCookieHeader } from './src/server/portalRoutes.ts';
 import {
@@ -370,6 +420,7 @@ interface ServerParty {
   id: string;
   leaderId: string;
   memberIds: Set<string>;
+  invitedPlayerIds: Set<string>;
   sharedXp: boolean;
 }
 
@@ -414,6 +465,7 @@ let worldStateDirty = false;
 let worldAsyncFlushPromise: Promise<void> | null = null;
 let worldAsyncRerun = false;
 let lastSuccessfulWorldSaveAt: number | null = null;
+let worldQuarantinedWithoutRecovery = false;
 
 function countPersistedSessionsInMemory(): number {
   return savedSessions.size;
@@ -421,6 +473,7 @@ function countPersistedSessionsInMemory(): number {
 
 function wouldOverwriteNonEmptyWorldWithEmpty(): boolean {
   if (countPersistedSessionsInMemory() > 0) return false;
+  if (worldQuarantinedWithoutRecovery) return true;
   try {
     if (!fs.existsSync(WORLD_STATE_FILE)) return false;
     const raw = fs.readFileSync(WORLD_STATE_FILE, 'utf8');
@@ -429,7 +482,7 @@ function wouldOverwriteNonEmptyWorldWithEmpty(): boolean {
     if (!parsed.sessions || typeof parsed.sessions !== 'object') return false;
     return Object.keys(parsed.sessions).length > 0;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -442,7 +495,7 @@ interface PersistedWorldSnapshot {
   tradeHistory: TradeHistoryEntry[];
 }
 
-function buildWorldSnapshotSerialized(): string {
+function buildWorldSnapshotPayload(): PersistedWorldSnapshot {
   for (const pl of players.values()) {
     pl.char.posX = Number(pl.x.toFixed(2));
     pl.char.posZ = Number(pl.z.toFixed(2));
@@ -450,7 +503,7 @@ function buildWorldSnapshotSerialized(): string {
     pl.char.zone = getZoneAt(pl.x, pl.z, pl.floor);
     savedSessions.set(pl.id, cloneCharacterData(pl.char));
   }
-  const payload: PersistedWorldSnapshot = {
+  return {
     version: 1,
     savedAt: Date.now(),
     sessions: Object.fromEntries(savedSessions.entries()),
@@ -458,7 +511,6 @@ function buildWorldSnapshotSerialized(): string {
     lootBags: Array.from(lootBags.values()),
     tradeHistory: tradeHistory.slice(-200),
   };
-  return JSON.stringify(payload);
 }
 
 function flushWorldStateSync(force = false): boolean {
@@ -467,33 +519,35 @@ function flushWorldStateSync(force = false): boolean {
     persistTimer = null;
   }
   if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return true;
-  if (wouldOverwriteNonEmptyWorldWithEmpty()) {
-    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked overwriting non-empty world-state.json with 0 player sessions');
-    appendAuditLog('empty_overwrite_blocked', 'system', 'Refused to overwrite non-empty world-state.json with empty state', 'security');
-    return false;
-  }
-  try {
-    fs.mkdirSync(WORLD_DATA_DIR, { recursive: true });
-    const serialized = buildWorldSnapshotSerialized();
-    const tmpFile = `${WORLD_STATE_FILE}.sync.tmp`;
-    fs.writeFileSync(tmpFile, serialized, 'utf8');
-    if (fs.existsSync(WORLD_STATE_FILE)) {
-      try {
-        fs.copyFileSync(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
-      } catch {
-        // non-fatal backup copy failure
+  const payload = buildWorldSnapshotPayload();
+  const res = safeWriteJsonAtomic<PersistedWorldSnapshot>({
+    filePath: WORLD_STATE_FILE,
+    backupPath: WORLD_BACKUP_FILE,
+    payload,
+    forceWrite: force,
+    quarantinedWithoutRecovery: worldQuarantinedWithoutRecovery,
+    isExistingNonEmpty: (ex) => Boolean(ex.sessions && Object.keys(ex.sessions).length > 0),
+    isIncomingEmpty: (inc) => Object.keys(inc.sessions || {}).length === 0,
+    extractTimestamp: (obj) => (typeof obj.savedAt === 'number' && obj.savedAt > 0 ? obj.savedAt : null),
+    onEvent: (kind, detail) => {
+      if (kind === 'empty_overwrite_blocked' || kind === 'empty_overwrite_over_corrupt_blocked' || kind === 'quarantined_empty_write_blocked') {
+        recordPersistenceEvent('emptyOverwriteBlocked', detail);
+        appendAuditLog('empty_overwrite_blocked', 'system', detail, 'security');
+      } else {
+        recordPersistenceEvent('saveAckFailures', detail);
       }
-    }
-    fs.renameSync(tmpFile, WORLD_STATE_FILE);
+    },
+  });
+  if (res.ok) {
     worldStateDirty = false;
-    lastSuccessfulWorldSaveAt = Date.now();
+    lastSuccessfulWorldSaveAt = payload.savedAt;
+    if (savedSessions.size > 0) worldQuarantinedWithoutRecovery = false;
     return true;
-  } catch (err) {
-    worldStateDirty = true;
-    recordPersistenceEvent('saveAckFailures', `world-state sync flush error: ${err instanceof Error ? err.message : 'unknown'}`);
-    console.error('Failed to persist world state:', err);
-    return false;
   }
+  if (res.reason === 'write_failed' || res.reason === 'tmp_size_mismatch' || res.reason === 'serialize_failed') {
+    worldStateDirty = true;
+  }
+  return false;
 }
 
 async function flushWorldStateAsync(force = false): Promise<void> {
@@ -503,7 +557,7 @@ async function flushWorldStateAsync(force = false): Promise<void> {
   }
   if (!force && !worldStateDirty && fs.existsSync(WORLD_STATE_FILE)) return;
   if (wouldOverwriteNonEmptyWorldWithEmpty()) {
-    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty world-state.json with 0 player sessions');
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty/quarantined world-state.json with 0 player sessions');
     return;
   }
   if (worldAsyncFlushPromise) {
@@ -514,18 +568,47 @@ async function flushWorldStateAsync(force = false): Promise<void> {
     try {
       do {
         worldAsyncRerun = false;
-        const serialized = buildWorldSnapshotSerialized();
+        const payload = buildWorldSnapshotPayload();
+        const serialized = JSON.stringify(payload);
+        if (!parseJsonStrict(serialized)) {
+          throw new Error('serialized_world_json_invalid');
+        }
+        if (!force && fs.existsSync(WORLD_STATE_FILE)) {
+          try {
+            const diskParsed = parseJsonStrict<Partial<PersistedWorldSnapshot>>(
+              await fs.promises.readFile(WORLD_STATE_FILE, 'utf8')
+            );
+            if (diskParsed && typeof diskParsed.savedAt === 'number' && diskParsed.savedAt > payload.savedAt) {
+              recordPersistenceEvent('staleSaveSeqRejections', `Blocked stale async world-state write (${payload.savedAt} < ${diskParsed.savedAt})`);
+              return;
+            }
+          } catch {
+            if (Object.keys(payload.sessions).length === 0) {
+              recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async empty write over unreadable world-state.json');
+              return;
+            }
+          }
+        }
         worldStateDirty = false;
         await fs.promises.mkdir(WORLD_DATA_DIR, { recursive: true });
         const tmpFile = `${WORLD_STATE_FILE}.async.tmp`;
+        const expectedBytes = Buffer.byteLength(serialized, 'utf8');
         await fs.promises.writeFile(tmpFile, serialized, 'utf8');
-        try {
-          await fs.promises.copyFile(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
-        } catch {
-          // non-fatal backup copy failure
+        const st = await fs.promises.stat(tmpFile);
+        if (st.size !== expectedBytes) {
+          await fs.promises.unlink(tmpFile).catch(() => undefined);
+          throw new Error('world_tmp_size_mismatch');
+        }
+        if (verifyFileParsesAsJson(WORLD_STATE_FILE)) {
+          try {
+            await fs.promises.copyFile(WORLD_STATE_FILE, WORLD_BACKUP_FILE);
+          } catch {
+            // non-fatal backup copy failure
+          }
         }
         await fs.promises.rename(tmpFile, WORLD_STATE_FILE);
-        lastSuccessfulWorldSaveAt = Date.now();
+        lastSuccessfulWorldSaveAt = payload.savedAt;
+        if (savedSessions.size > 0) worldQuarantinedWithoutRecovery = false;
       } while (worldAsyncRerun || worldStateDirty);
     } catch (err) {
       worldStateDirty = true;
@@ -629,12 +712,22 @@ function loadWorldStateSync() {
     }
   };
 
-  if (tryLoadWorldFile(WORLD_STATE_FILE)) return;
-  if (tryLoadWorldFile(WORLD_BACKUP_FILE)) return;
+  if (tryLoadWorldFile(WORLD_STATE_FILE)) {
+    worldQuarantinedWithoutRecovery = false;
+    return;
+  }
+  if (tryLoadWorldFile(WORLD_BACKUP_FILE)) {
+    worldQuarantinedWithoutRecovery = false;
+    return;
+  }
   const verifiedSnapshot = findLatestVerifiedBackupFile('world-state.json');
-  if (verifiedSnapshot && tryLoadWorldFile(verifiedSnapshot)) return;
+  if (verifiedSnapshot && tryLoadWorldFile(verifiedSnapshot)) {
+    worldQuarantinedWithoutRecovery = false;
+    return;
+  }
 
   if (primaryCorrupted) {
+    worldQuarantinedWithoutRecovery = true;
     const quarantinePath = `${WORLD_STATE_FILE}.corrupt.${Date.now()}`;
     try {
       fs.copyFileSync(WORLD_STATE_FILE, quarantinePath);
@@ -1468,12 +1561,17 @@ const ICE_SPAWNS: BaseSpawnDef[] = buildIceContinentSpawns({
   isWalkable: isWalkableWorld,
   existingSpawns: [...EXPANDED_BASE_SPAWNS, ...UNDERGROUND_OVERHAUL_SPAWNS, ...CATHEDRAL_SPAWNS, ...IRONFIST_SPAWNS],
 });
+const FIVE_CITIES_SPAWNS: BaseSpawnDef[] = buildFiveCitiesSpawns({
+  templates: MONSTER_TEMPLATES,
+  isWalkable: isWalkableWorld,
+});
 const EXPANDED_SPAWN_DEFINITIONS: BaseSpawnDef[] = [
   ...EXPANDED_BASE_SPAWNS,
   ...UNDERGROUND_OVERHAUL_SPAWNS,
   ...CATHEDRAL_SPAWNS,
   ...IRONFIST_SPAWNS,
   ...ICE_SPAWNS,
+  ...FIVE_CITIES_SPAWNS,
 ];
 
 function initMonsters() {
@@ -2347,12 +2445,156 @@ function handleNpcInteract(p: ServerPlayer, rawNpcId: string): boolean {
   return progressed;
 }
 
-function isPlayerIceContinentPremium(p: ServerPlayer, now = Date.now()): boolean {
+const premiumLastActiveByPlayerId = new Map<string, boolean>();
+const premiumReconcileLastAtByAccount = new Map<string, number>();
+const premiumGateBlockedLastAtByPlayer = new Map<string, number>();
+
+function resolveCanonicalAccountIdForPlayer(p: ServerPlayer): string {
   const metaAccId = getOrInitCharacterMeta(p.id).accountId;
-  if (metaAccId && isPremiumActive(getPremiumRecord(metaAccId), now)) return true;
+  if (metaAccId) return resolveCanonicalAccountId(metaAccId);
+  if (p.char.ownerUid) return resolveCanonicalAccountId(p.char.ownerUid);
+  return '';
+}
+
+function isPlayerIceContinentPremium(p: ServerPlayer, now = Date.now()): boolean {
+  const canonicalId = resolveCanonicalAccountIdForPlayer(p);
+  if (canonicalId && isPremiumActive(getPremiumRecord(canonicalId, now), now)) return true;
+  const metaAccId = getOrInitCharacterMeta(p.id).accountId;
+  if (metaAccId && metaAccId !== canonicalId && isPremiumActive(getPremiumRecord(metaAccId, now), now)) return true;
   const ownerId = p.char.ownerUid;
-  if (ownerId && isPremiumActive(getPremiumRecord(ownerId), now)) return true;
+  if (ownerId && ownerId !== canonicalId && isPremiumActive(getPremiumRecord(ownerId, now), now)) return true;
+  if (canonicalId) {
+    const lastReconcileAt = premiumReconcileLastAtByAccount.get(canonicalId) || 0;
+    if (now - lastReconcileAt >= 5_000) {
+      premiumReconcileLastAtByAccount.set(canonicalId, now);
+      reconcilePaidOrdersForAccount(canonicalId, resolveCanonicalAccountId, getAllAliasIdsForCanonical, now);
+      if (isPremiumActive(getPremiumRecord(canonicalId, now), now)) return true;
+    }
+  }
   return false;
+}
+
+function syncPremiumToOnlineAccount(
+  rawAccountId: string,
+  reason: 'activated' | 'extended' | 'revoked' | 'expired' | 'retry',
+  details?: { orderId?: string; referenceNumber?: string; message?: string }
+): { ok: boolean; onlineClientsNotified: number; queuedForOfflineLogin: boolean; error?: string } {
+  const canonicalId = resolveCanonicalAccountId(rawAccountId);
+  if (!canonicalId) {
+    return { ok: false, onlineClientsNotified: 0, queuedForOfflineLogin: false, error: 'Missing canonical account ID.' };
+  }
+  const now = Date.now();
+  const snapshot = getPremiumStatusSnapshot(canonicalId, now);
+  const existingRec = getPremiumRecord(canonicalId);
+  const pendingNote = existingRec?.pendingNotification || null;
+
+  const fallbackMessage =
+    details?.message ||
+    (reason === 'activated'
+      ? `Your Premium Membership is now ACTIVE until ${new Date(snapshot.expiresAtMs).toISOString().slice(0, 10)}!`
+      : reason === 'extended'
+        ? `Your Premium Membership has been extended until ${new Date(snapshot.expiresAtMs).toISOString().slice(0, 10)}!`
+        : reason === 'revoked'
+          ? 'Your Premium Membership has been updated by an administrator.'
+          : reason === 'expired'
+            ? 'Your Premium Membership has expired. Renew in the Premium Store to regain Ice Continent & Sanctum access.'
+            : null);
+
+  const notification = pendingNote
+    ? pendingNote
+    : fallbackMessage && reason !== 'retry'
+      ? {
+          kind: reason,
+          message: fallbackMessage,
+          createdAtMs: now,
+          orderId: details?.orderId || snapshot.orderId,
+          expiresAtMs: snapshot.expiresAtMs,
+        }
+      : null;
+
+  let onlineClientsNotified = 0;
+  for (const live of players.values()) {
+    const liveCanonical = resolveCanonicalAccountIdForPlayer(live);
+    if (liveCanonical !== canonicalId) continue;
+    premiumLastActiveByPlayerId.set(live.id, snapshot.active);
+    if (live.ws.readyState === WebSocket.OPEN) {
+      try {
+        sendJson(live.ws, {
+          type: 'premium_status_update',
+          premium: snapshot,
+          notification,
+        });
+        if (notification?.message) {
+          sendSystemMessage(live, notification.message, 'system');
+        }
+        onlineClientsNotified += 1;
+      } catch {
+        // Leave pendingNotification queued so player receives it on next reconnect/login
+      }
+    }
+  }
+
+  // Only consume pending notification once delivered to an active online socket;
+  // offline players always keep it queued for their next login.
+  if (onlineClientsNotified > 0 && pendingNote) {
+    consumePendingPremiumNotification(canonicalId);
+  }
+
+  return {
+    ok: true,
+    onlineClientsNotified,
+    queuedForOfflineLogin: onlineClientsNotified === 0,
+  };
+}
+
+function isInsideAnyPremiumRegionWorld(x: number, z: number): boolean {
+  return isInsideIceContinentWorld(x, z) || isInsideFiveCitiesWorld(x, z);
+}
+
+function isAnyPremiumRegionZone(zone: string | null | undefined): boolean {
+  return isIceContinentZone(zone) || isFiveCitiesZone(zone);
+}
+
+function isNearAnyFiveCityNpcByBehavior(p: ServerPlayer, behavior: string, maxDist = 7.5): boolean {
+  for (const d of FIVE_CITIES_DIALOGUES) {
+    if (d.behavior !== behavior) continue;
+    const npc = resolveNpcById(d.id);
+    if (npc && npc.floor === p.floor && Math.hypot(npc.x - p.x, npc.z - p.z) <= maxDist) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function relocatePlayerFromExpiredPremiumZone(p: ServerPlayer, reason: string) {
+  const safeLanding = snapToWalkable(-15, -13, 0);
+  p.floor = 0;
+  p.x = safeLanding.x;
+  p.z = safeLanding.z;
+  p.moving = false;
+  p.clickPath = [];
+  p.chasePath = [];
+  p.autoAttack = false;
+  p.targetId = null;
+  p.targetKind = null;
+  p.char.floor = 0;
+  p.char.posX = round2(p.x);
+  p.char.posZ = round2(p.z);
+  p.char.zone = getZoneAt(p.x, p.z, 0);
+  p.dirtySync = true;
+  savedSessions.set(p.id, cloneCharacterData(p.char));
+  scheduleWorldPersist();
+  sendJson(p.ws, { type: 'path_preview', path: [] });
+  sendJson(p.ws, {
+    type: 'floor_changed',
+    floor: 0,
+    x: p.char.posX,
+    z: p.char.posZ,
+    zone: p.char.zone,
+    label: 'Eldoria Temple',
+  });
+  sendPremiumGateBlocked(p, reason);
+  sendSystemMessage(p, reason, 'system');
 }
 
 function sendPremiumGateBlocked(p: ServerPlayer, message?: string) {
@@ -2361,15 +2603,22 @@ function sendPremiumGateBlocked(p: ServerPlayer, message?: string) {
     reason: 'premium_required',
     message:
       message ||
-      'The Ice Continent (Lv 8–150) requires an active 30-day Premium Membership.',
+      'This Premium Realm (Ice Continent, Aurelion, Sylvaris, Azrakar, Frosthaven, or Dreadmoor) requires an active 30-day Premium Membership.',
   });
+}
+
+function sendPremiumGateBlockedThrottled(p: ServerPlayer, now = Date.now(), cooldownMs = 2500) {
+  const lastAt = premiumGateBlockedLastAtByPlayer.get(p.id) || 0;
+  if (now - lastAt < cooldownMs) return;
+  premiumGateBlockedLastAtByPlayer.set(p.id, now);
+  sendPremiumGateBlocked(p);
 }
 
 function tryTriggerStairs(p: ServerPlayer, now = Date.now()): boolean {
   if (now - p.lastStairAt < 900) return false;
   const portal = findStairPortalNear(p.x, p.z, p.floor, 1.9);
   if (!portal) return false;
-  if (isInsideIceContinentWorld(portal.toX, portal.toZ) && !isPlayerIceContinentPremium(p, now)) {
+  if (isInsideAnyPremiumRegionWorld(portal.toX, portal.toZ) && !isPlayerIceContinentPremium(p, now)) {
     sendPremiumGateBlocked(p);
     return false;
   }
@@ -2644,7 +2893,17 @@ function handleMonsterDeath(m: ServerMonster, killer: ServerPlayer) {
   }
 
   const partyBonus = recipients.length > 1 ? 1.25 : 1.0;
-  const xpEach = Math.max(1, Math.round((tpl.xpReward * partyBonus * getWorldConfig().xpRate * evtMult.xpMult) / recipients.length));
+  const xpEach = Math.max(
+    1,
+    Math.round(
+      (tpl.xpReward *
+        computeMonsterXpMultiplier(tpl) *
+        partyBonus *
+        getWorldConfig().xpRate *
+        evtMult.xpMult) /
+        recipients.length
+    )
+  );
   for (const rec of recipients) {
     grantXp(rec, xpEach);
     const maxSoul = rec.char.maxSoul || 100;
@@ -2871,21 +3130,28 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
     victim.char.blessings = 0;
   }
 
-  // Respawn inside Temple of the Aurora (Ice Continent), Temple of the Sun (Egypt/North Desert), Cathedral of Aether, Port Solis Sanctuary, or Eldoria Temple
+  // Respawn inside active Premium City Temple, Temple of the Aurora (Ice Continent), Temple of the Sun (Egypt/North Desert), Cathedral of Aether, Port Solis Sanctuary, or Eldoria Temple
+  const deathFiveCity = getFiveCityAtWorld(deathX, deathZ);
+  const respawnAtFiveCity = Boolean(deathFiveCity && isPlayerIceContinentPremium(victim));
   const respawnAtFrozen =
-    isInsideIceContinentWorld(deathX, deathZ) || isIceContinentZone(victim.char.zone);
+    !respawnAtFiveCity &&
+    (isInsideIceContinentWorld(deathX, deathZ) || isIceContinentZone(victim.char.zone)) &&
+    isPlayerIceContinentPremium(victim);
   const respawnAtEgypt =
+    !respawnAtFiveCity &&
     !respawnAtFrozen &&
     (deathZ <= -114 ||
       victim.char.zone === 'egypt' ||
       victim.char.zone === 'north_desert');
   const respawnAtAetherport =
+    !respawnAtFiveCity &&
     !respawnAtFrozen &&
     !respawnAtEgypt &&
     (deathX >= 320 ||
       victim.char.zone === 'aetherport' ||
       victim.char.zone === 'darkwood_forest');
   const respawnAtSolis =
+    !respawnAtFiveCity &&
     !respawnAtFrozen &&
     !respawnAtEgypt &&
     !respawnAtAetherport &&
@@ -2894,24 +3160,28 @@ function handlePlayerDeath(victim: ServerPlayer, killerName: string, killerPlaye
       victim.char.zone === 'solis_shores' ||
       victim.char.zone === 'solis_cove' ||
       victim.char.zone === 'solis_abyss');
-  const spawnAnchor = respawnAtFrozen
-    ? { x: FROZEN_HARBOR_TEMPLE.x, z: FROZEN_HARBOR_TEMPLE.z }
-    : respawnAtEgypt
-      ? { x: 81, z: -481 }
-      : respawnAtAetherport
-        ? { x: 383, z: -31 }
-        : respawnAtSolis
-          ? { x: 163, z: -21 }
-          : { x: -15, z: -13 };
-  const templeName = respawnAtFrozen
-    ? 'Temple of the Aurora'
-    : respawnAtEgypt
-      ? 'Temple of the Sun'
-      : respawnAtAetherport
-        ? 'Cathedral of Aether'
-        : respawnAtSolis
-          ? 'Port Solis Sanctuary'
-          : 'Eldoria Temple';
+  const spawnAnchor = respawnAtFiveCity && deathFiveCity
+    ? { x: deathFiveCity.templeX, z: deathFiveCity.templeZ }
+    : respawnAtFrozen
+      ? { x: FROZEN_HARBOR_TEMPLE.x, z: FROZEN_HARBOR_TEMPLE.z }
+      : respawnAtEgypt
+        ? { x: 81, z: -481 }
+        : respawnAtAetherport
+          ? { x: 383, z: -31 }
+          : respawnAtSolis
+            ? { x: 163, z: -21 }
+            : { x: -15, z: -13 };
+  const templeName = respawnAtFiveCity && deathFiveCity
+    ? `${deathFiveCity.name} Sanctuary`
+    : respawnAtFrozen
+      ? 'Temple of the Aurora'
+      : respawnAtEgypt
+        ? 'Temple of the Sun'
+        : respawnAtAetherport
+          ? 'Cathedral of Aether'
+          : respawnAtSolis
+            ? 'Port Solis Sanctuary'
+            : 'Eldoria Temple';
   const spawn = snapToWalkable(spawnAnchor.x, spawnAnchor.z, 0);
   victim.floor = 0;
   victim.char.floor = 0;
@@ -5182,8 +5452,17 @@ async function startServer() {
   initMonsters();
   loadWorldStateSync();
   loadPortalStateSync();
+  setPremiumAccountResolver(resolveCanonicalAccountId);
+  reconcileAllPaidOrders();
 
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Lightweight HTTP gzip compression middleware for JSON, JS, CSS, HTML & SVG assets (reduces mobile data by 65-80%)
@@ -5338,6 +5617,7 @@ async function startServer() {
         }
         scheduleWorldPersist();
       },
+      onPremiumEntitlementChanged: syncPremiumToOnlineAccount,
     })
   );
 
@@ -5353,7 +5633,12 @@ async function startServer() {
   });
 
   app.post('/api/rt/join', (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkRateLimit(`rt_join:${clientIp}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Too many join attempts. Please wait a moment.' });
+      return;
+    }
+    const body = (isPlainJsonObject(req.body) ? req.body : {}) as Record<string, any>;
     const cookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
     const httpToken = crypto.randomBytes(18).toString('hex');
     const outbox: Record<string, unknown>[] = [];
@@ -5373,19 +5658,23 @@ async function startServer() {
   });
 
   app.post('/api/rt/poll', (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const body = (isPlainJsonObject(req.body) ? req.body : {}) as Record<string, any>;
     const playerId = typeof body.playerId === 'string' ? body.playerId : '';
     const httpToken = typeof body.httpToken === 'string' ? body.httpToken : '';
     const pl = players.get(playerId);
-    if (!pl || pl.transportMode !== 'http' || !pl.httpToken || pl.httpToken !== httpToken) {
+    if (!pl || pl.transportMode !== 'http' || !tokensEqual(pl.httpToken, httpToken)) {
       res.status(401).json({ error: 'Realtime session expired. Reconnecting...' });
+      return;
+    }
+    if (!checkRateLimit(`rt_poll:${pl.id}`, 30, 1_000)) {
+      res.status(429).json({ error: 'Polling too fast.' });
       return;
     }
     pl.lastHttpPollAt = Date.now();
     if (Array.isArray(body.actions)) {
       const batch = body.actions.slice(0, 24);
       for (const action of batch) {
-        if (action && typeof action === 'object') {
+        if (isPlainJsonObject(action) && typeof action.type === 'string') {
           handleClientMessage(pl, action as Record<string, any>);
         }
       }
@@ -5399,11 +5688,11 @@ async function startServer() {
   });
 
   app.post('/api/rt/leave', (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const body = (isPlainJsonObject(req.body) ? req.body : {}) as Record<string, any>;
     const playerId = typeof body.playerId === 'string' ? body.playerId : '';
     const httpToken = typeof body.httpToken === 'string' ? body.httpToken : '';
     const pl = players.get(playerId);
-    if (pl && pl.transportMode === 'http' && pl.httpToken === httpToken) {
+    if (pl && pl.transportMode === 'http' && tokensEqual(pl.httpToken, httpToken)) {
       handlePlayerDisconnect(pl, pl.ws);
       pl.ws.close();
     }
@@ -5423,15 +5712,21 @@ async function startServer() {
       res: express.Response,
       _next: express.NextFunction
     ) => {
-      const status =
+      const rawStatus =
         typeof (err as { status?: unknown })?.status === 'number'
-          ? ((err as { status: number }).status)
+          ? (err as { status: number }).status
           : 500;
+      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      if (status >= 500) {
+        console.error('[api_error]', err);
+        res.status(status).json({ error: 'Internal server error.' });
+        return;
+      }
       const message =
         err instanceof Error && err.message
           ? err.message
-          : 'Internal server error.';
-      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+          : 'Request failed.';
+      res.status(status).json({ error: message });
     }
   );
 
@@ -5545,6 +5840,7 @@ export class ErrorOverlay {}
 
   const wss = new WebSocketServer({
     noServer: true,
+    maxPayload: 64 * 1024,
     perMessageDeflate: {
       zlibDeflateOptions: { chunkSize: 1024, memLevel: 7, level: 1 },
       threshold: 1024,
@@ -5590,11 +5886,38 @@ export class ErrorOverlay {}
       return null;
     }
     const charMeta = getOrInitCharacterMeta(requestedId);
-    if (charMeta.accountId && (!authAccount || authAccount.id !== charMeta.accountId)) {
+    if (
+      charMeta.accountId &&
+      (!authAccount || resolveCanonicalAccountId(authAccount.id) !== resolveCanonicalAccountId(charMeta.accountId))
+    ) {
       appendAuditLog(
         'ws_auth_mismatch',
         requestedId,
         `Rejected WS join for account-owned character (tokenAcct=${authAccount?.id || 'none'}, ownerAcct=${charMeta.accountId})`,
+        'security'
+      );
+      sendJson(ws, {
+        type: 'kicked',
+        reason: 'Account authentication mismatch for this character. Please log in again.',
+      });
+      ws.close();
+      return null;
+    }
+    const savedChar = savedSessions.get(requestedId);
+    if (
+      !charMeta.accountId &&
+      savedChar?.ownerUid &&
+      !verifyOwnerUidMatch({
+        requestedId,
+        savedOwnerUid: savedChar.ownerUid,
+        authAccount,
+        resolveCanonical: resolveCanonicalAccountId,
+      })
+    ) {
+      appendAuditLog(
+        'ws_auth_mismatch',
+        requestedId,
+        `Rejected WS join for ownerUid-bound character (tokenAcct=${authAccount?.id || 'none'}, ownerUid=${savedChar.ownerUid})`,
         'security'
       );
       sendJson(ws, {
@@ -5709,12 +6032,26 @@ export class ErrorOverlay {}
         ? mergedChar.posZ
         : 5;
     let safeStart = snapToWalkable(rawStartX, rawStartZ, startFloor);
+    const nowJoinPrem = Date.now();
+    const joinCanonicalAccountId = resolveCanonicalAccountId(
+      authAccount?.id || getOrInitCharacterMeta(requestedId).accountId || mergedChar.ownerUid || ''
+    );
+    if (joinCanonicalAccountId) {
+      reconcilePaidOrdersForAccount(
+        joinCanonicalAccountId,
+        resolveCanonicalAccountId,
+        getAllAliasIdsForCanonical,
+        nowJoinPrem
+      );
+      premiumReconcileLastAtByAccount.set(joinCanonicalAccountId, nowJoinPrem);
+    }
     const joinHasPremium = Boolean(
-      (authAccount && isPremiumActive(getPremiumRecord(authAccount.id))) ||
-        (mergedChar.ownerUid && isPremiumActive(getPremiumRecord(mergedChar.ownerUid)))
+      (joinCanonicalAccountId && isPremiumActive(getPremiumRecord(joinCanonicalAccountId, nowJoinPrem), nowJoinPrem)) ||
+        (authAccount && isPremiumActive(getPremiumRecord(authAccount.id, nowJoinPrem), nowJoinPrem)) ||
+        (mergedChar.ownerUid && isPremiumActive(getPremiumRecord(mergedChar.ownerUid, nowJoinPrem), nowJoinPrem))
     );
     let blockedIceLogin = false;
-    if ((isInsideIceContinentWorld(safeStart.x, safeStart.z) || isIceContinentZone(mergedChar.zone)) && !joinHasPremium) {
+    if ((isInsideAnyPremiumRegionWorld(safeStart.x, safeStart.z) || isAnyPremiumRegionZone(mergedChar.zone)) && !joinHasPremium) {
       startFloor = 0;
       safeStart = snapToWalkable(-15, -13, 0);
       blockedIceLogin = true;
@@ -5946,6 +6283,29 @@ export class ErrorOverlay {}
     const aoiBags = filterLootBagsInAoi(Array.from(lootBags.values()), sp.x, sp.z, sp.floor);
     seedAoiTracker(sp.aoiTracker, aoiPlayers, aoiMonsters, sp.x, sp.z, sp.floor);
 
+    const joinPremiumSnapshot = joinCanonicalAccountId
+      ? getPremiumStatusSnapshot(joinCanonicalAccountId, nowJoin)
+      : {
+          accountId: '',
+          active: false,
+          status: 'free' as const,
+          planId: 'premium_30d',
+          planName: 'Eternal Realms Premium (30 Days)',
+          durationDays: 30,
+          activatedAtMs: 0,
+          approvedAtMs: 0,
+          expiresAtMs: 0,
+          daysRemaining: 0,
+          renewalStatus: 'one_time' as const,
+          syncStatus: 'synced' as const,
+          lastSyncedAtMs: 0,
+          syncVersion: 0,
+        };
+    const joinPendingPremiumNote = joinCanonicalAccountId
+      ? getPremiumRecord(joinCanonicalAccountId)?.pendingNotification || null
+      : null;
+    premiumLastActiveByPlayerId.set(requestedId, joinPremiumSnapshot.active);
+
     sendJson(ws, {
       type: 'init',
       playerId: requestedId,
@@ -5970,8 +6330,14 @@ export class ErrorOverlay {}
       dailyReward,
       runeMigrationNotice: pendingRuneNotice,
       openSecretPassages: getOpenSecretPassageIds(),
+      premiumStatus: joinPremiumSnapshot,
+      premiumNotification: joinPendingPremiumNote,
     });
 
+    if (joinCanonicalAccountId && joinPendingPremiumNote) {
+      consumePendingPremiumNotification(joinCanonicalAccountId);
+      sendSystemMessage(sp, joinPendingPremiumNote.message, 'system');
+    }
     if (blockedIceLogin) {
       sendPremiumGateBlocked(sp, 'Your Premium Membership expired — returned safely to Eldoria Temple.');
     }
@@ -6064,9 +6430,9 @@ export class ErrorOverlay {}
             }
             candX = Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, candX));
             candZ = Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, candZ));
-            if (isInsideIceContinentWorld(candX, candZ) && !isPlayerIceContinentPremium(p, now)) {
+            if (isInsideAnyPremiumRegionWorld(candX, candZ) && !isPlayerIceContinentPremium(p, now)) {
               candX = Math.min(705, candX);
-              sendPremiumGateBlocked(p);
+              sendPremiumGateBlockedThrottled(p, now);
             }
 
             const prevX = p.x;
@@ -6177,7 +6543,7 @@ export class ErrorOverlay {}
             sendPreview({ path: p.clickPath, rejected: 'blocked_tile' });
             return;
           }
-          if (isInsideIceContinentWorld(tx, tz) && !isPlayerIceContinentPremium(p, now)) {
+          if (isInsideAnyPremiumRegionWorld(tx, tz) && !isPlayerIceContinentPremium(p, now)) {
             sendPremiumGateBlocked(p);
             sendPreview({ path: [], rejected: 'premium_required' });
             return;
@@ -6367,10 +6733,11 @@ export class ErrorOverlay {}
           const nearSolisCap = solisCap && Math.hypot(solisCap.x - p.x, solisCap.z - p.z) <= 7.5;
           const nearAetherCap = aetherCap && Math.hypot(aetherCap.x - p.x, aetherCap.z - p.z) <= 7.5;
           const nearFrozenCap = frozenCap && Math.hypot(frozenCap.x - p.x, frozenCap.z - p.z) <= 7.5;
-          if (!nearEldoriaCap && !nearSolisCap && !nearAetherCap && !nearFrozenCap) {
+          const nearFiveCityCap = isNearAnyFiveCityNpcByBehavior(p, 'captain', 7.5);
+          if (!nearEldoriaCap && !nearSolisCap && !nearAetherCap && !nearFrozenCap && !nearFiveCityCap) {
             sendSystemMessage(
               p,
-              'Speak with Captain Aldemar (Eldoria), Captain Mirella (Port Solis), Admiral Vane (Aetherport), or Captain Sigurd (Frozen Harbor) to board a galleon.',
+              'Speak with a Harbor Captain (Eldoria, Port Solis, Aetherport, Frozen Harbor, Aurelion, Sylvaris, Azrakar, Frosthaven, or Dreadmoor) to board a galleon.',
               'system'
             );
             return;
@@ -6385,18 +6752,24 @@ export class ErrorOverlay {}
             ? 'port_solis'
             : nearSolisCap
             ? 'eldoria_harbor'
-            : nearFrozenCap
+            : nearFrozenCap || nearFiveCityCap
             ? 'eldoria_harbor'
             : 'port_solis';
           const resolvedDest =
             requestedDest === 'eldoria_harbor' ||
             requestedDest === 'port_solis' ||
             requestedDest === 'aetherport' ||
-            requestedDest === 'frozen_harbor'
+            requestedDest === 'frozen_harbor' ||
+            isFiveCityPortId(requestedDest)
               ? requestedDest
               : defaultDest;
-          if (resolvedDest === 'frozen_harbor' && !isPlayerIceContinentPremium(p, nowShip)) {
-            sendPremiumGateBlocked(p);
+          if ((resolvedDest === 'frozen_harbor' || isFiveCityPortId(resolvedDest)) && !isPlayerIceContinentPremium(p, nowShip)) {
+            sendPremiumGateBlocked(
+              p,
+              isFiveCityPortId(resolvedDest)
+                ? `${FIVE_CITIES_PORT_DESTINATIONS[resolvedDest].name} requires an active 30-day Premium Membership.`
+                : undefined
+            );
             return;
           }
           const fee = Math.max(0, Math.round(getWorldConfig().shipTravelFee ?? 100));
@@ -6404,8 +6777,13 @@ export class ErrorOverlay {}
             sendSystemMessage(p, `Not enough carried gold for passage (need ${fee} gp).`, 'system');
             return;
           }
-          const destAnchor =
-            resolvedDest === 'frozen_harbor'
+          const destAnchor = isFiveCityPortId(resolvedDest)
+            ? {
+                x: FIVE_CITIES_PORT_DESTINATIONS[resolvedDest].x,
+                z: FIVE_CITIES_PORT_DESTINATIONS[resolvedDest].z,
+                destName: FIVE_CITIES_PORT_DESTINATIONS[resolvedDest].name,
+              }
+            : resolvedDest === 'frozen_harbor'
               ? { x: FROZEN_HARBOR_SPAWN.x, z: FROZEN_HARBOR_SPAWN.z, destName: 'Frozen Harbor Town' }
               : resolvedDest === 'aetherport'
               ? { x: 344, z: 1, destName: 'Aetherport Grand Harbor' }
@@ -7688,6 +8066,74 @@ export class ErrorOverlay {}
                   ? `Hold steady, ${p.char.name}. Beyond the South Gate lies the North Desert (Lv.50+). Inside Egypt's walls you are safe.`
                   : `Welcome to the Royal Pharaoh\'s Palace, ${p.char.name}. I am Vizier Tarek. Ask about Egypt, the desert, or hidden tombs.`;
             }
+          } else if (FIVE_CITIES_DIALOGUE_MAP.has(npc.id)) {
+            const spec = FIVE_CITIES_DIALOGUE_MAP.get(npc.id)!;
+            keywords = spec.keywords;
+            if (spec.behavior === 'captain') {
+              isShipCaptain = true;
+              const hasPrem = isPlayerIceContinentPremium(p);
+              const allPorts: {
+                id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor' | 'aurelion' | 'sylvaris' | 'azrakar' | 'frosthaven' | 'dreadmoor';
+                name: string;
+                subtitle: string;
+                fee: number;
+                premiumRequired?: boolean;
+                locked?: boolean;
+              }[] = [
+                { id: 'eldoria_harbor', name: 'Eldoria West Harbor', subtitle: 'Citadel Capital · Lv 1+', fee: shipFee },
+                { id: 'port_solis', name: 'Port Solis Harbor', subtitle: 'Coral Shores & Kraken · Lv 18+', fee: shipFee },
+                { id: 'aetherport', name: 'Aetherport Grand Harbor', subtitle: 'Darkwood Forest · Lv 50+', fee: shipFee },
+                { id: 'frozen_harbor', name: 'Frozen Harbor Town', subtitle: 'Ice Continent · Lv 8–150 (Premium)', fee: shipFee, premiumRequired: true, locked: !hasPrem },
+                ...FIVE_CITIES_PORT_IDS.map((pid) => ({
+                  id: pid,
+                  name: FIVE_CITIES_PORT_DESTINATIONS[pid].name,
+                  subtitle: FIVE_CITIES_PORT_DESTINATIONS[pid].subtitle,
+                  fee: shipFee,
+                  premiumRequired: true,
+                  locked: !hasPrem,
+                })),
+              ];
+              const filteredPorts = allPorts.filter((pt) => pt.id !== spec.cityId);
+              shipDestinations = filteredPorts;
+              shipDestination = filteredPorts[0].id;
+              shipDestinationName = filteredPorts[0].name;
+              actionHint = 'ship_travel';
+              reply = kw.includes('fee')
+                ? shipFee > 0 ? `Voyage passage is ${shipFee} gp across all connected harbors.` : 'Voyage passage is currently FREE!'
+                : kw === 'bye'
+                  ? 'Step onto the pier whenever you wish to sail!'
+                  : `${spec.greeting} Choose any harbor destination below.`;
+            } else if (spec.behavior === 'merchant') {
+              actionHint = 'open_shop';
+              reply = kw.includes('trade') || kw.includes('buy') || kw.includes('shop')
+                ? spec.topicReply
+                : spec.greeting;
+            } else if (spec.behavior === 'banker') {
+              actionHint = 'open_bank';
+              reply = kw.includes('bal') ? `Your Royal Bank balance is ${(p.char.bankGold || 0).toLocaleString()} gp.` : spec.greeting;
+            } else if (spec.behavior === 'depot') {
+              actionHint = 'open_depot';
+              reply = spec.greeting;
+            } else if (spec.behavior === 'innkeeper') {
+              if (kw.includes('heal') || kw.includes('rest')) {
+                p.char.hp = p.char.maxHp;
+                p.char.mp = p.char.maxMp;
+                p.char.feedSeconds = Math.max(p.char.feedSeconds || 0, 900);
+                clearHarmfulConditions(p);
+                p.dirtySync = true;
+                reply = `${spec.topicReply} Your HP, Mana, and Fed warmth are fully restored!`;
+              } else {
+                reply = spec.greeting;
+              }
+            } else if (spec.behavior === 'quest') {
+              reply = spec.extraTopicKeyword && kw.includes(spec.extraTopicKeyword)
+                ? spec.topicReply
+                : kw.includes('quest')
+                  ? `Open your Quest Journal to track ${spec.cityName} quests and rewards.`
+                  : spec.greeting;
+            } else {
+              reply = kw === 'bye' ? 'Safe journeys through the Premium realms!' : `${spec.greeting} ${spec.topicReply}`;
+            }
           } else if (
             npc.id === 'npc-captain-eldoria' ||
             npc.id === 'npc-captain-solis' ||
@@ -7697,7 +8143,7 @@ export class ErrorOverlay {}
             isShipCaptain = true;
             const hasIcePremium = isPlayerIceContinentPremium(p);
             const allPorts: {
-              id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor';
+              id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor' | 'aurelion' | 'sylvaris' | 'azrakar' | 'frosthaven' | 'dreadmoor';
               name: string;
               subtitle: string;
               fee: number;
@@ -7715,6 +8161,14 @@ export class ErrorOverlay {}
                 premiumRequired: true,
                 locked: !hasIcePremium,
               },
+              ...FIVE_CITIES_PORT_IDS.map((pid) => ({
+                id: pid,
+                name: FIVE_CITIES_PORT_DESTINATIONS[pid].name,
+                subtitle: FIVE_CITIES_PORT_DESTINATIONS[pid].subtitle,
+                fee: shipFee,
+                premiumRequired: true,
+                locked: !hasIcePremium,
+              })),
             ];
             const currentPort =
               npc.id === 'npc-captain-eldoria'
@@ -7738,10 +8192,8 @@ export class ErrorOverlay {}
             } else if (kw === 'bye') {
               reply = 'Step onto the gangplank whenever you are ready to set sail!';
             } else {
-              reply = `Ahoy, ${p.char.name}! Our flagship sails between ${filteredPorts
-                .map((d) => d.name)
-                .join(', ')}. Passage is ${shipFee > 0 ? `${shipFee} gp` : 'Free'}${
-                !hasIcePremium && currentPort !== 'frozen_harbor' ? ' (Frozen Harbor requires 30-day Premium)' : ''
+              reply = `Ahoy, ${p.char.name}! Our flagship sails to ${filteredPorts.length} harbors including the Five Premium Cities (Aurelion, Sylvaris, Azrakar, Frosthaven, Dreadmoor). Passage is ${shipFee > 0 ? `${shipFee} gp` : 'Free'}${
+                !hasIcePremium ? ' (Premium harbors require active 30-day Premium)' : ''
               }. Pick a destination to embark!`;
             }
           } else if (npc.id === 'npc-frozen-innkeeper') {
@@ -7846,7 +8298,8 @@ export class ErrorOverlay {}
             (egyptTemple && egyptTemple.floor === p.floor && Math.hypot(egyptTemple.x - p.x, egyptTemple.z - p.z) <= 7.2) ||
             (isisTemple && isisTemple.floor === p.floor && Math.hypot(isisTemple.x - p.x, isisTemple.z - p.z) <= 7.2) ||
             (anubisTemple && anubisTemple.floor === p.floor && Math.hypot(anubisTemple.x - p.x, anubisTemple.z - p.z) <= 7.2) ||
-            (frozenTemple && frozenTemple.floor === p.floor && Math.hypot(frozenTemple.x - p.x, frozenTemple.z - p.z) <= 7.2);
+            (frozenTemple && frozenTemple.floor === p.floor && Math.hypot(frozenTemple.x - p.x, frozenTemple.z - p.z) <= 7.2) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'quest', 7.2);
           if (!nearTemple) {
             sendSystemMessage(
               p,
@@ -7901,18 +8354,20 @@ export class ErrorOverlay {}
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
             (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
             (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5) ||
-            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5);
+            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'banker', 7.5);
           if (!nearBanker) {
             sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to deposit gold.', 'system');
             return;
           }
-          const amt = Math.floor(Number(msg.amount) || 0);
-          if (amt <= 0 || amt > p.char.gold) {
+          const amt = parseSafeGoldAmount(msg.amount);
+          const curBank = p.char.bankGold || 0;
+          if (amt <= 0 || amt > p.char.gold || curBank + amt > MAX_SAFE_GOLD) {
             sendSystemMessage(p, 'Invalid deposit amount.', 'system');
             return;
           }
           p.char.gold -= amt;
-          p.char.bankGold = (p.char.bankGold || 0) + amt;
+          p.char.bankGold = curBank + amt;
           sendSystemMessage(p, `Deposited ${amt} gp into Royal Bank (Balance: ${p.char.bankGold} gp).`, 'system');
           p.dirtySync = true;
           savedSessions.set(p.id, cloneCharacterData(p.char));
@@ -7931,15 +8386,16 @@ export class ErrorOverlay {}
             (solisBanker && solisBanker.floor === p.floor && Math.hypot(solisBanker.x - p.x, solisBanker.z - p.z) <= 7.5) ||
             (aetherBanker && aetherBanker.floor === p.floor && Math.hypot(aetherBanker.x - p.x, aetherBanker.z - p.z) <= 7.5) ||
             (egyptBanker && egyptBanker.floor === p.floor && Math.hypot(egyptBanker.x - p.x, egyptBanker.z - p.z) <= 7.5) ||
-            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5);
+            (frozenBanker && frozenBanker.floor === p.floor && Math.hypot(frozenBanker.x - p.x, frozenBanker.z - p.z) <= 7.5) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'banker', 7.5);
           if (!nearBanker) {
             sendSystemMessage(p, 'Visit a Royal Banker (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to withdraw gold.', 'system');
             return;
           }
-          const amt = Math.floor(Number(msg.amount) || 0);
+          const amt = parseSafeGoldAmount(msg.amount);
           const bal = p.char.bankGold || 0;
-          if (amt <= 0 || amt > bal) {
-            sendSystemMessage(p, 'Insufficient Royal Bank balance.', 'system');
+          if (amt <= 0 || amt > bal || (p.char.gold || 0) + amt > MAX_SAFE_GOLD) {
+            sendSystemMessage(p, amt > 0 && (p.char.gold || 0) + amt > MAX_SAFE_GOLD ? 'Carried gold limit reached.' : 'Insufficient Royal Bank balance.', 'system');
             return;
           }
           p.char.bankGold = bal - amt;
@@ -7962,7 +8418,8 @@ export class ErrorOverlay {}
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
             (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
             (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
-            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'depot', 7.5);
           if (!nearKeeper) {
             sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to store items.', 'system');
             return;
@@ -8002,7 +8459,8 @@ export class ErrorOverlay {}
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
             (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
             (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
-            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'depot', 7.5);
           if (!nearKeeper) {
             sendSystemMessage(p, 'Visit a Vaultkeeper (Eldoria, Port Solis, Aetherport, Egypt, or Frozen Harbor) to withdraw items.', 'system');
             return;
@@ -8042,7 +8500,8 @@ export class ErrorOverlay {}
             (solisKeeper && solisKeeper.floor === p.floor && Math.hypot(solisKeeper.x - p.x, solisKeeper.z - p.z) <= 7.5) ||
             (aetherKeeper && aetherKeeper.floor === p.floor && Math.hypot(aetherKeeper.x - p.x, aetherKeeper.z - p.z) <= 7.5) ||
             (egyptKeeper && egyptKeeper.floor === p.floor && Math.hypot(egyptKeeper.x - p.x, egyptKeeper.z - p.z) <= 7.5) ||
-            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5);
+            (frozenKeeper && frozenKeeper.floor === p.floor && Math.hypot(frozenKeeper.x - p.x, frozenKeeper.z - p.z) <= 7.5) ||
+            isNearAnyFiveCityNpcByBehavior(p, 'depot', 7.5);
           if (!nearKeeper) {
             sendSystemMessage(p, 'Visit a Vaultkeeper to organize your Depot.', 'system');
             return;
@@ -8352,9 +8811,73 @@ export class ErrorOverlay {}
         }
 
         case 'update_guild': {
-          p.char.guildId = typeof msg.guildId === 'string' ? msg.guildId.slice(0, 64) : '';
-          p.char.guildTag = typeof msg.guildTag === 'string' ? msg.guildTag.slice(0, 5) : '';
-          p.dirtySync = true;
+          // Never trust client-supplied guildId/guildTag directly.
+          // Always derive from authoritative portal guild membership, or verify Firestore membership via ID token.
+          const membership = findGuildForCharacter(p.id);
+          if (membership) {
+            if (p.char.guildId !== membership.guild.id || p.char.guildTag !== membership.guild.tag) {
+              p.char.guildId = membership.guild.id;
+              p.char.guildTag = membership.guild.tag;
+              p.dirtySync = true;
+            }
+            break;
+          }
+          const requestedGuildId = typeof msg.guildId === 'string' ? msg.guildId.trim() : '';
+          if (!requestedGuildId) {
+            if (p.char.guildId || p.char.guildTag) {
+              p.char.guildId = '';
+              p.char.guildTag = '';
+              p.dirtySync = true;
+            }
+            break;
+          }
+          const idToken = typeof msg.idToken === 'string' ? msg.idToken.trim() : '';
+          if (!idToken) {
+            appendAuditLog(
+              'ws_guild_spoof_rejected',
+              p.id,
+              `Rejected unverified update_guild (requested=${requestedGuildId.slice(0, 64)})`,
+              'security'
+            );
+            p.char.guildId = '';
+            p.char.guildTag = '';
+            p.dirtySync = true;
+            break;
+          }
+          if (!checkRateLimit(`ws_guild_verify:${p.id}`, 6, 60_000)) {
+            break;
+          }
+          const charOwnerId = getOrInitCharacterMeta(p.id).accountId || '';
+          const playerSnapshot = p;
+          void verifyFirestoreGuildMembership(requestedGuildId, idToken).then((verified) => {
+            if (players.get(playerSnapshot.id) !== playerSnapshot) return;
+            if (!verified) {
+              appendAuditLog(
+                'ws_guild_spoof_rejected',
+                playerSnapshot.id,
+                `Rejected Firestore-unverified update_guild (requested=${requestedGuildId.slice(0, 64)})`,
+                'security'
+              );
+              return;
+            }
+            const verifiedAcc = findAccountByGoogleUid(verified.uid);
+            const matchesOwner =
+              !charOwnerId ||
+              (verifiedAcc &&
+                resolveCanonicalAccountId(verifiedAcc.id) === resolveCanonicalAccountId(charOwnerId));
+            if (!matchesOwner) {
+              appendAuditLog(
+                'ws_guild_spoof_rejected',
+                playerSnapshot.id,
+                `Rejected cross-account update_guild (requested=${requestedGuildId.slice(0, 64)})`,
+                'security'
+              );
+              return;
+            }
+            playerSnapshot.char.guildId = verified.guildId;
+            playerSnapshot.char.guildTag = verified.guildTag;
+            playerSnapshot.dirtySync = true;
+          });
           break;
         }
 
@@ -8364,10 +8887,19 @@ export class ErrorOverlay {}
           if (!target || target.id === p.id) return;
           if (!p.partyId) {
             const pid = nextId('party');
-            parties.set(pid, { id: pid, leaderId: p.id, memberIds: new Set([p.id]), sharedXp: true });
+            parties.set(pid, {
+              id: pid,
+              leaderId: p.id,
+              memberIds: new Set([p.id]),
+              invitedPlayerIds: new Set(),
+              sharedXp: true,
+            });
             p.partyId = pid;
             broadcastPartyState(pid);
           }
+          const party = parties.get(p.partyId);
+          if (!party) return;
+          party.invitedPlayerIds.add(target.id);
           sendJson(target.ws, {
             type: 'party_invite_received',
             partyId: p.partyId,
@@ -8382,6 +8914,15 @@ export class ErrorOverlay {}
           const partyId = typeof msg.partyId === 'string' ? msg.partyId : '';
           const party = parties.get(partyId);
           if (!party) return;
+          if (!consumePartyInvite(party.invitedPlayerIds, p.id)) {
+            appendAuditLog(
+              'ws_party_force_join_rejected',
+              p.id,
+              `Rejected uninvited party_accept for party ${partyId.slice(0, 64)}`,
+              'security'
+            );
+            return;
+          }
           if (p.partyId && p.partyId !== partyId) {
             const old = parties.get(p.partyId);
             old?.memberIds.delete(p.id);
@@ -8535,7 +9076,13 @@ export class ErrorOverlay {}
             const toValid =
               !trade.toItemUid ||
               (p2Slot && p2Slot.itemId === trade.toItemId && p2Slot.qty >= p2Qty && ITEMS[p2Slot.itemId]?.tradeable !== false);
-            const goldValid = p1.char.gold >= trade.fromGold && p2.char.gold >= trade.toGold;
+            const goldValid =
+              trade.fromGold >= 0 &&
+              trade.toGold >= 0 &&
+              p1.char.gold >= trade.fromGold &&
+              p2.char.gold >= trade.toGold &&
+              p1.char.gold - trade.fromGold + trade.toGold <= MAX_SAFE_GOLD &&
+              p2.char.gold - trade.toGold + trade.fromGold <= MAX_SAFE_GOLD;
 
             if (!fromValid || !toValid || !goldValid) {
               trade.fromAccepted = false;
@@ -8744,6 +9291,7 @@ export class ErrorOverlay {}
     });
 
     let playerId: string | null = null;
+    const socketLimiter = createSocketRateLimiter({ maxPerSec: 60, maxPer10Sec: 300 });
     const wsCookieToken = parseCookieHeader(req.headers.cookie, 'er_session');
     wsAliveMap.set(ws, true);
     ws.on('pong', () => {
@@ -8752,12 +9300,19 @@ export class ErrorOverlay {}
 
     ws.on('message', (raw) => {
       wsAliveMap.set(ws, true);
-      let msg: Record<string, any>;
+      if (!socketLimiter.allow()) {
+        return;
+      }
+      let parsed: unknown;
       try {
-        msg = JSON.parse(String(raw));
+        parsed = JSON.parse(String(raw));
       } catch {
         return;
       }
+      if (!isPlainJsonObject(parsed) || typeof parsed.type !== 'string') {
+        return;
+      }
+      const msg = parsed as Record<string, any>;
 
       if (msg.type === 'ping') {
         sendJson(ws, {
@@ -8771,6 +9326,7 @@ export class ErrorOverlay {}
       }
 
       if (msg.type === 'join') {
+        if (playerId) return;
         const sp = processPlayerJoin(ws, msg, wsCookieToken, 'ws', null);
         if (sp) playerId = sp.id;
         return;
@@ -8842,6 +9398,34 @@ export class ErrorOverlay {}
   setInterval(() => {
     void flushWorldStateAsync();
     void flushPortalStateAsync();
+    const nowSweep = Date.now();
+    // 1. Detect live Premium expirations for online players and push updates immediately
+    for (const live of players.values()) {
+      const canonicalId = resolveCanonicalAccountIdForPlayer(live);
+      if (!canonicalId) continue;
+      const wasActive = premiumLastActiveByPlayerId.get(live.id) ?? false;
+      const nowActive = isPlayerIceContinentPremium(live, nowSweep);
+      if (wasActive && !nowActive) {
+        recordPremiumExpiredIfNeeded(canonicalId, nowSweep);
+        syncPremiumToOnlineAccount(canonicalId, 'expired');
+      } else if (!wasActive && nowActive) {
+        syncPremiumToOnlineAccount(canonicalId, 'retry');
+      } else {
+        premiumLastActiveByPlayerId.set(live.id, nowActive);
+      }
+      // Safely return any online player inside a Premium realm when membership expires
+      if (!nowActive && (isInsideAnyPremiumRegionWorld(live.x, live.z) || isAnyPremiumRegionZone(live.char.zone))) {
+        relocatePlayerFromExpiredPremiumZone(
+          live,
+          'Your Premium Membership expired — returned safely to Eldoria Temple. All items, gold, and progress are preserved.'
+        );
+      }
+    }
+    // 2. Durable retry queue: recover any interrupted Premium synchronizations automatically
+    for (const pendingAccountId of getPendingSyncAccounts()) {
+      const retryRes = syncPremiumToOnlineAccount(pendingAccountId, 'retry');
+      markPremiumSyncResult(pendingAccountId, retryRes.ok, nowSweep, retryRes.error, true);
+    }
   }, 15_000);
 
   // Explicit environment identity validation (non-secret)
@@ -8875,6 +9459,29 @@ export class ErrorOverlay {}
   }, 30 * 60_000);
   backupInterval.unref?.();
 
+  setCommercialEventLogger((kind, detail) => {
+    if (kind === 'empty_overwrite_blocked' || kind === 'empty_overwrite_over_corrupt_blocked' || kind === 'quarantined_empty_write_blocked') {
+      recordPersistenceEvent('emptyOverwriteBlocked', detail);
+      appendAuditLog('commercial_empty_overwrite_blocked', 'system', detail, 'security');
+    } else if (kind === 'corrupt_quarantined') {
+      recordPersistenceEvent('corruptedSnapshotsRejected', detail);
+      appendAuditLog('commercial_corrupt_quarantined', 'system', detail, 'warn');
+    } else if (kind !== 'recovered_from_backup') {
+      recordPersistenceEvent('saveAckFailures', detail);
+    }
+  });
+  setExpansionEventLogger((kind, detail) => {
+    if (kind === 'empty_overwrite_blocked' || kind === 'empty_overwrite_over_corrupt_blocked' || kind === 'quarantined_empty_write_blocked') {
+      recordPersistenceEvent('emptyOverwriteBlocked', detail);
+      appendAuditLog('expansion_empty_overwrite_blocked', 'system', detail, 'security');
+    } else if (kind === 'corrupt_quarantined') {
+      recordPersistenceEvent('corruptedSnapshotsRejected', detail);
+      appendAuditLog('expansion_corrupt_quarantined', 'system', detail, 'warn');
+    } else if (kind !== 'recovered_from_backup') {
+      recordPersistenceEvent('saveAckFailures', detail);
+    }
+  });
+
   const handleShutdown = () => {
     for (const live of players.values()) {
       live.char.posX = Number(live.x.toFixed(2));
@@ -8889,9 +9496,18 @@ export class ErrorOverlay {}
     }
     const worldOk = flushWorldStateSync(true);
     const portalOk = flushPortalStateSync(true);
+    const commercialOk = flushCommercialStateSync(true);
+    const expansionOk = flushExpansionStateSync(true);
     const snap = createAutomatedBackupSnapshot('shutdown', 'frequent');
-    if (!worldOk || !portalOk || !snap.ok) {
-      console.error('SHUTDOWN PERSISTENCE WARNING:', { worldOk, portalOk, backupOk: snap.ok, backupVerified: snap.verified });
+    if (!worldOk || !portalOk || !commercialOk || !expansionOk || !snap.ok) {
+      console.error('SHUTDOWN PERSISTENCE WARNING:', {
+        worldOk,
+        portalOk,
+        commercialOk,
+        expansionOk,
+        backupOk: snap.ok,
+        backupVerified: snap.verified,
+      });
     }
     process.exit(0);
   };

@@ -2100,6 +2100,115 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 32, className
             <polygon points="20,10 24,14 20,18 16,14" fill="#e0f2fe" stroke="#0284c7" strokeWidth="1.1" />
           </g>
         );
+      // ===================== FIVE PREMIUM CITIES (33 BESPOKE ITEMS) =====================
+      case 'aurelion_signet_scrap':
+      case 'aurelion_royal_seal':
+      case 'dreadmoor_demonic_sigil':
+        return (
+          <g>
+            <polygon points="20,6 31,13 31,27 20,34 9,27 9,13" fill={item.id === 'dreadmoor_demonic_sigil' ? '#450a0a' : '#78350f'} stroke={item.id === 'dreadmoor_demonic_sigil' ? '#f87171' : '#fde047'} strokeWidth="1.8" />
+            <circle cx="20" cy="20" r="6" fill={item.id === 'dreadmoor_demonic_sigil' ? '#dc2626' : '#f59e0b'} stroke="#fffbeb" strokeWidth="1" />
+          </g>
+        );
+      case 'aurelion_suncrest_feather':
+        return (
+          <g>
+            <path d="M10 31 Q20 20 30 8 Q28 21 15 30 Z" fill="#f59e0b" stroke="#fef08a" strokeWidth="1.3" />
+            <line x1="9" y1="32" x2="29" y2="9" stroke="#fffbeb" strokeWidth="1.5" strokeLinecap="round" />
+          </g>
+        );
+      case 'aurelion_sovereign_claymore':
+      case 'sylvaris_thorn_blade':
+      case 'azrakar_pharaoh_khopesh':
+      case 'dreadmoor_abyss_greatsword': {
+        const bladeColor = item.id === 'sylvaris_thorn_blade' ? '#34d399' : item.id === 'azrakar_pharaoh_khopesh' ? '#fbbf24' : item.id === 'dreadmoor_abyss_greatsword' ? '#c084fc' : '#fde047';
+        const edgeColor = item.id === 'dreadmoor_abyss_greatsword' ? '#dc2626' : item.id === 'sylvaris_thorn_blade' ? '#064e3b' : '#78350f';
+        return (
+          <g>
+            <polygon points="33,6 30,11 18,24 14,20 28,8" fill={bladeColor} stroke={edgeColor} strokeWidth="1.2" />
+            <line x1="11" y1="18" x2="22" y2="29" stroke="#e2e8f0" strokeWidth="2.6" strokeLinecap="round" />
+            <line x1="15" y1="25" x2="8" y2="32" stroke="#475569" strokeWidth="3.2" strokeLinecap="round" />
+          </g>
+        );
+      }
+      case 'frosthaven_glacier_halberd':
+        return (
+          <g>
+            <line x1="8" y1="33" x2="29" y2="10" stroke="#475569" strokeWidth="3.2" strokeLinecap="round" />
+            <path d="M19 8 Q34 8 33 22 Q25 22 20 15 Z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.4" />
+          </g>
+        );
+      case 'aurelion_gilded_bow':
+      case 'sylvaris_canopy_bow':
+      case 'frosthaven_storm_bow':
+      case 'azrakar_mirage_crossbow':
+      case 'dreadmoor_soul_crossbow': {
+        const bowCol = item.id.startsWith('sylvaris') ? '#10b981' : item.id.startsWith('frosthaven') ? '#38bdf8' : item.id.startsWith('dreadmoor') ? '#a855f7' : '#f59e0b';
+        return (
+          <g>
+            <path d="M12 7 Q28 20 12 33" fill="none" stroke={bowCol} strokeWidth="3" strokeLinecap="round" />
+            <line x1="12" y1="7" x2="12" y2="33" stroke="#e2e8f0" strokeWidth="1.1" />
+            <line x1="8" y1="20" x2="31" y2="20" stroke="#fef08a" strokeWidth="1.6" />
+            <polygon points="33,20 27,17 27,23" fill={bowCol} />
+          </g>
+        );
+      }
+      case 'aurelion_solar_scepter':
+      case 'sylvaris_emerald_staff':
+      case 'azrakar_anubis_rod':
+      case 'frosthaven_skadiir_staff':
+      case 'dreadmoor_doom_scepter': {
+        const gemCol = item.id.startsWith('sylvaris') ? '#10b981' : item.id.startsWith('frosthaven') ? '#38bdf8' : item.id.startsWith('dreadmoor') ? '#dc2626' : item.id.startsWith('azrakar') ? '#f97316' : '#fbbf24';
+        return (
+          <g>
+            <line x1="9" y1="33" x2="26" y2="14" stroke="#78350f" strokeWidth="3" strokeLinecap="round" />
+            <circle cx="27" cy="12" r="5.5" fill={gemCol} stroke="#fef08a" strokeWidth="1.5" />
+            <circle cx="27" cy="12" r="2.2" fill="#fffbeb" opacity="0.85" />
+          </g>
+        );
+      }
+      case 'aurelion_imperial_cuirass':
+      case 'sylvaris_nature_cloak':
+      case 'frosthaven_royal_plate':
+      case 'dreadmoor_phantom_mantle': {
+        const armCol = item.id.startsWith('sylvaris') ? '#059669' : item.id.startsWith('frosthaven') ? '#0284c7' : item.id.startsWith('dreadmoor') ? '#581c87' : '#d97706';
+        return (
+          <g>
+            <path d="M11 9 H29 L33 16 L28 19 V32 H12 V19 L7 16 Z" fill={armCol} stroke="#fef08a" strokeWidth="1.5" />
+            <polygon points="20,14 24,20 20,26 16,20" fill="#fffbeb" opacity="0.7" />
+          </g>
+        );
+      }
+      case 'aurelion_royal_signet_ring':
+        return (
+          <g>
+            <circle cx="20" cy="22" r="8.5" fill="none" stroke="#eab308" strokeWidth="3.4" />
+            <polygon points="20,9 24.5,14 20,19 15.5,14" fill="#fef08a" stroke="#92400e" strokeWidth="1" />
+          </g>
+        );
+      case 'azrakar_sunward_helm':
+        return (
+          <g>
+            <path d="M10 27 L12 13 Q20 7 28 13 L30 27 Z" fill="#b45309" stroke="#fde047" strokeWidth="1.7" />
+            <polygon points="20,9 23,16 17,16" fill="#38bdf8" />
+          </g>
+        );
+      case 'sylvaris_amber_sap':
+      case 'sylvaris_elven_relic':
+      case 'sylvaris_worldtree_seed':
+      case 'azrakar_scarab_shell':
+      case 'azrakar_sun_tablet':
+      case 'frosthaven_ice_horn':
+      case 'frosthaven_jarl_crest':
+      case 'dreadmoor_cursed_bone': {
+        const relicCol = item.id.startsWith('sylvaris') ? '#10b981' : item.id.startsWith('frosthaven') ? '#38bdf8' : item.id.startsWith('dreadmoor') ? '#a855f7' : '#f59e0b';
+        return (
+          <g>
+            <polygon points="20,7 30,17 26,32 14,32 10,17" fill={relicCol} stroke="#fef9c3" strokeWidth="1.3" />
+            <circle cx="20" cy="20" r="3.6" fill="#fffbeb" opacity="0.65" />
+          </g>
+        );
+      }
       default:
         return <circle cx="20" cy="20" r="9" fill="#94a3b8" stroke="#e2e8f0" strokeWidth="1.2" />;
     }

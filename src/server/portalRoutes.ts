@@ -41,15 +41,22 @@ import {
   validateHouseFurnitureList,
 } from '../shared/housingPremium.ts';
 import {
+  applyPremiumEntitlementIdempotent,
+  applyPremiumRevocation,
   getHouseRecord,
+  getPendingSyncAccounts,
   getPlayerExpansionProgress,
   getPremiumRecord,
+  getPremiumStatusSnapshot,
   listHouseRecords,
+  listPremiumAuditLogs,
+  markPremiumSyncResult,
   saveExpansionProgress,
   setHouseRecord,
-  setPremiumRecord,
+  setPremiumAccountResolver,
 } from './expansionStore.ts';
-import { attachCommercialRoutes } from './paymobRoutes.ts';
+import { attachCommercialRoutes, reconcilePaidOrdersForAccount } from './paymobRoutes.ts';
+import { verifyAndSyncFirestoreEntitlementForAccount } from './firestoreEntitlementVerifier.ts';
 import {
   evaluateAchievements,
   type AccountCharacterSummary,
@@ -88,6 +95,7 @@ import {
   flushPortalStateSync,
   getAccountAliasesSnapshot,
   getAccountById,
+  getAllAliasIdsForCanonical,
   getAllAccounts,
   getDeletedCharacterTombstone,
   getOrInitCharacterMeta,
@@ -132,9 +140,11 @@ import {
   verifyBackupSnapshot,
   verifyFirebaseIdToken,
   verifySecret,
+  PORTAL_DATA_DIR,
   type ServerAccountRecord,
 } from './portalStore.ts';
 import { getEnvironmentIdentity, validateBackupTargetCompatibility } from './envIdentity.ts';
+import { detectRestoreConflicts, verifySnapshotDirectoryIntegrity } from './recoveryManager.ts';
 import os from 'os';
 
 export interface PortalRouteDeps {
@@ -162,6 +172,16 @@ export interface PortalRouteDeps {
   flushWorldPersist: () => boolean | void;
   onKickPlayer: (charId: string, reason: string) => void;
   onGuildSynced: (charId: string, guildId: string, guildTag: string) => void;
+  onPremiumEntitlementChanged?: (
+    accountId: string,
+    reason: 'activated' | 'extended' | 'revoked' | 'expired' | 'retry',
+    details?: { orderId?: string; referenceNumber?: string; message?: string }
+  ) => {
+    ok: boolean;
+    onlineClientsNotified: number;
+    queuedForOfflineLogin: boolean;
+    error?: string;
+  };
 }
 
 const SERVER_BOOT_AT = Date.now();
@@ -251,6 +271,7 @@ function cleanCharacterName(raw: unknown): string {
 }
 
 export function createPortalRouter(deps: PortalRouteDeps) {
+  setPremiumAccountResolver(resolveCanonicalAccountId);
   const router = express.Router();
   const inFlightIdentityLocks = new Map<string, Promise<void>>();
 
@@ -1982,10 +2003,13 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
   router.get('/admin/players', requireAdmin, (_req, res) => {
     const onlineIds = new Set(deps.players.keys());
+    const now = Date.now();
     const accs = getAllAccounts().map((a) => ({
       ...toPublicAccount(a),
+      firebaseUid: a.googleUid || null,
       characterCount: a.characterIds.length,
       characterIds: a.characterIds,
+      premium: getPremiumStatusSnapshot(a.id, now),
     }));
     const chars = getAllCharactersMerged().map(({ char, online }) => {
       const meta = getOrInitCharacterMeta(char.id);
@@ -2304,9 +2328,13 @@ export function createPortalRouter(deps: PortalRouteDeps) {
           ? 'failed'
           : 'pending',
       cloudBucketStatus: cloud.status,
+      operationalStatus: cloud.operationalStatus,
       cloudBucketConfigured: cloud.configured,
       cloudBackupBucket: cloud.bucket,
       cloudBackupPrefix: cloud.prefix,
+      commercialStateSaveAt: health.lastSuccessfulCommercialSaveAt,
+      expansionStateSaveAt: health.lastSuccessfulExpansionSaveAt,
+      safeWriteProtectionsActive: true,
       onlinePlayers: deps.players.size,
       savedSessionsCount: deps.savedSessions.size,
       characterRecordsCount: deps.savedSessions.size,
@@ -2493,10 +2521,19 @@ export function createPortalRouter(deps: PortalRouteDeps) {
         res.status(409).json(result);
         return;
       }
+      const integrity = verifySnapshotDirectoryIntegrity(stageDir);
+      if (!integrity.ok) {
+        res.status(409).json({ ok: false, verified: false, error: integrity.reason || 'staged_integrity_failed' });
+        return;
+      }
+      const conflictReport = detectRestoreConflicts({
+        snapshotDir: stageDir,
+        targetDataDir: PORTAL_DATA_DIR,
+      });
       appendAuditLog(
         'admin_cloud_restore_staged',
         adminAcc.email,
-        `Staged verified cloud restore ${objectPrefix} for env=${envId.environmentId}`,
+        `Staged verified cloud restore ${objectPrefix} for env=${envId.environmentId} (conflicts=${conflictReport.conflicts.length})`,
         'security'
       );
       res.json({
@@ -2505,7 +2542,8 @@ export function createPortalRouter(deps: PortalRouteDeps) {
         preRestoreBackupDir: preBackup.dir ? path.basename(preBackup.dir) : null,
         verified: true,
         restoredFiles: result.restoredFiles,
-        message: 'Backup downloaded, checksum-verified, and compatibility-checked. Pre-restore backup created. Restart with verified stage to apply safely.',
+        conflictReport,
+        message: 'Backup downloaded, checksum-verified, conflict-checked, and compatibility-checked. Pre-restore backup created.',
       });
     } finally {
       try {
@@ -2663,22 +2701,88 @@ export function createPortalRouter(deps: PortalRouteDeps) {
   // =========================================================================
   // ADDITIVE PREMIUM ACCOUNT (Server-Authoritative 30-day Duration + Gate)
   // =========================================================================
+  const PREMIUM_CITY_PORT_IDS = ['frozen_harbor', 'aurelion', 'sylvaris', 'azrakar', 'frosthaven', 'dreadmoor'] as const;
+
   router.get('/premium/status', requireAuth, (req, res) => {
     const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const canonicalId = resolveCanonicalAccountId(acc.id);
     const now = Date.now();
-    const rec = getPremiumRecord(acc.id);
-    const active = isPremiumActive(rec, now);
+    reconcilePaidOrdersForAccount(canonicalId, resolveCanonicalAccountId, getAllAliasIdsForCanonical, now);
+    const snapshot = getPremiumStatusSnapshot(canonicalId, now);
     res.json({
-      active,
-      expiresAtMs: active ? rec!.expiresAtMs : 0,
-      daysRemaining: active ? Math.ceil((rec!.expiresAtMs - now) / 86_400_000) : 0,
+      ...snapshot,
+      canonicalAccountId: canonicalId,
+      unlockedPremiumCities: snapshot.active ? [...PREMIUM_CITY_PORT_IDS] : [],
+      sanctumGate: PREMIUM_SANCTUM_GATE,
+    });
+  });
+
+  router.post('/premium/refresh', requireAuth, async (req, res) => {
+    const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const canonicalId = resolveCanonicalAccountId(acc.id);
+    const now = Date.now();
+    const recRes = reconcilePaidOrdersForAccount(
+      canonicalId,
+      resolveCanonicalAccountId,
+      getAllAliasIdsForCanonical,
+      now
+    );
+
+    const firebaseIdToken =
+      typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+    const fsRes = await verifyAndSyncFirestoreEntitlementForAccount({
+      account: acc,
+      canonicalAccountId: canonicalId,
+      firebaseIdToken,
+      nowMs: now,
+    });
+
+    if (fsRes.action === 'ownership_mismatch') {
+      res.status(403).json({
+        ok: false,
+        error: fsRes.error || 'Firebase account mismatch.',
+        firestoreVerified: false,
+        firestoreAction: fsRes.action,
+      });
+      return;
+    }
+
+    const snapshot = getPremiumStatusSnapshot(canonicalId, now);
+    let onlineSynced = false;
+    if (deps.onPremiumEntitlementChanged) {
+      try {
+        const reason =
+          fsRes.action === 'revoked_from_firestore'
+            ? 'revoked'
+            : fsRes.action === 'activated_from_firestore'
+            ? 'activated'
+            : 'retry';
+        const sync = deps.onPremiumEntitlementChanged(canonicalId, reason);
+        onlineSynced = sync.ok;
+      } catch {
+        onlineSynced = false;
+      }
+    }
+    res.json({
+      ok: true,
+      reconciledCount: recRes.reconciledCount,
+      onlineSynced,
+      firestoreVerified: fsRes.firestoreVerified,
+      firestoreAction: fsRes.action,
+      ...(fsRes.error ? { firestoreError: fsRes.error } : {}),
+      canonicalAccountId: canonicalId,
+      unlockedPremiumCities: snapshot.active ? [...PREMIUM_CITY_PORT_IDS] : [],
+      ...snapshot,
       sanctumGate: PREMIUM_SANCTUM_GATE,
     });
   });
 
   router.post('/premium/enter-sanctum', requireAuth, (req, res) => {
     const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
-    const gateCheck = canEnterPremiumSanctum(getPremiumRecord(acc.id), Date.now());
+    const canonicalId = resolveCanonicalAccountId(acc.id);
+    const now = Date.now();
+    reconcilePaidOrdersForAccount(canonicalId, resolveCanonicalAccountId, getAllAliasIdsForCanonical, now);
+    const gateCheck = canEnterPremiumSanctum(getPremiumRecord(canonicalId, now), now);
     if (!gateCheck.allowed) {
       res.status(403).json({ allowed: false, error: gateCheck.reason });
       return;
@@ -2688,26 +2792,144 @@ export function createPortalRouter(deps: PortalRouteDeps) {
 
   router.post('/admin/premium', requireAdmin, (req, res) => {
     const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
-    const targetAccountId = typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
+    const rawTargetId = typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
     const action = req.body?.action === 'revoke' ? 'revoke' : 'grant';
     const days = Number(req.body?.days) || PREMIUM_DEFAULT_DAYS;
-    if (!targetAccountId) {
+    if (!rawTargetId) {
       res.status(400).json({ error: 'accountId is required.' });
       return;
     }
-    const existing = getPremiumRecord(targetAccountId);
-    const next =
-      action === 'revoke'
-        ? revokePremium(targetAccountId, adminAcc.email, Date.now())
-        : grantPremiumDays(existing, targetAccountId, days, adminAcc.email, Date.now());
-    setPremiumRecord(next);
+    const targetAccountId = resolveCanonicalAccountId(rawTargetId);
+    const targetAcc = getAccountById(targetAccountId);
+    if (!targetAcc) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    const now = Date.now();
+    const dispatchSync = (
+      reason: 'activated' | 'extended' | 'revoked' | 'expired' | 'retry'
+    ) => {
+      if (!deps.onPremiumEntitlementChanged) {
+        return { ok: true, onlineClientsNotified: 0, queuedForOfflineLogin: true };
+      }
+      try {
+        return deps.onPremiumEntitlementChanged(targetAccountId, reason);
+      } catch (err) {
+        return {
+          ok: false,
+          onlineClientsNotified: 0,
+          queuedForOfflineLogin: true,
+          error: err instanceof Error ? err.message : 'Sync dispatch error',
+        };
+      }
+    };
+
+    if (action === 'revoke') {
+      const revoked = applyPremiumRevocation({
+        accountId: targetAccountId,
+        grantedBy: adminAcc.email,
+        nowMs: now,
+      });
+      const sync = revoked.persisted
+        ? dispatchSync('revoked')
+        : { ok: false, onlineClientsNotified: 0, queuedForOfflineLogin: true, error: 'Failed to persist revocation.' };
+      markPremiumSyncResult(targetAccountId, sync.ok, Date.now(), sync.error, false);
+      const premiumStatus = getPremiumStatusSnapshot(targetAccountId, Date.now());
+      appendAuditLog(
+        'admin_premium_update',
+        adminAcc.email,
+        `Revoked Premium for ${targetAccountId} (${targetAcc.email}) sync=${sync.ok ? 'ok' : 'failed'}`,
+        sync.ok ? 'info' : 'warn'
+      );
+      res.json({
+        ok: true,
+        duplicate: false,
+        premium: getPremiumRecord(targetAccountId) || revoked.record,
+        premiumStatus,
+        active: premiumStatus.active,
+        sync,
+      });
+      return;
+    }
+
+    const clientKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim().slice(0, 80) : '';
+    const idempotencyKey = clientKey ? `admin_grant:${clientKey}` : `admin_grant:${targetAccountId}:${now}:${crypto.randomBytes(4).toString('hex')}`;
+    const grantRes = applyPremiumEntitlementIdempotent({
+      accountId: targetAccountId,
+      days,
+      grantedBy: adminAcc.email,
+      idempotencyKey,
+      nowMs: now,
+      meta: {
+        approvedBy: adminAcc.email,
+        approvedAtMs: now,
+        renewalStatus: 'manual',
+      },
+    });
+    const sync = grantRes.persisted
+      ? dispatchSync(grantRes.wasExtended ? 'extended' : 'activated')
+      : { ok: false, onlineClientsNotified: 0, queuedForOfflineLogin: true, error: 'Failed to persist Premium grant.' };
+    markPremiumSyncResult(targetAccountId, sync.ok, Date.now(), sync.error, false);
+    const premiumStatus = getPremiumStatusSnapshot(targetAccountId, Date.now());
     appendAuditLog(
       'admin_premium_update',
       adminAcc.email,
-      `${action === 'revoke' ? 'Revoked' : `Granted ${Math.min(365, Math.max(1, Math.floor(days)))}d`} Premium for ${targetAccountId}`,
+      `${grantRes.duplicate ? 'Deduplicated' : `Granted ${Math.min(365, Math.max(1, Math.floor(days)))}d`} Premium for ${targetAccountId} (${targetAcc.email}) sync=${sync.ok ? 'ok' : 'failed'}`,
+      sync.ok ? 'info' : 'warn'
+    );
+    res.json({
+      ok: true,
+      duplicate: grantRes.duplicate,
+      premium: getPremiumRecord(targetAccountId) || grantRes.record,
+      premiumStatus,
+      active: premiumStatus.active,
+      sync,
+    });
+  });
+
+  router.post('/admin/premium/retry-sync', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const rawAccountId = typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
+    const targets = rawAccountId ? [resolveCanonicalAccountId(rawAccountId)] : getPendingSyncAccounts();
+    const results = targets.map((accId) => {
+      let sync = { ok: true, onlineClientsNotified: 0, queuedForOfflineLogin: true, error: undefined as string | undefined };
+      if (deps.onPremiumEntitlementChanged) {
+        try {
+          sync = { error: undefined, ...deps.onPremiumEntitlementChanged(accId, 'retry') };
+        } catch (err) {
+          sync = {
+            ok: false,
+            onlineClientsNotified: 0,
+            queuedForOfflineLogin: true,
+            error: err instanceof Error ? err.message : 'Sync retry error',
+          };
+        }
+      }
+      markPremiumSyncResult(accId, sync.ok, Date.now(), sync.error, true);
+      return {
+        accountId: accId,
+        ok: sync.ok,
+        onlineClientsNotified: sync.onlineClientsNotified,
+        queuedForOfflineLogin: sync.queuedForOfflineLogin,
+        error: sync.error,
+        premiumStatus: getPremiumStatusSnapshot(accId, Date.now()),
+      };
+    });
+    appendAuditLog(
+      'admin_premium_sync_retried',
+      adminAcc.email,
+      `Retried Premium sync for ${results.length} account(s): ${results.filter((r) => r.ok).length} succeeded`,
       'info'
     );
-    res.json({ ok: true, premium: next, active: isPremiumActive(next, Date.now()) });
+    res.json({ ok: results.every((r) => r.ok), results });
+  });
+
+  router.get('/admin/premium/audit', requireAdmin, (req, res) => {
+    const limit = Math.min(200, Math.max(10, Number(req.query?.limit) || 60));
+    res.json({
+      logs: listPremiumAuditLogs(limit),
+      pendingSyncAccounts: getPendingSyncAccounts(),
+    });
   });
 
   // =========================================================================
@@ -2730,11 +2952,16 @@ export function createPortalRouter(deps: PortalRouteDeps) {
       res.status(404).json({ error: 'House not found.' });
       return;
     }
-    if (def.premiumRequired && !isPremiumActive(getPremiumRecord(acc.id), Date.now())) {
-      res.status(403).json({
-        error: 'An active 30-day Premium Membership is required to purchase Frozen Harbor Town homes.',
-      });
-      return;
+    const canonicalBuyerId = resolveCanonicalAccountId(acc.id);
+    const nowHouse = Date.now();
+    if (def.premiumRequired) {
+      reconcilePaidOrdersForAccount(canonicalBuyerId, resolveCanonicalAccountId, getAllAliasIdsForCanonical, nowHouse);
+      if (!isPremiumActive(getPremiumRecord(canonicalBuyerId, nowHouse), nowHouse)) {
+        res.status(403).json({
+          error: 'An active 30-day Premium Membership is required to purchase Frozen Harbor Town homes.',
+        });
+        return;
+      }
     }
     const rec = getHouseRecord(houseId);
     if (rec?.ownerAccountId) {
@@ -2908,6 +3135,10 @@ export function createPortalRouter(deps: PortalRouteDeps) {
     },
     flushWorldPersist: deps.flushWorldPersist,
     getZoneAt: deps.getZoneAt,
+    resolveAccountById: getAccountById,
+    resolveCanonicalAccountId,
+    getAccountAliasIds: getAllAliasIdsForCanonical,
+    onPremiumEntitlementChanged: deps.onPremiumEntitlementChanged,
   });
 
   return router;

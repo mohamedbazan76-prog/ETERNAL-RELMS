@@ -149,6 +149,7 @@ import {
   createAutoQualityScalerState,
   isWeakOrMobileDevice,
   stepAutoQualityScaler,
+  stepFrameTimeEma,
   type AutoQualityScalerState,
 } from './autoQualityScaler';
 import {
@@ -488,6 +489,9 @@ const _ugEgyptFog = new THREE.Color(0x3d2c1e);
 const _ugReefFog = new THREE.Color(0x133547);
 const _ugRimepeakFog = new THREE.Color(0x18344c);
 const _ruinsFog = new THREE.Color(0x4c3d32);
+const _aurelionFog = new THREE.Color(0x6f8fb0);
+const _sylvarisFog = new THREE.Color(0x285648);
+const _dreadmoorFog = new THREE.Color(0x2f2546);
 const _curFog = new THREE.Color(0x46516b);
 const _daySkyTint = new THREE.Color(0xffffff);
 const _aetherSkyTint = new THREE.Color(0xf2f8ff);
@@ -506,6 +510,9 @@ const _ugEgyptSkyTint = new THREE.Color(0x664930);
 const _ugReefSkyTint = new THREE.Color(0x266575);
 const _ugRimepeakSkyTint = new THREE.Color(0x2b5a82);
 const _ruinsSkyTint = new THREE.Color(0xd1b89a);
+const _aurelionSkyTint = new THREE.Color(0xfff6e0);
+const _sylvarisSkyTint = new THREE.Color(0xbce8d4);
+const _dreadmoorSkyTint = new THREE.Color(0x8872ad);
 const _curSkyTint = new THREE.Color(0xffffff);
 
 const _eldoriaSunCol = new THREE.Color(0xffe7bf);
@@ -525,6 +532,9 @@ const _ugF5SunCol = new THREE.Color(0xfca5a5);
 const _ugEgyptSunCol = new THREE.Color(0xffdf9e);
 const _ugReefSunCol = new THREE.Color(0x99f6e4);
 const _ugRimepeakSunCol = new THREE.Color(0xb8ecff);
+const _aurelionSunCol = new THREE.Color(0xfff0c8);
+const _sylvarisSunCol = new THREE.Color(0xcff7db);
+const _dreadmoorSunCol = new THREE.Color(0xbda6e8);
 const _curSunCol = new THREE.Color(0xffe7bf);
 
 const _eldoriaHemiSky = new THREE.Color(0x9cc5f4);
@@ -543,6 +553,9 @@ const _ugF5HemiSky = new THREE.Color(0xb5729a);
 const _ugEgyptHemiSky = new THREE.Color(0xd9b88c);
 const _ugReefHemiSky = new THREE.Color(0x52c7d4);
 const _ugRimepeakHemiSky = new THREE.Color(0x7cc8f8);
+const _aurelionHemiSky = new THREE.Color(0xbadcff);
+const _sylvarisHemiSky = new THREE.Color(0x76cca6);
+const _dreadmoorHemiSky = new THREE.Color(0x6d5896);
 const _curHemiSky = new THREE.Color(0x9cc5f4);
 
 const _eldoriaHemiGnd = new THREE.Color(0x424d3b);
@@ -559,6 +572,9 @@ const _ugF4HemiGnd = new THREE.Color(0x7c5a6e);
 const _ugF5HemiGnd = new THREE.Color(0x8c4a56);
 const _ugEgyptHemiGnd = new THREE.Color(0xa87a3d);
 const _ugReefHemiGnd = new THREE.Color(0x5e7d6c);
+const _aurelionHemiGnd = new THREE.Color(0x6a634c);
+const _sylvarisHemiGnd = new THREE.Color(0x284d3a);
+const _dreadmoorHemiGnd = new THREE.Color(0x2a2238);
 const _curHemiGnd = new THREE.Color(0x2e261d);
 
 const _eldoriaRimCol = new THREE.Color(0x74a4e8);
@@ -569,6 +585,9 @@ const _frostRimCol = new THREE.Color(0x9be2ff);
 const _venomRimCol = new THREE.Color(0x6ee788);
 const _calderaRimCol = new THREE.Color(0xff7738);
 const _ruinsRimCol = new THREE.Color(0xc49a76);
+const _aurelionRimCol = new THREE.Color(0xfde68a);
+const _sylvarisRimCol = new THREE.Color(0x6ee7b7);
+const _dreadmoorRimCol = new THREE.Color(0xc084fc);
 const _ugF2RimCol = new THREE.Color(0x38bdf8);
 const _ugReefRimCol = new THREE.Color(0x2dd4bf);
 const _ugF3RimCol = new THREE.Color(0xf97316);
@@ -1179,6 +1198,10 @@ export class GameEngine {
     if (this.isSoftwareGl && typeof performance !== 'undefined') {
       // Keep preview software-GL lightweight from frame 1 while preserving day/night mood & caves
       this.autoShadowsDisabled = true;
+      this.quality = 'low';
+      this.profile = QUALITY_PROFILES.low;
+      this.resolutionScale = 0.5;
+      this.effectsQuality = 'low';
     }
 
     this.renderer.outputColorSpace = UNIFIED_GAME_RENDERER_CONFIG.outputColorSpace;
@@ -1287,6 +1310,10 @@ export class GameEngine {
     });
     this.starField = new THREE.Points(starGeo, this.starMat);
     this.celestialGroup.add(this.sunDisc, this.moonDisc, this.starField);
+    this.celestialGroup.visible = false;
+    this.sunDisc.visible = false;
+    this.moonDisc.visible = false;
+    this.starField.visible = false;
     this.scene.add(this.celestialGroup);
 
     // RoomEnvironment PMREM is deferred until after first rendered frame on fast desktop GPUs
@@ -1371,9 +1398,10 @@ export class GameEngine {
     this.playerFillLight.position.set(0, 3.2, 8);
     this.scene.add(this.playerFillLight);
 
-    // Fixed pool of 5 cave PointLights pre-attached once (zero dynamic add/remove shader recompiles!)
-    // Constrained/mobile/low tiers drive up to 4 nearest lights; medium/high/ultra drive up to 5.
-    for (let i = 0; i < 5; i++) {
+    // Fixed pool of cave PointLights pre-attached once (zero dynamic add/remove shader recompiles!)
+    // Hardware GPUs & mobile drive up to 5 lights; software GL keeps 2 lights to trim per-pixel shader loops.
+    const cavePoolCount = this.isSoftwareGl ? 2 : 5;
+    for (let i = 0; i < cavePoolCount; i++) {
       const pl = new THREE.PointLight(0xffa64d, 0, 20, 1.45);
       pl.castShadow = false;
       pl.position.set(0, -100, 0);
@@ -1384,12 +1412,15 @@ export class GameEngine {
     }
 
     this.libs = createMaterialLibrary(this.renderer, this.isSoftwareGl);
-    this.libs.applyQuality(normalizedQuality);
-    this.world = buildFantasyWorld(this.renderer, this.libs, normalizedQuality);
+    this.libs.applyQuality(this.quality);
+    if (this.isSoftwareGl) {
+      this.libs.disableCustomShaders();
+    }
+    this.world = buildFantasyWorld(this.renderer, this.libs, this.quality);
     this.scene.add(this.world.group);
 
     try {
-      this.ambientLife = new AmbientWorldLife(normalizedQuality);
+      this.ambientLife = new AmbientWorldLife(this.quality);
       this.scene.add(this.ambientLife.group);
       this.scene.add(this.ambientLife.caveGroup);
     } catch (err) {
@@ -1607,7 +1638,7 @@ export class GameEngine {
     this.raycaster.layers.set(1);
 
     const initBudget = this.getCurrentLightBudget();
-    this.vfx = new CombatVfxSystem(this.scene, initialEffectsQuality, {
+    this.vfx = new CombatVfxSystem(this.scene, this.effectsQuality, {
       disableLights: initBudget.maxVfxPointLights === 0,
     });
 
@@ -1899,8 +1930,9 @@ export class GameEngine {
     } catch {
       this.csm = null;
     }
+    this.autoShadowsDisabled = true;
+    this.autoMonsterShadowsDisabled = true;
     this.renderer.shadowMap.enabled = false;
-    this.renderer.setPixelRatio(1);
     this.sunLight.castShadow = false;
     this.rimLight.visible = false;
     this.torchLight.visible = false;
@@ -1920,14 +1952,15 @@ export class GameEngine {
     } catch {
       // ignore custom shader disable errors
     }
-    // Strip any custom onBeforeCompile left on scene materials so built-in PBR shaders compile cleanly
+    // Strip custom onBeforeCompile only where actually attached before applying low PBR maps
+    const defaultCompile = THREE.Material.prototype.onBeforeCompile;
     try {
       this.scene.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m instanceof THREE.MeshStandardMaterial) {
-            m.onBeforeCompile = () => {};
+          if (m instanceof THREE.MeshStandardMaterial && m.onBeforeCompile !== defaultCompile) {
+            m.onBeforeCompile = defaultCompile;
             m.customProgramCacheKey = () => 'er_safe_std_v1';
             m.needsUpdate = true;
           }
@@ -1936,6 +1969,35 @@ export class GameEngine {
     } catch {
       // ignore traverse errors during emergency fallback
     }
+    try {
+      this.libs.applyQuality('low');
+    } catch {
+      // ignore material preset errors during emergency fallback
+    }
+    this.quality = 'low';
+    this.profile = QUALITY_PROFILES.low;
+    this.resolutionScale = Math.min(this.resolutionScale, 0.5);
+    this.effectsQuality = 'low';
+    this.vfx.setQuality('low');
+    this.applyQualityPixelRatio();
+    if (this.camera) {
+      const nextFar = Math.min(this.camera.far, this.profile.camFar);
+      if (this.camera.far !== nextFar) {
+        this.camera.far = nextFar;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+    for (const entry of this.monsterRigs.values()) {
+      setRigShadowCasting(entry.rig, false);
+      applyMonsterLodDistances(entry.rig.lod, 'low');
+      entry.shadowsActive = false;
+    }
+    for (const entry of this.playerRigs.values()) {
+      setRigShadowCasting(entry.rig, false);
+      entry.shadowsActive = false;
+    }
+    this.updateWorldFloorVisibility();
+    this.notifyAutoQuality();
   }
 
   private isPostProcessingActive(): boolean {
@@ -2455,18 +2517,28 @@ export class GameEngine {
     return this.manualGraphics.bloodMode;
   }
 
-  public applyManualGraphicsSettings(patch: Partial<ManualGraphicsSettings>) {
+  public applyManualGraphicsSettings(
+    patch: Partial<ManualGraphicsSettings>,
+    opts?: { preserveAdaptiveCaps?: boolean }
+  ) {
     const prevMonsterStyle = this.manualGraphics.monsterStyle;
     this.manualGraphics = sanitizeManualGraphicsSettings({ ...this.manualGraphics, ...patch });
-    this.resolutionScale = this.manualGraphics.resolutionScale;
-    this.autoShadowsDisabled = false;
-    this.autoMonsterShadowsDisabled = false;
-    this.autoReducedStage = 'none';
-    this.autoScalerState = createAutoQualityScalerState(6000);
+    const preserveCaps = Boolean(opts?.preserveAdaptiveCaps) && (this.safeModeActive || this.isSoftwareGl);
+    if (preserveCaps) {
+      this.resolutionScale = Math.min(this.manualGraphics.resolutionScale, this.resolutionScale);
+      this.effectsQuality = 'low';
+      this.vfx.setQuality('low');
+    } else {
+      this.resolutionScale = this.manualGraphics.resolutionScale;
+      this.autoShadowsDisabled = false;
+      this.autoMonsterShadowsDisabled = false;
+      this.autoReducedStage = 'none';
+      this.autoScalerState = createAutoQualityScalerState(6000);
+    }
     this.applyQualityPixelRatio();
 
     const vd = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance];
-    this.camera.far = vd.camFar;
+    this.camera.far = preserveCaps ? Math.min(vd.camFar, this.profile.camFar + 12) : vd.camFar;
     this.camera.updateProjectionMatrix();
 
     const shadowsOn =
@@ -2476,7 +2548,7 @@ export class GameEngine {
     this.applyEffectiveShadowState(shadowsOn);
 
     setGlobalMonsterStyle(this.manualGraphics.monsterStyle);
-    this.vfx.setEffectsIntensity(this.manualGraphics.effectsIntensity);
+    this.vfx.setEffectsIntensity(preserveCaps ? 'low' : this.manualGraphics.effectsIntensity);
     this.vfx.setCombatStyle(this.manualGraphics.combatStyle);
     this.combatShakeEnabled = this.manualGraphics.screenShake !== 'off';
     if (!this.combatShakeEnabled) {
@@ -2778,8 +2850,7 @@ export class GameEngine {
   }
 
   private evaluateAutoReduce(frameDeltaMs: number) {
-    // Avoid auto-downgrading headless software GL during non-benchmark startup captures unless invoked explicitly
-    if (this.isSoftwareGl && this.autoScalerState.warmupRemainingMs > 0) {
+    if (!this.firstFrameDone) {
       return;
     }
     const emaFps = this.frameTimeEmaMs > 0.1 ? 1000 / this.frameTimeEmaMs : 60;
@@ -5907,7 +5978,7 @@ export class GameEngine {
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 70);
+      this.frameId = window.setTimeout(cb, 16);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -5919,13 +5990,13 @@ export class GameEngine {
       }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
+        this.frameId = window.setTimeout(poll, 4);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 70);
+        this.frameId = window.setTimeout(cb, 16);
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    this.frameId = window.setTimeout(poll, 4);
   }
 
   private updateShadowCadence(focusX: number, focusY: number, focusZ: number) {
@@ -5965,9 +6036,9 @@ export class GameEngine {
     if (!this.paused && !this.showcaseActive && !this.contextLost) {
       if (this.lastPerfSampleAt > 0) {
         const frameDelta = now - this.lastPerfSampleAt;
-        if (frameDelta > 0.5 && frameDelta < 500) {
-          this.frameTimeEmaMs += (frameDelta - this.frameTimeEmaMs) * 0.14;
-          this.evaluateAutoReduce(frameDelta);
+        if (frameDelta > 0.5 && frameDelta < 4500) {
+          this.frameTimeEmaMs = stepFrameTimeEma(this.frameTimeEmaMs, frameDelta);
+          this.evaluateAutoReduce(Math.min(250, frameDelta));
         }
       }
       this.lastPerfSampleAt = now;
@@ -5994,7 +6065,9 @@ export class GameEngine {
     const floorChunks = this.world.chunksByFloor[activeFloor];
     if (floorChunks) {
       const vdCullMult = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].cullMult;
-      const baseDist = (inShowcase ? 64 : this.profile.buildingCullDist) * vdCullMult;
+      const baseDist =
+        (inShowcase ? Math.min(48, this.profile.buildingCullDist) : this.profile.buildingCullDist) *
+        (this.isSoftwareGl || this.safeModeActive ? Math.min(1.0, vdCullMult) : vdCullMult);
       const chunkBaseY = activeFloor * -4;
       for (let i = 0; i < floorChunks.length; i++) {
         const chunk = floorChunks[i];
@@ -6325,6 +6398,7 @@ export class GameEngine {
         this.cavePointLightPool[i].intensity = 0;
       }
       this.skyDome.mesh.position.copy(this.camera.position);
+      this.celestialGroup.visible = false;
       this.ambientLife?.update(heroX, heroZ, elapsed, true, false, 0.25, _daySkyTint);
 
       this.renderActiveFrame();
@@ -6601,24 +6675,30 @@ export class GameEngine {
 
     // Dynamic biome & underground floor atmosphere grading across every hunting region
     const inUnderground = this.selfFloor < 0;
-    const inIceContinent = !inUnderground && focusX >= 706 && focusZ > -114;
-    const inDarkwood = !inUnderground && !inIceContinent && focusX >= 438;
-    const inAetherport = !inUnderground && !inIceContinent && !inDarkwood && focusX >= 295;
-    const inPortSolisCoast = !inUnderground && !inIceContinent && !inAetherport && !inDarkwood && focusX >= 100;
-    const inFrostpeak = !inUnderground && !inIceContinent && focusX <= -30 && focusZ <= -30;
-    const inVenomMarsh = !inUnderground && !inPortSolisCoast && !inAetherport && !inDarkwood && !inIceContinent && focusX >= 30 && focusZ <= -30;
+    const inAurelion = !inUnderground && focusX >= 708 && focusX <= 984 && focusZ <= -348;
+    const inSylvaris = !inUnderground && focusX >= 1000 && focusX <= 1250 && focusZ <= -244;
+    const inAzrakar = !inUnderground && focusX >= 1252 && focusZ <= -244;
+    const inFrosthaven = !inUnderground && focusX >= 708 && focusX <= 984 && focusZ > -348 && focusZ <= -128;
+    const inDreadmoor = !inUnderground && focusX >= 1000 && focusZ > -244;
+    const inIceContinent = !inUnderground && focusX >= 706 && focusX <= 992 && focusZ > -114;
+    const inDarkwood = !inUnderground && !inIceContinent && !inDreadmoor && !inSylvaris && !inAzrakar && !inAurelion && !inFrosthaven && focusX >= 438;
+    const inAetherport = !inUnderground && !inIceContinent && !inDarkwood && !inDreadmoor && !inSylvaris && !inAzrakar && !inAurelion && !inFrosthaven && focusX >= 295;
+    const inPortSolisCoast = !inUnderground && !inIceContinent && !inAetherport && !inDarkwood && !inDreadmoor && !inSylvaris && !inAzrakar && !inAurelion && !inFrosthaven && focusX >= 100;
+    const inFrostpeak = !inUnderground && !inIceContinent && !inFrosthaven && focusX <= -30 && focusZ <= -30;
+    const inVenomMarsh = !inUnderground && !inPortSolisCoast && !inAetherport && !inDarkwood && !inIceContinent && !inDreadmoor && focusX >= 30 && focusZ <= -30 && focusX < 706;
     const inCaldera =
       !inUnderground &&
       !inPortSolisCoast &&
       !inAetherport &&
       !inDarkwood &&
       !inIceContinent &&
+      !inDreadmoor &&
       ((focusX >= 30 && focusZ >= 30) || focusZ >= 40);
     const inRuins = !inUnderground && !inFrostpeak && !inCaldera && focusX <= -36 && Math.abs(focusZ) <= 44;
-    const inDesert = !inUnderground && focusZ <= -114;
+    const inDesert = !inUnderground && ((focusZ <= -114 && focusX < 706) || inAzrakar);
 
-    const inEgyptTomb = inUnderground && focusZ <= -114;
-    const inRimepeakCave = inUnderground && focusX >= 706 && focusZ > -114;
+    const inEgyptTomb = inUnderground && ((focusZ <= -114 && focusX < 706) || (focusX >= 1252 && focusZ <= -244));
+    const inRimepeakCave = inUnderground && ((focusX >= 706 && focusX <= 992 && focusZ > -114) || (focusX >= 708 && focusX <= 984 && focusZ > -348 && focusZ <= -128));
     const inCathedral = inUnderground && isInsideForgottenCathedral(focusX, focusZ, this.selfFloor);
     const inReefVault =
       inUnderground &&
@@ -6647,7 +6727,13 @@ export class GameEngine {
         : _undergroundFog
       : inDesert
       ? _desertFog
-      : inIceContinent
+      : inAurelion
+      ? _aurelionFog
+      : inSylvaris
+      ? _sylvarisFog
+      : inDreadmoor
+      ? _dreadmoorFog
+      : inIceContinent || inFrosthaven
       ? _frostpeakFog
       : inDarkwood
       ? _darkwoodFog
@@ -6683,7 +6769,13 @@ export class GameEngine {
         : this.selfFloor === -2
         ? 0.0112
         : 0.0102
-      : inIceContinent
+      : inAurelion
+      ? 0.0052
+      : inSylvaris
+      ? 0.0072
+      : inDreadmoor
+      ? 0.0084
+      : inIceContinent || inFrosthaven
       ? 0.0068
       : inDarkwood
       ? 0.0114
@@ -6735,7 +6827,13 @@ export class GameEngine {
         : _caveSkyTint
       : inDesert
       ? _desertSkyTint
-      : inIceContinent
+      : inAurelion
+      ? _aurelionSkyTint
+      : inSylvaris
+      ? _sylvarisSkyTint
+      : inDreadmoor
+      ? _dreadmoorSkyTint
+      : inIceContinent || inFrosthaven
       ? _frostSkyTint
       : inDarkwood
       ? _darkwoodSkyTint
@@ -6769,7 +6867,13 @@ export class GameEngine {
         : _ugSunCol
       : inDesert
       ? _desertSunCol
-      : inIceContinent
+      : inAurelion
+      ? _aurelionSunCol
+      : inSylvaris
+      ? _sylvarisSunCol
+      : inDreadmoor
+      ? _dreadmoorSunCol
+      : inIceContinent || inFrosthaven
       ? _frostSunCol
       : inDarkwood
       ? _darkwoodSunCol
@@ -6805,7 +6909,13 @@ export class GameEngine {
         : _ugHemiSky
       : inDesert
       ? _desertHemiSky
-      : inIceContinent
+      : inAurelion
+      ? _aurelionHemiSky
+      : inSylvaris
+      ? _sylvarisHemiSky
+      : inDreadmoor
+      ? _dreadmoorHemiSky
+      : inIceContinent || inFrosthaven
       ? _frostHemiSky
       : inDarkwood
       ? _darkwoodHemiSky
@@ -6839,7 +6949,13 @@ export class GameEngine {
         : _ugHemiGnd
       : inDesert
       ? _desertHemiGnd
-      : inIceContinent
+      : inAurelion
+      ? _aurelionHemiGnd
+      : inSylvaris
+      ? _sylvarisHemiGnd
+      : inDreadmoor
+      ? _dreadmoorHemiGnd
+      : inIceContinent || inFrosthaven
       ? _frostHemiGnd
       : inDarkwood
       ? _darkwoodHemiGnd
@@ -6871,7 +6987,13 @@ export class GameEngine {
         : _eldoriaRimCol
       : inDesert
       ? _desertRimCol
-      : inIceContinent
+      : inAurelion
+      ? _aurelionRimCol
+      : inSylvaris
+      ? _sylvarisRimCol
+      : inDreadmoor
+      ? _dreadmoorRimCol
+      : inIceContinent || inFrosthaven
       ? _frostRimCol
       : inDarkwood
       ? _darkwoodRimCol
@@ -7170,7 +7292,13 @@ export class GameEngine {
     }
     const regionMood: AmbientRegionMood = inDesert
       ? 'desert'
-      : inIceContinent
+      : inAurelion
+      ? 'aurelion'
+      : inSylvaris
+      ? 'sylvaris'
+      : inDreadmoor
+      ? 'dreadmoor'
+      : inIceContinent || inFrosthaven
       ? 'frostpeak'
       : inDarkwood
       ? 'darkwood'

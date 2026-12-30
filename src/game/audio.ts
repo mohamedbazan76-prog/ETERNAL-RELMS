@@ -461,8 +461,16 @@ class SoundEngine {
       zone === 'ruins' ||
       zone === 'catacombs' ||
       zone === 'frozen_citadel_ruins' ||
+      zone === 'dreadmoor_city' ||
+      zone === 'dreadmoor_streets' ||
+      zone === 'dreadmoor_crypts' ||
       landmark === 'Ashen Necropolis';
-    const inDesertZone = zone === 'north_desert' || zone === 'egypt';
+    const inDesertZone =
+      zone === 'north_desert' ||
+      zone === 'egypt' ||
+      zone === 'azrakar_city' ||
+      zone === 'azrakar_dunes' ||
+      zone === 'azrakar_tombs';
     const inFrostZone =
       zone === 'frostpeak' ||
       zone === 'frozen_harbor' ||
@@ -470,7 +478,10 @@ class SoundEngine {
       zone === 'frostwood_forest' ||
       zone === 'frozen_citadel_ruins' ||
       zone === 'rimepeak_caverns' ||
-      zone === 'frost_sanctum';
+      zone === 'frost_sanctum' ||
+      zone === 'frosthaven_city' ||
+      zone === 'frosthaven_glaciers' ||
+      zone === 'frosthaven_caves';
     const inCoastalZone =
       zone === 'eldoria_harbor' ||
       zone === 'port_solis' ||
@@ -478,6 +489,11 @@ class SoundEngine {
       zone === 'solis_cove' ||
       zone === 'aetherport' ||
       zone === 'frozen_harbor' ||
+      zone === 'aurelion_city' ||
+      zone === 'sylvaris_city' ||
+      zone === 'azrakar_city' ||
+      zone === 'frosthaven_city' ||
+      zone === 'dreadmoor_city' ||
       landmark.includes('Reef');
     this.inCave = inCaveZone;
     this.inRuins = !inCaveZone && inRuinsZone;
@@ -509,13 +525,25 @@ class SoundEngine {
     this.ensureAmbienceLoops();
     const torchVol =
       nearestTorchDistSq < 196 ? 0.24 * Math.max(0, 1 - Math.sqrt(nearestTorchDistSq) / 14) : 0;
-    const fountainDist = Math.hypot(x, z);
-    const fountainVol = fountainDist < 16 ? 0.22 * Math.max(0, 1 - fountainDist / 16) : 0;
+    const fountainDist = Math.min(
+      Math.hypot(x, z),
+      Math.hypot(x - 787, z + 439),
+      Math.hypot(x - 1151, z + 455) * 0.8
+    );
+    const fountainVol = fountainDist < 18 ? 0.24 * Math.max(0, 1 - fountainDist / 18) : 0;
 
     const targets: Record<string, number> = {
-      amb_eldoria: !this.inCave && zone === 'eldoria' ? 0.22 : 0,
+      amb_eldoria:
+        !this.inCave && (zone === 'eldoria' || zone === 'aurelion_city' || zone === 'aurelion_plains')
+          ? 0.22
+          : 0,
       amb_greenwood:
-        !this.inCave && (zone === 'greenwood' || zone === 'darkwood_forest' || zone === 'venom_marsh')
+        !this.inCave &&
+        (zone === 'greenwood' ||
+          zone === 'darkwood_forest' ||
+          zone === 'venom_marsh' ||
+          zone === 'sylvaris_city' ||
+          zone === 'sylvaris_glade')
           ? 0.25
           : 0,
       amb_ruins: this.inRuins ? 0.25 : 0,

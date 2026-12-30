@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
-import {
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, beforeEach, describe, it } from 'node:test';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'er-commercial-store-test-'));
+process.env.ER_DATA_DIR = tmpDir;
+
+const {
   addPaymentOrder,
   computePaymobHmacHex,
   hasInstaPayReference,
@@ -8,11 +15,15 @@ import {
   markProcessedWebhookTx,
   resetCommercialStateForTests,
   verifyPaymobHmac,
-} from './commercialStore.ts';
+} = await import('./commercialStore.ts');
 
 describe('Commercial Store & Paymob HMAC Verification', () => {
   beforeEach(() => {
     resetCommercialStateForTests();
+  });
+
+  after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('verifies valid Paymob HMAC-SHA512 signatures and rejects tampered/missing ones', () => {

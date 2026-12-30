@@ -39,6 +39,11 @@ import {
   ICE_QUESTS,
   isIceContinentZone,
 } from './iceContinent.ts';
+import {
+  FIVE_CITIES_MONSTERS,
+  FIVE_CITIES_QUESTS,
+  isFiveCitiesZone,
+} from './premiumWorldExpansion.ts';
 import { isItemAllowedInNpcShop, isItemBlockedFromShop } from './shopPolicy.ts';
 import { WORLD_TREASURE_CHESTS } from './worldGrid.ts';
 
@@ -80,6 +85,7 @@ export function formatVocationsLabel(allowedVocations?: VocationId[]): string {
 
 export type PortalRegionFilterId =
   | 'all'
+  | 'five_cities'
   | 'ice_continent'
   | 'forgotten_cathedral'
   | 'ironfist_camp'
@@ -133,6 +139,16 @@ export function getMonsterRegionInfo(monsterId: string, zoneFallback?: ZoneId): 
   }
   const tpl = MONSTER_TEMPLATES[monsterId];
   const zone = tpl?.zone ?? zoneFallback ?? 'eldoria';
+  if (monsterId in FIVE_CITIES_MONSTERS || isFiveCitiesZone(zone)) {
+    const isSub = zone.endsWith('_crypts') || zone.endsWith('_roots') || zone.endsWith('_tombs') || zone.endsWith('_caves');
+    return {
+      filterId: 'five_cities',
+      label: ZONES[zone]?.name || 'Five Premium Cities',
+      floorLabel: isSub ? `${ZONES[zone]?.name || 'Premium Dungeon'} (Floors -1 to -3)` : `${ZONES[zone]?.name || 'Premium City'} (Premium Realm)`,
+      isSurface: !isSub,
+      locationPath: '/world',
+    };
+  }
   if (monsterId in ICE_MONSTERS || isIceContinentZone(zone)) {
     return {
       filterId: 'ice_continent',
@@ -419,6 +435,7 @@ export function getItemObtainability(itemId: string): ItemObtainabilityInfo {
 }
 
 const ICE_QUEST_IDS = new Set(ICE_QUESTS.map((q) => q.id));
+const FIVE_CITIES_QUEST_IDS = new Set(FIVE_CITIES_QUESTS.map((q) => q.id));
 export function getQuestRegionInfo(quest: QuestDef): {
   filterKey: PortalRegionFilterId;
   label: string;
@@ -436,6 +453,13 @@ export function getQuestRegionInfo(quest: QuestDef): {
       filterKey: 'ironfist_camp',
       label: 'The Ironfist Giant Camp',
       locationPath: '/locations/ironfist-camp',
+    };
+  }
+  if (FIVE_CITIES_QUEST_IDS.has(quest.id) || isFiveCitiesZone(quest.zone)) {
+    return {
+      filterKey: 'five_cities',
+      label: ZONES[quest.zone]?.name || 'Five Premium Cities',
+      locationPath: '/world',
     };
   }
   if (ICE_QUEST_IDS.has(quest.id) || isIceContinentZone(quest.zone)) {

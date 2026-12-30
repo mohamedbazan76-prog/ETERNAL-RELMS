@@ -7,6 +7,7 @@ import { buildCathedralFloorProps } from './cathedralProps';
 import { populateRichCaveDecorations } from './caveDecorations';
 import type { CaveLightNode } from '../shared/caveDecorationPlan';
 import { buildIceContinentProps, buildRimepeakCaveProps } from './iceContinentProps';
+import { buildFiveCitiesProps } from './fiveCitiesProps';
 import { buildIronfistCampProps } from './ironfistProps';
 import {
   FLOOR_IDS,
@@ -119,6 +120,7 @@ export interface BuiltWorld {
     aether: THREE.Group;
     darkwood: THREE.Group;
     iceContinent: THREE.Group;
+    fiveCities: THREE.Group;
     egypt: THREE.Group;
     egyptSouth: THREE.Group;
     egyptMid: THREE.Group;
@@ -225,6 +227,10 @@ function buildMedievalBuildingSuperstructure(
     const outX = Math.sin(rotY);
     const outZ = Math.cos(rotY);
 
+    const isSouthFront = hasDoorGap && Math.abs(rotY) < 0.01;
+    const localFasciaH = isSouthFront ? 0.68 : fasciaH;
+    const localFasciaCenterY = wallTopY + localFasciaH * 0.5 - 0.12;
+
     if (!hasDoorGap) {
       // Grounded dressed-stone foundation plinth skirting the base of the wall
       const plinth = new THREE.Mesh(
@@ -269,10 +275,10 @@ function buildMedievalBuildingSuperstructure(
         plinth.receiveShadow = true;
 
         const seg = new THREE.Mesh(
-          new THREE.BoxGeometry(segLen, fasciaH, wallThick),
+          new THREE.BoxGeometry(segLen, localFasciaH, wallThick),
           upperWallMat
         );
-        seg.position.set(wx, fasciaCenterY, wz);
+        seg.position.set(wx, localFasciaCenterY, wz);
         seg.rotation.y = rotY;
         seg.castShadow = true;
         seg.receiveShadow = true;
@@ -280,6 +286,18 @@ function buildMedievalBuildingSuperstructure(
         sill.position.set(wx, wallTopY - 0.05, wz);
         sill.rotation.y = rotY;
         g.add(plinth, seg, sill);
+        if (isSouthFront) {
+          // Slim non-occluding sloped roof trim crowning the lowered south parapet walls
+          const coping = new THREE.Mesh(
+            new THREE.BoxGeometry(segLen + 0.26, 0.24, wallThick + 0.38),
+            roofMat
+          );
+          coping.position.set(wx, wallTopY + localFasciaH - 0.04, wz);
+          coping.rotation.y = rotY;
+          coping.castShadow = true;
+          coping.receiveShadow = true;
+          g.add(coping);
+        }
       };
       addSeg(-len * 0.5 + leftLen * 0.5, leftLen);
       addSeg(len * 0.5 - rightLen * 0.5, rightLen);
@@ -288,7 +306,7 @@ function buildMedievalBuildingSuperstructure(
       const dx = x + cosR * doorOffsetAlongLen;
       const dz = z - sinR * doorOffsetAlongLen;
       const lintel = new THREE.Mesh(new THREE.BoxGeometry(TILE_SIZE * 2 + 0.68, 0.54, wallThick + 0.34), beamMat);
-      lintel.position.set(dx, baseY + 3.46, dz);
+      lintel.position.set(dx, baseY + (isSouthFront ? 3.12 : 3.46), dz);
       lintel.rotation.y = rotY;
       lintel.castShadow = true;
 
@@ -317,10 +335,11 @@ function buildMedievalBuildingSuperstructure(
         g.add(jamb, jambBase, brace);
       }
 
-      const porchRoof = new THREE.Mesh(new THREE.ConeGeometry(3.25, 1.48, 4), roofMat);
-      porchRoof.position.set(dx, eaveTopY + 0.68, dz);
+      const porchRoof = new THREE.Mesh(new THREE.ConeGeometry(2.38, 1.04, 4), roofMat);
+      const porchCenterY = isSouthFront ? wallTopY + 1.02 : eaveTopY + 0.42;
+      porchRoof.position.set(dx + outX * 1.48, porchCenterY, dz + outZ * 1.48);
       porchRoof.rotation.y = rotY + Math.PI / 4;
-      porchRoof.scale.set(1.12, 1, 0.72);
+      porchRoof.scale.set(1.12, 1, 0.54);
       porchRoof.castShadow = true;
 
       // Hanging wrought-iron signboard beside the doorway
@@ -358,40 +377,41 @@ function buildMedievalBuildingSuperstructure(
       g.add(corbel);
     }
 
-    // Glowing Leaded-Glass Windows with timber lintels, sills & wooden side shutters
-    const windowCount = Math.max(2, Math.floor(len / 4.8));
-    for (let i = 0; i < windowCount; i++) {
-      const t = (i + 0.5) / windowCount;
-      const localOff = (t - 0.5) * (len - 3.6);
-      if (hasDoorGap && Math.abs(localOff - doorOffsetAlongLen) < 3.0) continue;
-      const wx = x + cosR * localOff + outX * (wallThick * 0.5 + 0.04);
-      const wz = z - sinR * localOff + outZ * (wallThick * 0.5 + 0.04);
+      if (!isSouthFront) {
+        const windowCount = Math.max(2, Math.floor(len / 4.8));
+        for (let i = 0; i < windowCount; i++) {
+          const t = (i + 0.5) / windowCount;
+          const localOff = (t - 0.5) * (len - 3.6);
+          if (hasDoorGap && Math.abs(localOff - doorOffsetAlongLen) < 3.0) continue;
+          const wx = x + cosR * localOff + outX * (wallThick * 0.5 + 0.04);
+          const wz = z - sinR * localOff + outZ * (wallThick * 0.5 + 0.04);
 
-      const pane = new THREE.Mesh(new THREE.BoxGeometry(1.04, 1.02, 0.1), libs.litWindowMat);
-      pane.position.set(wx, fasciaCenterY, wz);
-      pane.rotation.y = rotY;
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(1.04, 1.02, 0.1), libs.litWindowMat);
+          pane.position.set(wx, fasciaCenterY, wz);
+          pane.rotation.y = rotY;
 
-      const winSill = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.14, 0.24), beamMat);
-      winSill.position.set(wx + outX * 0.06, fasciaCenterY - 0.55, wz + outZ * 0.06);
-      winSill.rotation.y = rotY;
+          const winSill = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.14, 0.24), beamMat);
+          winSill.position.set(wx + outX * 0.06, fasciaCenterY - 0.55, wz + outZ * 0.06);
+          winSill.rotation.y = rotY;
 
-      const winHeader = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.14, 0.22), beamMat);
-      winHeader.position.set(wx + outX * 0.05, fasciaCenterY + 0.56, wz + outZ * 0.05);
-      winHeader.rotation.y = rotY;
+          const winHeader = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.14, 0.22), beamMat);
+          winHeader.position.set(wx + outX * 0.05, fasciaCenterY + 0.56, wz + outZ * 0.05);
+          winHeader.rotation.y = rotY;
 
-      g.add(pane, winSill, winHeader);
+          g.add(pane, winSill, winHeader);
 
-      // Pair of slightly splayed dark-oak wooden shutters flanking each window
-      for (const sSide of [-1, 1]) {
-        const sOff = localOff + sSide * 0.72;
-        const sx = x + cosR * sOff + outX * (wallThick * 0.5 + 0.09);
-        const sz = z - sinR * sOff + outZ * (wallThick * 0.5 + 0.09);
-        const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.0, 0.08), beamMat);
-        shutter.position.set(sx, fasciaCenterY, sz);
-        shutter.rotation.y = rotY - sSide * 0.18;
-        g.add(shutter);
+          // Pair of slightly splayed dark-oak wooden shutters flanking each window
+          for (const sSide of [-1, 1]) {
+            const sOff = localOff + sSide * 0.72;
+            const sx = x + cosR * sOff + outX * (wallThick * 0.5 + 0.09);
+            const sz = z - sinR * sOff + outZ * (wallThick * 0.5 + 0.09);
+            const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.0, 0.08), beamMat);
+            shutter.position.set(sx, fasciaCenterY, sz);
+            shutter.rotation.y = rotY - sSide * 0.18;
+            g.add(shutter);
+          }
+        }
       }
-    }
   };
 
   // North wall (faces -Z, rotY = PI)
@@ -440,7 +460,9 @@ function buildMedievalBuildingSuperstructure(
     g.add(slope);
   };
   addEaveSlope(cx, minZ + 1.05, widthX, Math.PI);
-  addEaveSlope(cx, maxZ - 1.05, widthX, 0);
+  if (spec.doorSide !== 'south') {
+    addEaveSlope(cx, maxZ - 1.05, widthX, 0);
+  }
   addEaveSlope(minX + 1.05, cz, depthZ, -Math.PI / 2);
   addEaveSlope(maxX - 1.05, cz, depthZ, Math.PI / 2);
 
@@ -775,17 +797,22 @@ function buildBuildingLod1(spec: MedievalBuildingSpec, libs: ProceduralMaterialL
   const upperWallMat = spec.wallStyle === 'marble' ? libs.aetherMarbleMat : libs.plasterTimberMat;
   const wallThick = TILE_SIZE + 0.18;
 
-  const addSimpleWall = (x: number, z: number, len: number, rotY: number) => {
-    const fascia = new THREE.Mesh(new THREE.BoxGeometry(len, fasciaH, wallThick), upperWallMat);
-    fascia.position.set(x, fasciaCenterY, z);
+  const addSimpleWall = (x: number, z: number, len: number, rotY: number, slim = false) => {
+    const fh = slim ? 0.68 : fasciaH;
+    const fy = wallTopY + fh * 0.5 - 0.12;
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(len, fh, wallThick), upperWallMat);
+    fascia.position.set(x, fy, z);
     fascia.rotation.y = rotY;
-    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(len + 0.45, 0.42, wallThick + 0.65), roofMat);
-    roofCap.position.set(x, eaveTopY + 0.2, z);
+    const roofCap = new THREE.Mesh(
+      new THREE.BoxGeometry(len + 0.35, slim ? 0.24 : 0.42, wallThick + (slim ? 0.28 : 0.65)),
+      roofMat
+    );
+    roofCap.position.set(x, wallTopY + fh + (slim ? 0.04 : 0.08), z);
     roofCap.rotation.y = rotY;
     g.add(fascia, roofCap);
   };
   addSimpleWall(cx, minZ + 1, widthX, Math.PI);
-  addSimpleWall(cx, maxZ - 1, widthX, 0);
+  addSimpleWall(cx, maxZ - 1, widthX, 0, spec.doorSide === 'south');
   addSimpleWall(minX + 1, cz, depthZ, -Math.PI / 2);
   addSimpleWall(maxX - 1, cz, depthZ, Math.PI / 2);
 
@@ -3461,12 +3488,13 @@ export function buildFantasyWorld(
   const aetherArchGroup = new THREE.Group();
   const darkwoodArchGroup = new THREE.Group();
   const iceContinentArchGroup = new THREE.Group();
+  const fiveCitiesArchGroup = new THREE.Group();
   const egyptArchGroup = new THREE.Group();
   const egyptSouthGroup = new THREE.Group(); // Desert approach & oases (z > -290)
   const egyptMidGroup = new THREE.Group(); // Ruins & central desert (-415 < z <= -290)
   const egyptNorthGroup = new THREE.Group(); // Egypt city, Nile, Pyramids & Sphinx (z <= -415)
   egyptArchGroup.add(egyptSouthGroup, egyptMidGroup, egyptNorthGroup);
-  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup, iceContinentArchGroup, egyptArchGroup);
+  floorGroups[0].add(harborArchGroup, solisArchGroup, aetherArchGroup, darkwoodArchGroup, iceContinentArchGroup, fiveCitiesArchGroup, egyptArchGroup);
 
   const egyptChunkForZ = (wz: number): THREE.Group => {
     if (wz <= -415) return egyptNorthGroup;
@@ -3475,6 +3503,7 @@ export function buildFantasyWorld(
   };
 
   const regionGroupForX = (wx: number, wz = 0): THREE.Group => {
+    if ((wx >= 706 && wz <= -118) || wx >= 996) return fiveCitiesArchGroup;
     if (wz <= -114) return egyptChunkForZ(wz);
     if (wx >= 706) return iceContinentArchGroup;
     if (wx <= -90) return harborArchGroup;
@@ -5249,7 +5278,7 @@ export function buildFantasyWorld(
     [5.5, 0, -5.5, -Math.PI * 0.25],
     [-5.5, 0, 5.5, Math.PI * 0.75],
     [5.5, 0, 5.5, -Math.PI * 0.75],
-    [-12, 1.5, -13, 0],
+    [-10.5, 0, -7.2, 0],
     [12, 0, -13, 0],
     [41, 0, -5, -Math.PI / 2],
     [41, 0, 5, -Math.PI / 2],
@@ -5397,6 +5426,17 @@ export function buildFantasyWorld(
   }
 
   try {
+    const fiveProps = buildFiveCitiesProps(quality);
+    fiveCitiesArchGroup.add(fiveProps.group);
+    flameEntries.push(...fiveProps.flameEntries);
+    lanternPools.push(...fiveProps.lanternPools);
+    disposableGeos.push(...fiveProps.disposableGeos);
+    disposableMats.push(...fiveProps.disposableMats);
+  } catch (err) {
+    console.warn('Skipped Five Premium Cities surface props:', err);
+  }
+
+  try {
     const poolMap = egyptPack?.lanternPoolMap ?? (() => {
       const fallbackTex = createCaveGlowPoolTexture();
       disposableTexs.push(fallbackTex);
@@ -5450,6 +5490,7 @@ export function buildFantasyWorld(
   trackDynamicMaterialsIn(aetherArchGroup);
   trackDynamicMaterialsIn(darkwoodArchGroup);
   trackDynamicMaterialsIn(iceContinentArchGroup);
+  trackDynamicMaterialsIn(fiveCitiesArchGroup);
   trackDynamicMaterialsIn(egyptArchGroup);
 
   disposableGeos.push(...mergeStaticChildrenByMaterial(staticArchGroup, skipStaticMerge, true));
@@ -5460,6 +5501,7 @@ export function buildFantasyWorld(
   disposableGeos.push(...mergeStaticChildrenByMaterial(darkwoodArchGroup, skipStaticMerge, true));
   if (iceAuroraGroup) skipStaticMerge.add(iceAuroraGroup);
   disposableGeos.push(...mergeStaticChildrenByMaterial(iceContinentArchGroup, skipStaticMerge, true));
+  disposableGeos.push(...mergeStaticChildrenByMaterial(fiveCitiesArchGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptSouthGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptMidGroup, skipStaticMerge, true));
   disposableGeos.push(...mergeStaticChildrenByMaterial(egyptNorthGroup, skipStaticMerge, true));
@@ -5472,6 +5514,7 @@ export function buildFantasyWorld(
     aetherArchGroup,
     darkwoodArchGroup,
     iceContinentArchGroup,
+    fiveCitiesArchGroup,
     egyptArchGroup
   );
   torchPositions.push(...torchPositionsByFloor[0]);
@@ -5506,6 +5549,7 @@ export function buildFantasyWorld(
       aether: aetherArchGroup,
       darkwood: darkwoodArchGroup,
       iceContinent: iceContinentArchGroup,
+      fiveCities: fiveCitiesArchGroup,
       egypt: egyptArchGroup,
       egyptSouth: egyptSouthGroup,
       egyptMid: egyptMidGroup,

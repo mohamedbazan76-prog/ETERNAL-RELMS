@@ -1,5 +1,6 @@
 import type { Request, RequestHandler, Response, Router } from 'express';
 import { ITEMS, type CharacterData } from '../shared/gameData.ts';
+import { MAX_SAFE_GOLD, parseNonNegativeGoldAmount } from './securityHelpers.ts';
 import {
   COSMETIC_CATALOG,
   DEFAULT_PREMIUM_PRICE_EGP,
@@ -25,8 +26,11 @@ import { getActiveWorldEvents } from '../shared/expansionQuestsEvents.ts';
 import {
   HOUSE_DEFINITIONS,
   canEditHouse,
+  getPremiumLifecycleLabel,
   grantPremiumDays,
   isPremiumActive,
+  type PremiumLifecycleStatus,
+  type PremiumStatusSnapshot,
 } from '../shared/housingPremium.ts';
 import {
   addArenaMatch,
@@ -38,6 +42,7 @@ import {
   countActiveListingsByAccount,
   countPairMatchesToday,
   findPaymentOrderByPaymobId,
+  flushCommercialStateSync,
   getArenaRating,
   getBossLastKilledMap,
   getCosmeticUnlocks,
@@ -46,17 +51,23 @@ import {
   getMarketListingById,
   getOrCreateGuildBank,
   getPaymentOrderById,
+  getTransactionForOrder,
   hasInstaPayReference,
   hasProcessedWebhookTx,
+  hasTransactionForOrder,
   listAllOrders,
+  listAllPaidOrders,
   listArenaLeaderboard,
   listGuildScrims,
   listMarketListings,
   listOrdersForAccount,
+  listOrdersForAccounts,
   listRecentArenaMatches,
   listTransactionsForAccount,
+  listTransactionsForAccounts,
   makeCommercialId,
   markProcessedWebhookTx,
+  patchOrderSyncStatus,
   saveGuildBank,
   saveMarketListing,
   setArenaRating,
@@ -66,9 +77,13 @@ import {
   verifyPaymobHmac,
 } from './commercialStore.ts';
 import {
+  applyPremiumEntitlementIdempotent,
   getHouseRecord,
   getPremiumRecord,
-  setPremiumRecord,
+  getPremiumStatusSnapshot,
+  hasAppliedEntitlementKey,
+  markPremiumSyncResult,
+  reconcilePaidOrderIntoEntitlement,
 } from './expansionStore.ts';
 import {
   appendAuditLog,
@@ -76,6 +91,13 @@ import {
   getPortalGuildById,
   type ServerAccountRecord,
 } from './portalStore.ts';
+
+export interface PremiumSyncDispatchResult {
+  ok: boolean;
+  onlineClientsNotified: number;
+  queuedForOfflineLogin: boolean;
+  error?: string;
+}
 
 export interface CommercialRouteDeps {
   requireAuth: RequestHandler;
@@ -85,6 +107,51 @@ export interface CommercialRouteDeps {
   markCharacterDirty: (charId: string) => void;
   flushWorldPersist: () => void;
   getZoneAt?: (x: number, z: number, floor: number) => string;
+  resolveAccountById?: (accountId: string) => ServerAccountRecord | undefined;
+  resolveCanonicalAccountId?: (idOrAlias: string) => string;
+  getAccountAliasIds?: (idOrAlias: string) => string[];
+  onPremiumEntitlementChanged?: (
+    accountId: string,
+    reason: 'activated' | 'extended' | 'revoked' | 'expired' | 'retry',
+    details?: { orderId?: string; referenceNumber?: string; message?: string }
+  ) => PremiumSyncDispatchResult;
+}
+
+/**
+ * Safely reconciles any already-paid orders in commercial_state.json for a specific
+ * canonical account (including legacy aliases) into expansion_state.json.
+ * Strictly idempotent: never double-grants and never overrides revocations/expirations.
+ */
+export function reconcilePaidOrdersForAccount(
+  rawAccountId: string,
+  resolveCanonical: (id: string) => string,
+  getAliasIds?: (id: string) => string[],
+  nowMs = Date.now()
+): { reconciledCount: number; accountId: string } {
+  const canonicalId = resolveCanonical(rawAccountId);
+  if (!canonicalId) return { reconciledCount: 0, accountId: '' };
+  const aliasIds = new Set<string>([rawAccountId, canonicalId, ...(getAliasIds ? getAliasIds(canonicalId) : [])]);
+  const orders = listOrdersForAccounts(aliasIds);
+  let reconciledCount = 0;
+  for (const ord of orders) {
+    if (ord.status !== 'paid') continue;
+    const res = reconcilePaidOrderIntoEntitlement(ord, nowMs);
+    if (res.reconciled) reconciledCount += 1;
+  }
+  return { reconciledCount, accountId: canonicalId };
+}
+
+/**
+ * Runs idempotent paid-order reconciliation across all stored paid orders on startup.
+ */
+export function reconcileAllPaidOrders(nowMs = Date.now()): { reconciledCount: number } {
+  const paidOrders = listAllPaidOrders();
+  let reconciledCount = 0;
+  for (const ord of paidOrders) {
+    const res = reconcilePaidOrderIntoEntitlement(ord, nowMs);
+    if (res.reconciled) reconciledCount += 1;
+  }
+  return { reconciledCount };
 }
 
 function getConfiguredPriceEgp(): number {
@@ -164,6 +231,47 @@ function isSafeZoneName(zone: string | undefined): boolean {
 
 export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps): void {
   const { requireAuth, requireAdmin, getClientIp, resolveCharacter, markCharacterDirty, flushWorldPersist } = deps;
+  const resolveCanonical = (id: string) =>
+    deps.resolveCanonicalAccountId ? deps.resolveCanonicalAccountId(id) : id;
+  const dispatchPremiumSync = (
+    accountId: string,
+    reason: 'activated' | 'extended' | 'revoked' | 'expired' | 'retry',
+    details?: { orderId?: string; referenceNumber?: string; message?: string }
+  ): PremiumSyncDispatchResult => {
+    if (!deps.onPremiumEntitlementChanged) {
+      return { ok: true, onlineClientsNotified: 0, queuedForOfflineLogin: true };
+    }
+    try {
+      return deps.onPremiumEntitlementChanged(accountId, reason, details);
+    } catch (err) {
+      return {
+        ok: false,
+        onlineClientsNotified: 0,
+        queuedForOfflineLogin: true,
+        error: err instanceof Error ? err.message : 'Unexpected sync dispatch error',
+      };
+    }
+  };
+  const deriveOrderDisplayStatus = (
+    order: PaymentOrder,
+    snapshot: PremiumStatusSnapshot
+  ): { status: PremiumLifecycleStatus; label: string } => {
+    if (order.status === 'rejected') return { status: 'rejected', label: getPremiumLifecycleLabel('rejected') };
+    if (order.status === 'failed') return { status: 'rejected', label: 'Failed' };
+    if (order.status === 'refunded') return { status: 'revoked', label: 'Refunded' };
+    if (order.status === 'pending') return { status: 'pending', label: getPremiumLifecycleLabel('pending') };
+    // Paid order: reflect real synchronization & Premium lifecycle status
+    if (order.syncStatus === 'failed' || snapshot.syncStatus === 'failed') {
+      return { status: 'sync_failed', label: getPremiumLifecycleLabel('sync_failed') };
+    }
+    if (order.syncStatus === 'pending' || snapshot.syncStatus === 'pending') {
+      return { status: 'sync_pending', label: getPremiumLifecycleLabel('sync_pending') };
+    }
+    if (snapshot.active) return { status: 'active', label: getPremiumLifecycleLabel('active') };
+    if (snapshot.status === 'expired') return { status: 'expired', label: getPremiumLifecycleLabel('expired') };
+    if (snapshot.status === 'revoked') return { status: 'revoked', label: getPremiumLifecycleLabel('revoked') };
+    return { status: 'approved', label: getPremiumLifecycleLabel('approved') };
+  };
 
   // =========================================================================
   // PUBLIC STORE CONFIG (Zero secret keys exposed!)
@@ -202,7 +310,7 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
     const orderId = makeCommercialId('ord');
     const order: PaymentOrder = {
       id: orderId,
-      accountId: acc.id,
+      accountId: resolveCanonical(acc.id),
       accountEmail: acc.email,
       characterName: primary?.char.name || acc.username || 'Adventurer',
       provider: 'paymob_instapay',
@@ -484,45 +592,100 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       return;
     }
 
-    // Grant +30 days Premium (stacks cleanly if already active)
-    const existingPrem = getPremiumRecord(order.accountId);
-    const updatedPrem = grantPremiumDays(
-      existingPrem,
-      order.accountId,
-      order.daysGranted,
-      'paymob_webhook',
-      now
-    );
-    setPremiumRecord(updatedPrem);
+    // Grant +30 days Premium idempotently (stacks cleanly if already active, resolves canonical account)
+    const canonicalAccountId = resolveCanonical(order.accountId);
+    const idempotencyKey = `order:${order.id}`;
+    const grantRes = applyPremiumEntitlementIdempotent({
+      accountId: canonicalAccountId,
+      days: order.daysGranted,
+      grantedBy: 'paymob_webhook',
+      idempotencyKey,
+      extraKeys: [`paymob_tx:${txId}`],
+      nowMs: now,
+      meta: {
+        planId: order.productId,
+        planName: order.productName,
+        paymentReference: txId,
+        orderId: order.id,
+        approvedBy: 'paymob_webhook',
+        approvedAtMs: now,
+        renewalStatus: 'one_time',
+      },
+    });
+    const updatedPrem = grantRes.record;
 
     order.status = 'paid';
     order.paymobOrderId = paymobOrderId || order.paymobOrderId;
-    order.paidAtMs = now;
+    order.approvedAtMs = order.approvedAtMs || now;
+    order.paidAtMs = order.paidAtMs || now;
+    order.premiumActivatedAtMs = updatedPrem.activatedAtMs || now;
+    order.premiumExpiresAtMs = updatedPrem.expiresAtMs;
+    order.entitlementAppliedAtMs = grantRes.existingGrant?.appliedAtMs || now;
+    order.syncStatus = 'pending';
     order.updatedAtMs = now;
     updatePaymentOrder(order);
     markProcessedWebhookTx(txId);
 
-    const tx: PaymentTransaction = {
-      id: makeCommercialId('tx'),
-      orderId: order.id,
-      accountId: order.accountId,
-      provider: 'paymob_instapay',
-      externalTxId: txId,
-      amountEgp: order.amountEgp,
-      currency: 'EGP',
-      daysGranted: order.daysGranted,
-      premiumExpiresAtMs: updatedPrem.expiresAtMs,
-      createdAtMs: now,
-    };
-    addPaymentTransaction(tx);
+    let tx = getTransactionForOrder(order.id);
+    if (!tx) {
+      tx = {
+        id: makeCommercialId('tx'),
+        orderId: order.id,
+        accountId: canonicalAccountId,
+        provider: 'paymob_instapay',
+        externalTxId: txId,
+        amountEgp: order.amountEgp,
+        currency: 'EGP',
+        daysGranted: order.daysGranted,
+        premiumExpiresAtMs: updatedPrem.expiresAtMs,
+        createdAtMs: now,
+      };
+      addPaymentTransaction(tx);
+    }
+    order.grantedTransactionId = tx.id;
+    updatePaymentOrder(order);
+    flushCommercialStateSync();
+
+    const syncRes = grantRes.persisted
+      ? dispatchPremiumSync(canonicalAccountId, grantRes.wasExtended ? 'extended' : 'activated', {
+          orderId: order.id,
+          referenceNumber: txId,
+        })
+      : {
+          ok: false,
+          onlineClientsNotified: 0,
+          queuedForOfflineLogin: true,
+          error: 'Entitlement state could not be flushed to disk yet.',
+        };
+
+    markPremiumSyncResult(canonicalAccountId, syncRes.ok, Date.now(), syncRes.error, false);
+    patchOrderSyncStatus(
+      order.id,
+      {
+        syncStatus: syncRes.ok ? 'synced' : 'failed',
+        lastSyncedAtMs: syncRes.ok ? Date.now() : undefined,
+        lastSyncError: syncRes.error,
+        incrementAttempts: true,
+      },
+      true
+    );
+
+    const snapshot = getPremiumStatusSnapshot(canonicalAccountId, Date.now());
     appendAuditLog(
       'paymob_payment_paid',
       'webhook',
-      `Granted +${order.daysGranted}d Premium to ${order.accountId} (order ${order.id}, tx ${txId})`,
-      'info'
+      `${grantRes.duplicate ? 'Deduplicated' : `Granted +${order.daysGranted}d`} Premium for ${canonicalAccountId} (order ${order.id}, tx ${txId}, sync=${syncRes.ok ? 'ok' : 'failed'})`,
+      syncRes.ok ? 'info' : 'warn'
     );
 
-    res.status(200).json({ ok: true, orderId: order.id, premiumExpiresAtMs: updatedPrem.expiresAtMs });
+    res.status(200).json({
+      ok: true,
+      duplicate: grantRes.duplicate,
+      orderId: order.id,
+      premiumExpiresAtMs: updatedPrem.expiresAtMs,
+      premiumStatus: snapshot,
+      sync: syncRes,
+    });
   });
 
   // =========================================================================
@@ -556,7 +719,7 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
     const now = Date.now();
     const order: PaymentOrder = {
       id: makeCommercialId('ord'),
-      accountId: acc.id,
+      accountId: resolveCanonical(acc.id),
       accountEmail: acc.email,
       characterName: primary?.char.name || acc.username || 'Adventurer',
       provider: 'manual_instapay',
@@ -587,27 +750,70 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
   // =========================================================================
   router.get('/payments/history', requireAuth, (req, res) => {
     const acc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
-    const prem = getPremiumRecord(acc.id);
+    const canonicalId = resolveCanonical(acc.id);
     const now = Date.now();
-    const active = isPremiumActive(prem, now);
+    reconcilePaidOrdersForAccount(canonicalId, resolveCanonical, deps.getAccountAliasIds, now);
+    const aliasIds = new Set<string>([
+      acc.id,
+      canonicalId,
+      ...(deps.getAccountAliasIds ? deps.getAccountAliasIds(canonicalId) : []),
+    ]);
+    const snapshot = getPremiumStatusSnapshot(canonicalId, now);
+    const orders = (aliasIds.size > 1 ? listOrdersForAccounts(aliasIds) : listOrdersForAccount(canonicalId)).map(
+      (o) => {
+        const display = deriveOrderDisplayStatus(o, snapshot);
+        return {
+          ...o,
+          displayStatus: display.status,
+          displayStatusLabel: display.label,
+        };
+      }
+    );
+    const transactions =
+      aliasIds.size > 1 ? listTransactionsForAccounts(aliasIds) : listTransactionsForAccount(canonicalId);
     res.json({
-      premium: {
-        active,
-        expiresAtMs: active ? prem!.expiresAtMs : 0,
-        daysRemaining: active ? Math.ceil((prem!.expiresAtMs - now) / 86_400_000) : 0,
-      },
-      orders: listOrdersForAccount(acc.id),
-      transactions: listTransactionsForAccount(acc.id),
+      premium: snapshot,
+      orders,
+      transactions,
     });
   });
 
   // =========================================================================
-  // ADMIN ORDER REVIEW (Approve / Reject Manual InstaPay)
+  // ADMIN ORDER REVIEW (Approve / Reject Manual InstaPay + Sync Status)
   // =========================================================================
   router.get('/admin/orders', requireAdmin, (req, res) => {
     const status = typeof req.query?.status === 'string' ? req.query.status : undefined;
+    const now = Date.now();
+    const rawOrders =
+      status === 'sync_pending' || status === 'sync_failed'
+        ? listAllOrders('paid')
+        : listAllOrders(status);
+
+    const enriched = rawOrders
+      .map((o) => {
+        const canonicalId = resolveCanonical(o.accountId);
+        const targetAcc = deps.resolveAccountById?.(canonicalId);
+        const premiumStatus = getPremiumStatusSnapshot(canonicalId, now);
+        const display = deriveOrderDisplayStatus(o, premiumStatus);
+        return {
+          ...o,
+          canonicalAccountId: canonicalId,
+          firebaseUid: targetAcc?.googleUid || null,
+          accountUsername: targetAcc?.username || '',
+          accountRole: targetAcc?.role || 'player',
+          premiumStatus,
+          displayStatus: display.status,
+          displayStatusLabel: display.label,
+        };
+      })
+      .filter((o) => {
+        if (status === 'sync_pending') return o.displayStatus === 'sync_pending';
+        if (status === 'sync_failed') return o.displayStatus === 'sync_failed';
+        return true;
+      });
+
     res.json({
-      orders: listAllOrders(status),
+      orders: enriched,
     });
   });
 
@@ -618,8 +824,19 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    if (order.status === 'paid') {
-      res.status(409).json({ error: 'Order has already been approved and paid.' });
+    const idempotencyKey = `order:${order.id}`;
+    if (
+      order.status === 'paid' ||
+      hasTransactionForOrder(order.id) ||
+      hasAppliedEntitlementKey(idempotencyKey)
+    ) {
+      const canonicalId = resolveCanonical(order.accountId);
+      const snapshot = getPremiumStatusSnapshot(canonicalId, Date.now());
+      res.status(409).json({
+        error: 'Order has already been approved and paid.',
+        order,
+        premiumStatus: snapshot,
+      });
       return;
     }
     const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : null;
@@ -636,6 +853,7 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       order.decidedBy = adminAcc.email;
       order.updatedAtMs = now;
       updatePaymentOrder(order);
+      flushCommercialStateSync();
       appendAuditLog(
         'admin_order_rejected',
         adminAcc.email,
@@ -646,45 +864,163 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       return;
     }
 
-    // Approve & grant +30 days Premium (stacks if already active)
-    const existingPrem = getPremiumRecord(order.accountId);
-    const nextPrem = grantPremiumDays(
-      existingPrem,
-      order.accountId,
-      order.daysGranted,
-      adminAcc.email,
-      now
-    );
-    setPremiumRecord(nextPrem);
+    // Verify canonical account ownership before granting Premium
+    const canonicalAccountId = resolveCanonical(order.accountId);
+    if (deps.resolveAccountById) {
+      const targetAcc = deps.resolveAccountById(canonicalAccountId);
+      if (!targetAcc) {
+        appendAuditLog(
+          'admin_order_account_missing',
+          adminAcc.email,
+          `Blocked approval of order ${order.id}: account ${canonicalAccountId} not found`,
+          'warn'
+        );
+        res.status(404).json({
+          error: `Target player account (${order.accountEmail}) could not be verified. Approval blocked to prevent misallocated Premium.`,
+        });
+        return;
+      }
+    }
+
+    // Approve & grant +30 days Premium idempotently (stacks if already active)
+    const txRef = order.referenceNumber || order.id;
+    const grantRes = applyPremiumEntitlementIdempotent({
+      accountId: canonicalAccountId,
+      days: order.daysGranted,
+      grantedBy: adminAcc.email,
+      idempotencyKey,
+      nowMs: now,
+      meta: {
+        planId: order.productId,
+        planName: order.productName,
+        paymentReference: txRef,
+        orderId: order.id,
+        approvedBy: adminAcc.email,
+        approvedAtMs: now,
+        renewalStatus: 'one_time',
+      },
+    });
+    const nextPrem = grantRes.record;
+
+    let tx = getTransactionForOrder(order.id);
+    if (!tx) {
+      tx = {
+        id: makeCommercialId('tx'),
+        orderId: order.id,
+        accountId: canonicalAccountId,
+        provider: order.provider,
+        externalTxId: txRef,
+        amountEgp: order.amountEgp,
+        currency: 'EGP',
+        daysGranted: order.daysGranted,
+        premiumExpiresAtMs: nextPrem.expiresAtMs,
+        createdAtMs: now,
+      };
+      addPaymentTransaction(tx);
+    }
 
     order.status = 'paid';
     order.adminNote = adminNote || 'Verified InstaPay payment.';
     order.decidedBy = adminAcc.email;
+    order.approvedAtMs = now;
     order.paidAtMs = now;
+    order.grantedTransactionId = tx.id;
+    order.premiumActivatedAtMs = nextPrem.activatedAtMs || now;
+    order.premiumExpiresAtMs = nextPrem.expiresAtMs;
+    order.entitlementAppliedAtMs = grantRes.existingGrant?.appliedAtMs || now;
+    order.syncStatus = 'pending';
     order.updatedAtMs = now;
     updatePaymentOrder(order);
+    flushCommercialStateSync();
 
-    const tx: PaymentTransaction = {
-      id: makeCommercialId('tx'),
-      orderId: order.id,
-      accountId: order.accountId,
-      provider: order.provider,
-      externalTxId: order.referenceNumber || order.id,
-      amountEgp: order.amountEgp,
-      currency: 'EGP',
-      daysGranted: order.daysGranted,
-      premiumExpiresAtMs: nextPrem.expiresAtMs,
-      createdAtMs: now,
-    };
-    addPaymentTransaction(tx);
+    const syncRes = grantRes.persisted
+      ? dispatchPremiumSync(canonicalAccountId, grantRes.wasExtended ? 'extended' : 'activated', {
+          orderId: order.id,
+          referenceNumber: txRef,
+        })
+      : {
+          ok: false,
+          onlineClientsNotified: 0,
+          queuedForOfflineLogin: true,
+          error: 'Entitlement write could not be flushed to disk yet.',
+        };
+
+    markPremiumSyncResult(canonicalAccountId, syncRes.ok, Date.now(), syncRes.error, false);
+    const updatedOrder =
+      patchOrderSyncStatus(
+        order.id,
+        {
+          syncStatus: syncRes.ok ? 'synced' : 'failed',
+          lastSyncedAtMs: syncRes.ok ? Date.now() : undefined,
+          lastSyncError: syncRes.error,
+          incrementAttempts: true,
+        },
+        true
+      ) || order;
+
+    const premiumStatus = getPremiumStatusSnapshot(canonicalAccountId, Date.now());
     appendAuditLog(
       'admin_order_approved',
       adminAcc.email,
-      `Approved order ${order.id} (+${order.daysGranted}d Premium) for ${order.accountEmail}`,
-      'info'
+      `Approved order ${order.id} (+${order.daysGranted}d Premium) for ${order.accountEmail} [${canonicalAccountId}] sync=${syncRes.ok ? 'ok' : 'failed'} online=${syncRes.onlineClientsNotified}`,
+      syncRes.ok ? 'info' : 'warn'
     );
 
-    res.json({ ok: true, order, transaction: tx, premium: nextPrem });
+    const targetAccForUid = deps.resolveAccountById?.(canonicalAccountId);
+    res.json({
+      ok: true,
+      duplicate: grantRes.duplicate,
+      order: updatedOrder,
+      transaction: tx,
+      canonicalAccountId,
+      firebaseUid: targetAccForUid?.googleUid || null,
+      premium: getPremiumRecord(canonicalAccountId) || nextPrem,
+      premiumStatus,
+      sync: syncRes,
+    });
+  });
+
+  router.post('/admin/orders/:id/retry-sync', requireAdmin, (req, res) => {
+    const adminAcc = (req as Request & { authAccount: ServerAccountRecord }).authAccount;
+    const order = getPaymentOrderById(String(req.params.id || ''));
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status !== 'paid') {
+      res.status(400).json({ error: 'Only approved/paid orders can be synchronized.' });
+      return;
+    }
+    const canonicalAccountId = resolveCanonical(order.accountId);
+    const syncRes = dispatchPremiumSync(canonicalAccountId, 'retry', {
+      orderId: order.id,
+      referenceNumber: order.referenceNumber || order.id,
+    });
+    markPremiumSyncResult(canonicalAccountId, syncRes.ok, Date.now(), syncRes.error, true);
+    const updatedOrder =
+      patchOrderSyncStatus(
+        order.id,
+        {
+          syncStatus: syncRes.ok ? 'synced' : 'failed',
+          lastSyncedAtMs: syncRes.ok ? Date.now() : undefined,
+          lastSyncError: syncRes.error,
+          incrementAttempts: true,
+        },
+        true
+      ) || order;
+    const premiumStatus = getPremiumStatusSnapshot(canonicalAccountId, Date.now());
+    appendAuditLog(
+      'admin_order_sync_retried',
+      adminAcc.email,
+      `Retried Premium sync for order ${order.id} (${canonicalAccountId}) result=${syncRes.ok ? 'ok' : 'failed'}`,
+      syncRes.ok ? 'info' : 'warn'
+    );
+    res.json({
+      ok: syncRes.ok,
+      order: updatedOrder,
+      premiumStatus,
+      sync: syncRes,
+    });
   });
 
   // =========================================================================
@@ -863,13 +1199,17 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       return;
     }
     const bank = getOrCreateGuildBank(guild.id);
-    const goldAmount = Math.floor(Number(req.body?.gold || 0));
+    const goldAmount = parseNonNegativeGoldAmount(req.body?.gold);
+    if (goldAmount === null) {
+      res.status(400).json({ error: 'Invalid gold amount.' });
+      return;
+    }
     const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
     const qty = Math.floor(Number(req.body?.qty || 1));
 
     if (goldAmount > 0) {
-      if ((ch.gold || 0) < goldAmount) {
-        res.status(400).json({ error: 'Not enough carried gold.' });
+      if ((ch.gold || 0) < goldAmount || bank.gold + goldAmount > MAX_SAFE_GOLD) {
+        res.status(400).json({ error: (ch.gold || 0) < goldAmount ? 'Not enough carried gold.' : 'Guild Bank gold cap reached.' });
         return;
       }
       ch.gold -= goldAmount;
@@ -926,7 +1266,11 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
       return;
     }
     const bank = getOrCreateGuildBank(guild.id);
-    const goldAmount = Math.floor(Number(req.body?.gold || 0));
+    const goldAmount = parseNonNegativeGoldAmount(req.body?.gold);
+    if (goldAmount === null) {
+      res.status(400).json({ error: 'Invalid gold amount.' });
+      return;
+    }
     const perm = canWithdrawFromGuildBank(member.rank, goldAmount, bank.withdrawDailyLimitGold);
     if (!perm.allowed) {
       res.status(403).json({ error: perm.reason });
@@ -941,8 +1285,8 @@ export function attachCommercialRoutes(router: Router, deps: CommercialRouteDeps
     const qty = Math.floor(Number(req.body?.qty || 1));
 
     if (goldAmount > 0) {
-      if (bank.gold < goldAmount) {
-        res.status(400).json({ error: 'Insufficient gold in Guild Bank.' });
+      if (bank.gold < goldAmount || (ch.gold || 0) + goldAmount > MAX_SAFE_GOLD) {
+        res.status(400).json({ error: bank.gold < goldAmount ? 'Insufficient gold in Guild Bank.' : 'Carried gold limit reached.' });
         return;
       }
       bank.gold -= goldAmount;

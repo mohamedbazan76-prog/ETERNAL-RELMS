@@ -23,6 +23,13 @@ import {
   getIceContinentZoneAt,
 } from './iceContinent.ts';
 import {
+  FIVE_CITIES_ITEMS,
+  FIVE_CITIES_MONSTERS,
+  FIVE_CITIES_QUESTS,
+  FIVE_CITIES_ZONES,
+  getFiveCitiesZoneAt,
+} from './premiumWorldExpansion.ts';
+import {
   getSkillTriesMultiplier,
   getTriesNeededForSkill,
   SKILL_CURVE_CONFIG,
@@ -56,7 +63,22 @@ export type ZoneId =
   | 'frostwood_forest'
   | 'frozen_citadel_ruins'
   | 'rimepeak_caverns'
-  | 'frost_sanctum';
+  | 'frost_sanctum'
+  | 'aurelion_city'
+  | 'aurelion_plains'
+  | 'aurelion_crypts'
+  | 'sylvaris_city'
+  | 'sylvaris_glade'
+  | 'sylvaris_roots'
+  | 'azrakar_city'
+  | 'azrakar_dunes'
+  | 'azrakar_tombs'
+  | 'frosthaven_city'
+  | 'frosthaven_glaciers'
+  | 'frosthaven_caves'
+  | 'dreadmoor_city'
+  | 'dreadmoor_streets'
+  | 'dreadmoor_crypts';
 export type SkillKey = 'magic' | 'sword' | 'axe' | 'club' | 'distance' | 'shielding' | 'fishing';
 export type EquipSlot =
   | 'head'
@@ -740,6 +762,7 @@ export const ITEMS: Record<string, ItemDef> = {
   ...CATHEDRAL_ITEMS,
   ...IRONFIST_ITEMS,
   ...ICE_ITEMS,
+  ...FIVE_CITIES_ITEMS,
 };
 
 // Normalize explicit item metadata defaults on every ItemDef
@@ -4828,6 +4851,7 @@ export const MONSTER_TEMPLATES: Record<string, MonsterTemplate> = {
   ...CATHEDRAL_MONSTERS,
   ...IRONFIST_MONSTERS,
   ...ICE_MONSTERS,
+  ...FIVE_CITIES_MONSTERS,
 };
 
 export type QuestStepType =
@@ -5861,6 +5885,7 @@ export const QUESTS: QuestDef[] = [
   ...CATHEDRAL_QUESTS,
   ...IRONFIST_QUESTS,
   ...ICE_QUESTS,
+  ...FIVE_CITIES_QUESTS,
 ];
 
 export interface ZoneInfo {
@@ -6090,13 +6115,16 @@ export const ZONES: Record<ZoneId, ZoneInfo> = {
     colorHex: '#6366f1',
     center: [944, 36],
   },
-};
+  ...(FIVE_CITIES_ZONES as Record<string, ZoneInfo>),
+} as Record<ZoneId, ZoneInfo>;
 
 export const WORLD_RADIUS = 100;
 export const ELDORIA_SAFE_RADIUS = 26;
 
 export function getZoneAt(x: number, z: number, floor: FloorId = 0): ZoneId {
   const f = normalizeFloor(floor);
+  const fiveCityZone = getFiveCitiesZoneAt(x, z, f);
+  if (fiveCityZone) return fiveCityZone;
   const iceZone = getIceContinentZoneAt(x, z, f);
   if (iceZone) return iceZone;
   if (f < 0) return 'underworld_caves';
@@ -6799,7 +6827,7 @@ export interface NpcDialoguePacket {
   shipDestination?: string;
   shipDestinationName?: string;
   shipDestinations?: {
-    id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor';
+    id: 'eldoria_harbor' | 'port_solis' | 'aetherport' | 'frozen_harbor' | 'aurelion' | 'sylvaris' | 'azrakar' | 'frosthaven' | 'dreadmoor';
     name: string;
     subtitle?: string;
     fee: number;

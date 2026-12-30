@@ -34,6 +34,23 @@ export const SCENIC_TOWN_BANNERS: TownBannerAnchor[] = [
   { x: 85, z: -485, color: 0x1e3a8a, trim: 0xf5b324 },
   { x: 177, z: -491, color: 0x0d9488, trim: 0xf5b324 },
   { x: 185, z: -491, color: 0x0d9488, trim: 0xf5b324 },
+  // Aurelion Royal Plaza flanks
+  { x: 777, z: -447, color: 0x1e40af, trim: 0xfacc15 },
+  { x: 797, z: -447, color: 0x1e40af, trim: 0xfacc15 },
+  { x: 777, z: -431, color: 0xd97706, trim: 0xfef08a },
+  { x: 797, z: -431, color: 0xd97706, trim: 0xfef08a },
+  // Sylvaris Worldtree Circle
+  { x: 1077, z: -405, color: 0x047857, trim: 0xfde047 },
+  { x: 1097, z: -405, color: 0x047857, trim: 0xfde047 },
+  // Azrakar Sun Plaza
+  { x: 1327, z: -405, color: 0xb45309, trim: 0xfef08a },
+  { x: 1351, z: -405, color: 0x0f766e, trim: 0xfde047 },
+  // Frosthaven Citadel Square
+  { x: 771, z: -231, color: 0x0369a1, trim: 0xe0f2fe },
+  { x: 791, z: -231, color: 0x0369a1, trim: 0xe0f2fe },
+  // Dreadmoor Gothic Square
+  { x: 1077, z: -59, color: 0x6b21a8, trim: 0xd8b4fe },
+  { x: 1097, z: -59, color: 0x881337, trim: 0xc4b5fd },
 ];
 
 const _tmpDummy = new THREE.Object3D();
@@ -249,40 +266,68 @@ export class WorldScenicExpansion {
     nightMix: number,
     skyTint: THREE.Color,
     showLife: boolean,
-    showWeather: boolean
+    showWeather: boolean,
+    mood = 'eldoria'
   ): void {
     this.surfaceGroup.visible = isSurface;
     this.caveGroup.visible = !isSurface;
 
     if (isSurface) {
-      // Mountain horizon smoothly tracks player XZ and adopts atmospheric sky haze
+      // Mountain horizon smoothly tracks player XZ and adopts biome-authentic atmospheric sky haze
       this.horizonRing.visible = showWeather;
       if (showWeather) {
         this.horizonRing.position.set(focusX, 0, focusZ);
         if (inDesert) {
           this.horizonRockMat.color.setHex(0xc8a16b).lerp(skyTint, 0.45);
           this.horizonSnowMat.color.setHex(0xf3dfba).lerp(skyTint, 0.35);
+        } else if (mood === 'sylvaris' || mood === 'darkwood' || mood === 'marsh') {
+          this.horizonRockMat.color.setHex(0x2d5e50).lerp(skyTint, 0.42);
+          this.horizonSnowMat.color.setHex(0x9ee0c4).lerp(skyTint, 0.32);
+        } else if (mood === 'dreadmoor') {
+          this.horizonRockMat.color.setHex(0x3a2e52).lerp(skyTint, 0.36);
+          this.horizonSnowMat.color.setHex(0x8875a8).lerp(skyTint, 0.34);
+        } else if (mood === 'frostpeak') {
+          this.horizonRockMat.color.setHex(0x6c8eb0).lerp(skyTint, 0.4);
+          this.horizonSnowMat.color.setHex(0xf2f8ff).lerp(skyTint, 0.2);
+        } else if (mood === 'aurelion') {
+          this.horizonRockMat.color.setHex(0x8b8e7a).lerp(skyTint, 0.42);
+          this.horizonSnowMat.color.setHex(0xfff6dd).lerp(skyTint, 0.26);
+        } else if (mood === 'caldera') {
+          this.horizonRockMat.color.setHex(0x4f2e26).lerp(skyTint, 0.35);
+          this.horizonSnowMat.color.setHex(0xb8765c).lerp(skyTint, 0.35);
         } else {
           this.horizonRockMat.color.setHex(0x6b82a4).lerp(skyTint, 0.42);
           this.horizonSnowMat.color.setHex(0xeaf4ff).lerp(skyTint, 0.28);
         }
         const dayVis = 1 - nightMix * 0.42;
-        this.horizonRockMat.opacity = 0.36 * dayVis;
-        this.horizonSnowMat.opacity = 0.42 * dayVis;
+        this.horizonRockMat.opacity = (mood === 'dreadmoor' ? 0.44 : 0.36) * dayVis;
+        this.horizonSnowMat.opacity = (mood === 'frostpeak' ? 0.52 : 0.42) * dayVis;
       }
 
-      // Soft sun rays fade gently at night
-      const rayOp = showWeather ? Math.max(0, (1 - nightMix * 1.15) * (inDesert ? 0.085 : 0.06)) : 0;
+      // Soft sun rays fade gently at night and warm up in Aurelion, Sylvaris & Desert
+      const rayStrength =
+        inDesert || mood === 'aurelion'
+          ? 0.088
+          : mood === 'sylvaris'
+          ? 0.072
+          : mood === 'dreadmoor'
+          ? 0.025
+          : 0.06;
+      const rayOp = showWeather ? Math.max(0, (1 - nightMix * 1.15) * rayStrength) : 0;
       this.sunRayGroup.visible = rayOp > 0.006;
       if (this.sunRayGroup.visible) {
         this.sunRayGroup.position.set(focusX, 0, focusZ);
         this.sunRayGroup.rotation.y = elapsed * 0.015;
+        this.sunRayMat.color.setHex(
+          mood === 'sylvaris' ? 0xd8ffe4 : mood === 'dreadmoor' ? 0xc4b5fd : 0xffefc2
+        );
         this.sunRayMat.opacity = rayOp;
       }
 
       // Gentle breeze sway on town banners when ambientLife enabled
       this.bannerGroup.visible = true;
       if (showLife) {
+        let anyBannerUpdated = false;
         for (let i = 0; i < SCENIC_TOWN_BANNERS.length; i++) {
           const b = SCENIC_TOWN_BANNERS[i];
           const dx = b.x - focusX;
@@ -294,8 +339,11 @@ export class WorldScenicExpansion {
           _tmpDummy.scale.set(1, 1, 1);
           _tmpDummy.updateMatrix();
           this.bannerClothMesh.setMatrixAt(i, _tmpDummy.matrix);
+          anyBannerUpdated = true;
         }
-        this.bannerClothMesh.instanceMatrix.needsUpdate = true;
+        if (anyBannerUpdated) {
+          this.bannerClothMesh.instanceMatrix.needsUpdate = true;
+        }
       }
     } else if (showLife) {
       // Underground bioluminescent crystal shimmer floats softly near camera

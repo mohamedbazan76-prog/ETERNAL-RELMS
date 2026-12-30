@@ -202,6 +202,7 @@ interface GameDrawersProps {
   autoPotionMpPct?: number;
   nameplateSettings: NameplateSettings;
   hasPortalAccount?: boolean;
+  premiumStatus?: import('../shared/housingPremium').PremiumStatusSnapshot | null;
   saveStatus: string;
   trackedQuestId: string | null;
   playerX: number;
@@ -714,9 +715,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     slot?: EquipSlot;
     qty?: number;
   } | null>(null);
-  const tibiaCombatStats = useMemo(
-    () => computePlayerCombatStats(character),
-    [character.level, character.vocation, character.equipment, character.skills]
+  const maybeTibiaCombatStats = useMemo(
+    () => (anyInventoryWinOpen || isWinSkillsOpen ? computePlayerCombatStats(character) : null),
+    [anyInventoryWinOpen, isWinSkillsOpen, character.level, character.vocation, character.equipment, character.skills]
   );
 
   const dispatchEquipItem = (uid: string, targetSlot: EquipSlot) => {
@@ -855,18 +856,20 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   };
 
   const junkFilteredCount = useMemo(() => {
+    if (!anyInventoryWinOpen && !isWinShopOpen) return 0;
     return character.backpack.filter((slot) => {
       const def = ITEMS[slot.itemId];
       return def && isUnsellableOrJunkItem(def);
     }).length;
-  }, [character.backpack]);
+  }, [anyInventoryWinOpen, isWinShopOpen, character.backpack]);
 
   const junkSlots = useMemo(() => {
+    if (!anyInventoryWinOpen && !isWinShopOpen) return [];
     return character.backpack.filter((slot) => {
       const def = ITEMS[slot.itemId];
       return def && isJunkItem(def) && canSellInventoryItem(def).allowed;
     });
-  }, [character.backpack]);
+  }, [anyInventoryWinOpen, isWinShopOpen, character.backpack]);
 
   const junkTotalGold = useMemo(() => {
     return junkSlots.reduce((sum, slot) => {
@@ -913,7 +916,10 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
     props.serverClockOffsetMs,
   ]);
 
-  const combatStats = useMemo(() => computeCombatStats(character), [character]);
+  const maybeCombatStats = useMemo(
+    () => (anyWindowOpen ? computeCombatStats(character) : null),
+    [anyWindowOpen, character]
+  );
   const maxBagSlots = useMemo(() => getMaxBackpackSlots(character), [character]);
   const lockedTradeUid = useMemo(() => {
     if (!props.trade) return null;
@@ -1006,6 +1012,9 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
   }, [isWinSocialOpen, user, character.guildId]);
 
   if (!anyWindowOpen && !pendingDropConfirm && !pendingSellConfirm) return null;
+
+  const tibiaCombatStats = maybeTibiaCombatStats ?? computePlayerCombatStats(character);
+  const combatStats = maybeCombatStats ?? computeCombatStats(character);
 
   const currentGuild = guilds.find((g) => g.id === character.guildId) || null;
   const nextLvlXp = xpForLevel(character.level + 1);
@@ -3769,7 +3778,10 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
               onBalanceChanged={() => props.onManualSave()}
             />
           ) : socialWinMode === 'premium' ? (
-            <PremiumSanctumPanel hasPortalAccount={Boolean(props.hasPortalAccount)} />
+            <PremiumSanctumPanel
+              hasPortalAccount={Boolean(props.hasPortalAccount)}
+              livePremiumStatus={props.premiumStatus}
+            />
           ) : (
             <>
               {/* Open PvP World Card */}
@@ -5160,7 +5172,7 @@ export const GameDrawers: React.FC<GameDrawersProps> = React.memo((props) => {
 
                   <div className="rounded-lg border border-slate-800/75 bg-[#090d14]/70 px-2 py-1.5 text-[9.5px] text-slate-400 leading-relaxed">
                     <span className="text-slate-300 font-semibold">Hotkeys:</span>{' '}
-                    WASD/Arrows Move · 1–8 Spells · Q Quick Heal · H Mend · F HP Pot · G MP Pot · C Food · Space Attack · Tab Next · Esc Stop
+                    WASD/Arrows Move · 1–8 Spells · H Mend · F HP Pot · G MP Pot · C Food · Space Attack · Tab Next · Esc Stop
                   </div>
                 </div>
 

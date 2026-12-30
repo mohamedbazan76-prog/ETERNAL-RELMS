@@ -19,6 +19,7 @@ import type {
   WorldServerConfig,
 } from '../shared/portalTypes';
 import { portalApi, setPortalAuthToken } from '../services/portalApi';
+import { writeAdminPremiumEntitlementInFirestore } from '../services/firebasePremium';
 import { formatDateTime, formatShortDate, PageBannerHeader } from './portalHelpers';
 
 interface AdminPageProps {
@@ -299,15 +300,57 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const targetAcc = playersData?.accounts.find((a) => a.id === accId);
       const res = await portalApi.adminUpdatePremium({ accountId: accId, action, days: 30 });
+      let fsNote = '';
+      if (targetAcc?.firebaseUid) {
+        const fsRes = await writeAdminPremiumEntitlementInFirestore({
+          targetFirebaseUid: targetAcc.firebaseUid,
+          canonicalAccountId: accId,
+          action,
+          expiresAtMs: res.premium.expiresAtMs,
+          days: 30,
+        });
+        fsNote = fsRes.ok
+          ? ' · Live Firestore updated'
+          : ` · Firestore pending (${fsRes.error || 'sign in as verified admin'})`;
+      }
       await loadAdminData();
+      const syncNote = res.sync
+        ? res.sync.ok
+          ? res.sync.onlineClientsNotified > 0
+            ? ` · Synced live to ${res.sync.onlineClientsNotified} online client(s)`
+            : ' · Synced (queued for next login)'
+          : ` · Sync failed (${res.sync.error || 'will retry'})`
+        : '';
       setFeedback(
         action === 'revoke'
-          ? `Revoked Premium access for account ${accId}.`
-          : `Granted 30 days Premium (active until ${formatShortDate(res.premium.expiresAtMs)}).`
+          ? `Revoked Premium access for account ${accId}${syncNote}${fsNote}.`
+          : `Granted 30 days Premium (active until ${formatShortDate(res.premium.expiresAtMs)})${syncNote}${fsNote}.`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Premium update failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryAccountPremiumSync = async (accId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await portalApi.retryAdminPremiumSync(accId);
+      await loadAdminData();
+      const first = res.results[0];
+      setFeedback(
+        first?.ok
+          ? `Retried Premium sync for ${accId}: synced${
+              first.onlineClientsNotified > 0 ? ` (${first.onlineClientsNotified} online notified)` : ' (queued for login)'
+            }.`
+          : `Sync retry failed for ${accId}: ${first?.error || 'unknown error'}`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync retry failed.');
     } finally {
       setBusy(false);
     }
@@ -591,6 +634,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <th className="px-4 py-2.5">Email</th>
                       <th className="px-4 py-2.5">Role</th>
                       <th className="px-4 py-2.5 text-right">Chars</th>
+                      <th className="px-4 py-2.5">Premium</th>
+                      <th className="px-4 py-2.5">Sync</th>
                       <th className="px-4 py-2.5">Status</th>
                       <th className="px-4 py-2.5 text-right">Actions</th>
                     </tr>
@@ -598,12 +643,55 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <tbody className="divide-y divide-slate-800/70">
                     {playersData.accounts.map((a) => {
                       const banned = Boolean(a.bannedUntil && a.bannedUntil > Date.now());
+                      const prem = a.premium;
                       return (
                         <tr key={a.id} className="hover:bg-[#121927]">
-                          <td className="px-4 py-2.5 font-medium text-white">{a.username}</td>
+                          <td className="px-4 py-2.5 font-medium text-white">
+                            <div>{a.username}</div>
+                            <div className="font-mono text-[10px] font-normal text-slate-500">{a.id}</div>
+                          </td>
                           <td className="px-4 py-2.5 text-slate-300">{a.email}</td>
                           <td className="px-4 py-2.5 capitalize text-[#f6d365]">{a.role}</td>
                           <td className="px-4 py-2.5 text-right font-mono-num">{a.characterCount}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            {prem?.active ? (
+                              <span className="text-emerald-300 font-semibold">
+                                Active · {prem.daysRemaining}d
+                                <span className="block text-[10px] font-normal text-slate-400">
+                                  Exp {formatShortDate(prem.expiresAtMs)}
+                                </span>
+                              </span>
+                            ) : prem?.status === 'expired' ? (
+                              <span className="text-amber-300">Expired</span>
+                            ) : prem?.status === 'revoked' ? (
+                              <span className="text-rose-300">Revoked</span>
+                            ) : (
+                              <span className="text-slate-500">Free</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            {prem?.syncStatus === 'failed' ? (
+                              <div>
+                                <span className="text-rose-400 font-semibold" title={prem.lastSyncError || ''}>
+                                  Failed
+                                </span>
+                                {prem.lastSyncError ? (
+                                  <span className="block max-w-[180px] truncate text-[10px] text-rose-300/90" title={prem.lastSyncError}>
+                                    {prem.lastSyncError}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : prem?.syncStatus === 'pending' ? (
+                              <span className="text-amber-300 font-semibold">Pending</span>
+                            ) : (
+                              <span className="text-emerald-400">Synced</span>
+                            )}
+                            {prem?.lastSyncedAtMs ? (
+                              <span className="block text-[10px] text-slate-400">
+                                {new Date(prem.lastSyncedAtMs).toLocaleString()}
+                              </span>
+                            ) : null}
+                          </td>
                           <td className="px-4 py-2.5">
                             {banned ? (
                               <span className="text-red-400">Banned</span>
@@ -628,6 +716,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             >
                               Revoke Prem
                             </button>
+                            {(prem?.syncStatus === 'failed' || prem?.syncStatus === 'pending') && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleRetryAccountPremiumSync(a.id)}
+                                className="text-cyan-300 hover:underline"
+                              >
+                                Retry Sync
+                              </button>
+                            )}
                             {a.id !== account.id && (
                               <>
                                 <button

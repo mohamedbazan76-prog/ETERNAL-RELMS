@@ -83,7 +83,7 @@ export const PerfMonitorOverlay: React.FC<PerfMonitorOverlayProps> = React.memo(
     const content = (
       <div
         data-testid="perf-monitor-overlay"
-        className="max-w-[calc(100vw-16px)] rounded-lg border border-[#c5a059]/55 bg-[#090d14]/94 px-2.5 py-1.5 font-mono-num text-[10px] leading-tight text-slate-100 shadow-lg"
+        className="max-w-[min(300px,calc(100vw-16px))] rounded-lg border border-[#c5a059]/55 bg-[#090d14]/94 px-2.5 py-1.5 font-mono-num text-[10px] leading-tight text-slate-100 shadow-lg"
       >
         {stats ? (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">

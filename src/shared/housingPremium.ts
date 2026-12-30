@@ -3,13 +3,87 @@ import type { FloorId } from './gameData.ts';
 export const PREMIUM_DEFAULT_DAYS = 30;
 export const MS_PER_DAY = 86_400_000;
 
+export type PremiumSyncStatus = 'synced' | 'pending' | 'failed';
+export type PremiumRenewalStatus = 'one_time' | 'manual' | 'expired' | 'revoked';
+export type PremiumLifecycleStatus =
+  | 'pending'
+  | 'approved'
+  | 'active'
+  | 'expired'
+  | 'rejected'
+  | 'sync_pending'
+  | 'sync_failed'
+  | 'revoked'
+  | 'free';
+
+export interface PremiumNotificationPacket {
+  kind: 'activated' | 'extended' | 'expired' | 'revoked';
+  message: string;
+  createdAtMs: number;
+  orderId?: string;
+  expiresAtMs?: number;
+}
+
 export interface PremiumRecord {
   accountId: string;
   active: boolean;
   expiresAtMs: number;
   grantedBy: string;
   updatedAtMs: number;
+  // Additive entitlement & synchronization metadata (all optional for legacy compatibility)
+  planId?: string;
+  planName?: string;
+  durationDays?: number;
+  activatedAtMs?: number;
+  approvedAtMs?: number;
+  approvedBy?: string;
+  renewalStatus?: PremiumRenewalStatus;
+  paymentReference?: string;
+  orderId?: string;
+  lastTransactionId?: string;
+  syncStatus?: PremiumSyncStatus;
+  lastSyncedAtMs?: number;
+  lastSyncError?: string;
+  syncVersion?: number;
+  pendingNotification?: PremiumNotificationPacket | null;
 }
+
+export interface PremiumStatusSnapshot {
+  accountId: string;
+  active: boolean;
+  status: PremiumLifecycleStatus;
+  planId: string;
+  planName: string;
+  durationDays: number;
+  activatedAtMs: number;
+  approvedAtMs: number;
+  expiresAtMs: number;
+  daysRemaining: number;
+  renewalStatus: PremiumRenewalStatus;
+  paymentReference?: string;
+  orderId?: string;
+  grantedBy?: string;
+  syncStatus: PremiumSyncStatus;
+  lastSyncedAtMs: number;
+  lastSyncError?: string;
+  syncVersion: number;
+}
+
+export interface GrantPremiumMeta {
+  planId?: string;
+  planName?: string;
+  paymentReference?: string;
+  orderId?: string;
+  lastTransactionId?: string;
+  approvedBy?: string;
+  approvedAtMs?: number;
+  renewalStatus?: PremiumRenewalStatus;
+  syncStatus?: PremiumSyncStatus;
+  skipNotification?: boolean;
+}
+
+export const PREMIUM_DEFAULT_PLAN_ID = 'premium_30d';
+export const PREMIUM_DEFAULT_PLAN_NAME = 'Eternal Realms Premium (30 Days)';
 
 export const PREMIUM_SANCTUM_GATE = {
   id: 'aether_crown_sanctum',
@@ -26,31 +100,224 @@ export function isPremiumActive(record: PremiumRecord | undefined | null, nowMs 
   return Number.isFinite(record.expiresAtMs) && record.expiresAtMs > nowMs;
 }
 
+export function normalizePremiumRecord(
+  record: PremiumRecord | undefined | null,
+  fallbackAccountId: string
+): PremiumRecord | null {
+  if (!record || typeof record !== 'object') return null;
+  const expiresAtMs = Number.isFinite(record.expiresAtMs) ? Number(record.expiresAtMs) : 0;
+  const updatedAtMs = Number.isFinite(record.updatedAtMs) ? Number(record.updatedAtMs) : 0;
+  return {
+    accountId: typeof record.accountId === 'string' && record.accountId ? record.accountId : fallbackAccountId,
+    active: Boolean(record.active),
+    expiresAtMs,
+    grantedBy: typeof record.grantedBy === 'string' ? record.grantedBy : 'legacy',
+    updatedAtMs,
+    planId: typeof record.planId === 'string' && record.planId ? record.planId : PREMIUM_DEFAULT_PLAN_ID,
+    planName:
+      typeof record.planName === 'string' && record.planName ? record.planName : PREMIUM_DEFAULT_PLAN_NAME,
+    durationDays:
+      typeof record.durationDays === 'number' && Number.isFinite(record.durationDays) && record.durationDays > 0
+        ? Math.floor(record.durationDays)
+        : PREMIUM_DEFAULT_DAYS,
+    activatedAtMs:
+      typeof record.activatedAtMs === 'number' && Number.isFinite(record.activatedAtMs)
+        ? record.activatedAtMs
+        : updatedAtMs || 0,
+    approvedAtMs:
+      typeof record.approvedAtMs === 'number' && Number.isFinite(record.approvedAtMs)
+        ? record.approvedAtMs
+        : updatedAtMs || 0,
+    approvedBy: typeof record.approvedBy === 'string' ? record.approvedBy : record.grantedBy,
+    renewalStatus: record.renewalStatus || (record.active ? 'one_time' : expiresAtMs > 0 ? 'expired' : 'revoked'),
+    paymentReference: typeof record.paymentReference === 'string' ? record.paymentReference : undefined,
+    orderId: typeof record.orderId === 'string' ? record.orderId : undefined,
+    lastTransactionId: typeof record.lastTransactionId === 'string' ? record.lastTransactionId : undefined,
+    syncStatus: record.syncStatus || 'synced',
+    lastSyncedAtMs:
+      typeof record.lastSyncedAtMs === 'number' && Number.isFinite(record.lastSyncedAtMs)
+        ? record.lastSyncedAtMs
+        : updatedAtMs || 0,
+    lastSyncError: typeof record.lastSyncError === 'string' ? record.lastSyncError : undefined,
+    syncVersion:
+      typeof record.syncVersion === 'number' && Number.isFinite(record.syncVersion) && record.syncVersion >= 1
+        ? Math.floor(record.syncVersion)
+        : 1,
+    pendingNotification: record.pendingNotification || null,
+  };
+}
+
+export function buildPremiumStatusSnapshot(
+  record: PremiumRecord | undefined | null,
+  accountId: string,
+  nowMs = Date.now()
+): PremiumStatusSnapshot {
+  const norm = normalizePremiumRecord(record, accountId);
+  if (!norm) {
+    return {
+      accountId,
+      active: false,
+      status: 'free',
+      planId: PREMIUM_DEFAULT_PLAN_ID,
+      planName: PREMIUM_DEFAULT_PLAN_NAME,
+      durationDays: PREMIUM_DEFAULT_DAYS,
+      activatedAtMs: 0,
+      approvedAtMs: 0,
+      expiresAtMs: 0,
+      daysRemaining: 0,
+      renewalStatus: 'one_time',
+      syncStatus: 'synced',
+      lastSyncedAtMs: 0,
+      syncVersion: 0,
+    };
+  }
+
+  const active = isPremiumActive(norm, nowMs);
+  const expired = !active && norm.expiresAtMs > 0 && norm.expiresAtMs <= nowMs && norm.renewalStatus !== 'revoked';
+  const syncStatus: PremiumSyncStatus = norm.syncStatus || 'synced';
+
+  let status: PremiumLifecycleStatus;
+  if (syncStatus === 'failed' && active) {
+    status = 'sync_failed';
+  } else if (syncStatus === 'pending' && active) {
+    status = 'sync_pending';
+  } else if (active) {
+    status = 'active';
+  } else if (norm.renewalStatus === 'revoked') {
+    status = 'revoked';
+  } else if (expired) {
+    status = 'expired';
+  } else {
+    status = 'free';
+  }
+
+  return {
+    accountId: norm.accountId,
+    active,
+    status,
+    planId: norm.planId || PREMIUM_DEFAULT_PLAN_ID,
+    planName: norm.planName || PREMIUM_DEFAULT_PLAN_NAME,
+    durationDays: norm.durationDays || PREMIUM_DEFAULT_DAYS,
+    activatedAtMs: norm.activatedAtMs || 0,
+    approvedAtMs: norm.approvedAtMs || 0,
+    expiresAtMs: active ? norm.expiresAtMs : norm.expiresAtMs > 0 ? norm.expiresAtMs : 0,
+    daysRemaining: active ? Math.max(1, Math.ceil((norm.expiresAtMs - nowMs) / MS_PER_DAY)) : 0,
+    renewalStatus: active ? norm.renewalStatus || 'one_time' : expired ? 'expired' : norm.renewalStatus || 'revoked',
+    paymentReference: norm.paymentReference,
+    orderId: norm.orderId,
+    grantedBy: norm.grantedBy,
+    syncStatus,
+    lastSyncedAtMs: norm.lastSyncedAtMs || 0,
+    lastSyncError: norm.lastSyncError,
+    syncVersion: norm.syncVersion || 1,
+  };
+}
+
+export function getPremiumLifecycleLabel(status: PremiumLifecycleStatus): string {
+  switch (status) {
+    case 'pending':
+      return 'Pending';
+    case 'approved':
+      return 'Approved';
+    case 'active':
+      return 'Active';
+    case 'expired':
+      return 'Expired';
+    case 'rejected':
+      return 'Rejected';
+    case 'sync_pending':
+      return 'Synchronization Pending';
+    case 'sync_failed':
+      return 'Synchronization Failed';
+    case 'revoked':
+      return 'Revoked';
+    default:
+      return 'Free';
+  }
+}
+
 export function grantPremiumDays(
   existing: PremiumRecord | undefined | null,
   accountId: string,
   days: number,
   grantedBy: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  meta?: GrantPremiumMeta
 ): PremiumRecord {
   const safeDays = Math.max(1, Math.min(365, Math.floor(days)));
-  const baseMs = isPremiumActive(existing, nowMs) ? existing!.expiresAtMs : nowMs;
+  const wasActive = isPremiumActive(existing, nowMs);
+  const baseMs = wasActive ? existing!.expiresAtMs : nowMs;
+  const expiresAtMs = baseMs + safeDays * MS_PER_DAY;
+  const nextVersion = Math.max(0, existing?.syncVersion || 0) + 1;
+  const planName = (meta?.planName || existing?.planName || PREMIUM_DEFAULT_PLAN_NAME).slice(0, 80);
+  const expiryDate = new Date(expiresAtMs).toISOString().slice(0, 10);
+
   return {
     accountId,
     active: true,
-    expiresAtMs: baseMs + safeDays * MS_PER_DAY,
+    expiresAtMs,
     grantedBy: grantedBy.slice(0, 128),
     updatedAtMs: nowMs,
+    planId: (meta?.planId || existing?.planId || PREMIUM_DEFAULT_PLAN_ID).slice(0, 64),
+    planName,
+    durationDays: safeDays,
+    activatedAtMs: wasActive && existing?.activatedAtMs ? existing.activatedAtMs : nowMs,
+    approvedAtMs: meta?.approvedAtMs ?? nowMs,
+    approvedBy: (meta?.approvedBy || grantedBy).slice(0, 128),
+    renewalStatus: meta?.renewalStatus || 'one_time',
+    paymentReference: meta?.paymentReference ?? existing?.paymentReference,
+    orderId: meta?.orderId ?? existing?.orderId,
+    lastTransactionId: meta?.lastTransactionId ?? existing?.lastTransactionId,
+    syncStatus: meta?.syncStatus || 'pending',
+    lastSyncedAtMs: existing?.lastSyncedAtMs || 0,
+    lastSyncError: undefined,
+    syncVersion: nextVersion,
+    pendingNotification: meta?.skipNotification
+      ? existing?.pendingNotification || null
+      : {
+          kind: wasActive ? 'extended' : 'activated',
+          message: wasActive
+            ? `Premium extended by +${safeDays} days! Active until ${expiryDate}.`
+            : `Your ${planName} is now active! Expires ${expiryDate}.`,
+          createdAtMs: nowMs,
+          orderId: meta?.orderId,
+          expiresAtMs,
+        },
   };
 }
 
-export function revokePremium(accountId: string, grantedBy: string, nowMs = Date.now()): PremiumRecord {
+export function revokePremium(
+  accountId: string,
+  grantedBy: string,
+  nowMs = Date.now(),
+  existing?: PremiumRecord | null
+): PremiumRecord {
+  const nextVersion = Math.max(0, existing?.syncVersion || 0) + 1;
   return {
     accountId,
     active: false,
     expiresAtMs: 0,
     grantedBy: grantedBy.slice(0, 128),
     updatedAtMs: nowMs,
+    planId: existing?.planId || PREMIUM_DEFAULT_PLAN_ID,
+    planName: existing?.planName || PREMIUM_DEFAULT_PLAN_NAME,
+    durationDays: existing?.durationDays || PREMIUM_DEFAULT_DAYS,
+    activatedAtMs: existing?.activatedAtMs || 0,
+    approvedAtMs: existing?.approvedAtMs || 0,
+    approvedBy: existing?.approvedBy,
+    renewalStatus: 'revoked',
+    paymentReference: existing?.paymentReference,
+    orderId: existing?.orderId,
+    lastTransactionId: existing?.lastTransactionId,
+    syncStatus: 'pending',
+    lastSyncedAtMs: existing?.lastSyncedAtMs || 0,
+    lastSyncError: undefined,
+    syncVersion: nextVersion,
+    pendingNotification: {
+      kind: 'revoked',
+      message: 'Your Premium Membership has been revoked by an administrator.',
+      createdAtMs: nowMs,
+    },
   };
 }
 

@@ -29,9 +29,9 @@ test('vocation display names present Knight, Mage, Druid, and Paladin consistent
   assert.equal(formatVocationsLabel(['knight', 'sorcerer', 'druid', 'paladin']), 'All Classes');
 });
 
-test('all 161 monsters map accurately to regions and combat profiles, distinguishing Cathedral, Ironfist, and Ice Continent', () => {
+test('all 218 monsters map accurately to regions and combat profiles, distinguishing Cathedral, Ironfist, Ice Continent, and Five Premium Cities', () => {
   const monsters = Object.values(MONSTER_TEMPLATES);
-  assert.equal(monsters.length, 161);
+  assert.equal(monsters.length, 218);
 
   let cathedralCount = 0;
   let ironfistCount = 0;
@@ -68,9 +68,9 @@ test('all 161 monsters map accurately to regions and combat profiles, distinguis
   assert.equal(iceCount, 30);
 });
 
-test('all 269 items derive accurate shop vs loot obtainability and drop/chest references', () => {
+test('all 302 items derive accurate shop vs loot obtainability and drop/chest references', () => {
   const allItems = Object.values(ITEMS);
-  assert.equal(allItems.length, 269);
+  assert.equal(allItems.length, 302);
 
   for (const id of Object.keys(CATHEDRAL_ITEMS)) {
     const obt = getItemObtainability(id);
@@ -102,7 +102,7 @@ test('all 269 items derive accurate shop vs loot obtainability and drop/chest re
 });
 
 test('every quest maps to a valid region and location route', () => {
-  assert.equal(QUESTS.length, 25);
+  assert.equal(QUESTS.length, 35);
   for (const q of QUESTS) {
     const info = getQuestRegionInfo(q);
     assert.ok(info.label.length > 0);

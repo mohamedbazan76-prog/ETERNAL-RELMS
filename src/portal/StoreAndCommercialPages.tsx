@@ -20,8 +20,15 @@ import type {
   PaymentOrder,
   PaymentTransaction,
 } from '../shared/commercialSystems';
+import type { PremiumLifecycleStatus, PremiumStatusSnapshot } from '../shared/housingPremium';
 import { ITEMS, type ItemDef } from '../shared/gameData';
 import { portalApi } from '../services/portalApi';
+import { auth } from '../services/firebase';
+import {
+  approveOrderAtomicallyInFirestore,
+  mirrorPendingOrderToFirestore,
+  rejectOrderInFirestore,
+} from '../services/firebasePremium';
 import { formatDateTime, PageBannerHeader } from './portalHelpers';
 import { ItemInspectModal, ItemPreviewImage } from './ItemPreview3D';
 
@@ -38,8 +45,8 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
 }) => {
   const [config, setConfig] = useState<Awaited<ReturnType<typeof portalApi.getStoreConfig>> | null>(null);
   const [history, setHistory] = useState<{
-    premium: { active: boolean; expiresAtMs: number; daysRemaining: number };
-    orders: PaymentOrder[];
+    premium: PremiumStatusSnapshot;
+    orders: (PaymentOrder & { displayStatus?: PremiumLifecycleStatus; displayStatusLabel?: string })[];
     transactions: PaymentTransaction[];
   } | null>(null);
   const [unlockedCosmetics, setUnlockedCosmetics] = useState<string[]>([]);
@@ -77,6 +84,17 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Auto-refresh while any order is pending approval or synchronization
+  useEffect(() => {
+    if (!account || !history?.orders.some((o) => o.status === 'pending' || o.syncStatus === 'pending')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadData();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [account, history?.orders, loadData]);
 
   const handlePaymobCheckout = async () => {
     if (!account) {
@@ -120,11 +138,16 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
         proofNote: proofNote.trim() || undefined,
         characterId: selectedCharId || undefined,
       });
+      let mirrorNote = '';
+      if (auth.currentUser?.uid) {
+        const mRes = await mirrorPendingOrderToFirestore(res.order, auth.currentUser.uid);
+        mirrorNote = mRes.ok ? ' Real-time live unlock is linked.' : '';
+      }
       setRefNumber('');
       setProofUrl('');
       setProofNote('');
       setNotice(
-        `InstaPay order ${res.order.id} submitted for review. Your 30-day Premium will activate as soon as an admin approves it.`
+        `InstaPay order ${res.order.id} submitted for review. Your 30-day Premium will activate immediately as soon as an admin accepts it.${mirrorNote}`
       );
       await loadData();
     } catch (err) {
@@ -199,14 +222,35 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
           </div>
 
           {history?.premium.active ? (
-            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-emerald-300 font-semibold text-sm">
-                <Crown className="h-4 w-4" />
-                <span>Premium Active — {history.premium.daysRemaining} days remaining</span>
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-emerald-300 font-semibold text-sm">
+                  <Crown className="h-4 w-4" />
+                  <span>Premium Active — {history.premium.daysRemaining} days remaining</span>
+                </div>
+                <div className="text-[11px] text-emerald-200/80">
+                  {history.premium.planName}
+                  {history.premium.activatedAtMs > 0 ? ` · Activated ${formatDateTime(history.premium.activatedAtMs)}` : ''}
+                </div>
               </div>
-              <span className="text-xs text-emerald-200/80">
-                Expires {formatDateTime(history.premium.expiresAtMs)}
-              </span>
+              <div className="text-right space-y-0.5">
+                <div className="text-xs text-emerald-200/90">
+                  Expires {formatDateTime(history.premium.expiresAtMs)}
+                </div>
+                <div className={`text-[10px] font-semibold uppercase ${
+                  history.premium.syncStatus === 'failed'
+                    ? 'text-rose-300'
+                    : history.premium.syncStatus === 'pending'
+                    ? 'text-amber-300'
+                    : 'text-cyan-300'
+                }`}>
+                  Game Sync: {history.premium.syncStatus === 'failed' ? 'Failed (retrying)' : history.premium.syncStatus === 'pending' ? 'Pending' : 'Synced'}
+                </div>
+              </div>
+            </div>
+          ) : history?.premium.status === 'expired' ? (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+              <span>Your Premium Membership expired on {formatDateTime(history.premium.expiresAtMs)}. Renew anytime to unlock Ice Continent & Frozen Harbor housing again.</span>
             </div>
           ) : (
             <div className="rounded-xl border border-slate-700 bg-[#0b1018] px-4 py-3 text-xs text-[#c7bba6]">
@@ -384,7 +428,8 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
                     <th className="py-2 pr-3">Amount</th>
                     <th className="py-2 pr-3">Ref</th>
                     <th className="py-2 pr-3">Status</th>
-                    <th className="py-2">Date</th>
+                    <th className="py-2 pr-3">Approved</th>
+                    <th className="py-2">Expiry</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
@@ -397,17 +442,20 @@ export const PremiumStorePage: React.FC<StorePageProps> = ({
                       <td className="py-2 pr-3">
                         <span
                           className={`font-semibold uppercase ${
-                            o.status === 'paid'
+                            o.displayStatus === 'active' || o.status === 'paid'
                               ? 'text-emerald-400'
-                              : o.status === 'pending'
+                              : o.displayStatus === 'sync_pending' || o.status === 'pending'
                               ? 'text-amber-300'
+                              : o.displayStatus === 'sync_failed'
+                              ? 'text-rose-400'
                               : 'text-rose-400'
                           }`}
                         >
-                          {o.status}
+                          {o.displayStatusLabel || o.status}
                         </span>
                       </td>
-                      <td className="py-2 text-[#9e9689]">{formatDateTime(o.createdAtMs)}</td>
+                      <td className="py-2 pr-3 text-[#9e9689]">{o.approvedAtMs ? formatDateTime(o.approvedAtMs) : formatDateTime(o.createdAtMs)}</td>
+                      <td className="py-2 text-[#9e9689]">{o.premiumExpiresAtMs ? formatDateTime(o.premiumExpiresAtMs) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -468,7 +516,17 @@ export const AdminOrdersPage: React.FC<{
   account: PublicAccount | null;
   onNavigate: (path: string) => void;
 }> = ({ account, onNavigate }) => {
-  const [orders, setOrders] = useState<PaymentOrder[]>([]);
+  const [orders, setOrders] = useState<
+    (PaymentOrder & {
+      canonicalAccountId?: string;
+      firebaseUid?: string | null;
+      accountUsername?: string;
+      accountRole?: string;
+      premiumStatus?: PremiumStatusSnapshot;
+      displayStatus?: PremiumLifecycleStatus;
+      displayStatusLabel?: string;
+    })[]
+  >([]);
   const [filter, setFilter] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -494,15 +552,64 @@ export const AdminOrdersPage: React.FC<{
     setError(null);
     setFeedback(null);
     try {
-      await portalApi.decideAdminOrder(orderId, decision);
-      setFeedback(
-        decision === 'approve'
-          ? `Approved ${orderId} and added +30 days Premium.`
-          : `Rejected order ${orderId}.`
-      );
+      const targetOrder = orders.find((x) => x.id === orderId);
+      const res = await portalApi.decideAdminOrder(orderId, decision);
+      if (decision === 'approve') {
+        const targetUid = res.firebaseUid || targetOrder?.firebaseUid || null;
+        let liveMsg = '';
+        if (targetUid && res.premiumStatus?.expiresAtMs) {
+          const fsRes = await approveOrderAtomicallyInFirestore({
+            order: res.order,
+            targetFirebaseUid: targetUid,
+            canonicalAccountId: res.canonicalAccountId || targetOrder?.canonicalAccountId || res.order.accountId,
+            expiresAtMs: res.premiumStatus.expiresAtMs,
+            transactionId: res.transaction?.id || res.order.grantedTransactionId,
+          });
+          liveMsg = fsRes.ok
+            ? ' Live Firestore entitlement updated (game unlocks immediately).'
+            : ` Firestore live sync pending: ${fsRes.error || 'sign in with verified admin Google account.'}`;
+        } else {
+          liveMsg = ' Server/WS sync only (player account has no linked Google UID yet).';
+        }
+        const syncMsg = res.sync
+          ? res.sync.ok
+            ? res.sync.onlineClientsNotified > 0
+              ? `WS notified ${res.sync.onlineClientsNotified} online client(s).`
+              : 'Queued for player’s next login.'
+            : `WS sync failed (${res.sync.error || 'retry queued'}).`
+          : '';
+        const expText = res.premiumStatus?.expiresAtMs
+          ? ` Expires ${formatDateTime(res.premiumStatus.expiresAtMs)}.`
+          : '';
+        setFeedback(`Accepted ${orderId} and activated +30 days Premium.${expText}${liveMsg} ${syncMsg}`);
+      } else {
+        await rejectOrderInFirestore(orderId);
+        setFeedback(`Rejected order ${orderId}.`);
+      }
       await loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Decision failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRetrySync = async (orderId: string) => {
+    setBusyId(orderId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await portalApi.retryAdminOrderSync(orderId);
+      setFeedback(
+        res.ok
+          ? `Synchronization recovered for ${orderId}${
+              res.sync?.onlineClientsNotified ? ` (${res.sync.onlineClientsNotified} online notified)` : ' (queued for next login)'
+            }.`
+          : `Synchronization retry failed for ${orderId}: ${res.sync?.error || 'unknown error'}`
+      );
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Retry sync failed.');
     } finally {
       setBusyId(null);
     }
@@ -529,24 +636,32 @@ export const AdminOrdersPage: React.FC<{
       <PageBannerHeader
         kicker="Admin Verification"
         title="Admin Payment Orders"
-        subtitle="Verify Manual InstaPay transfers and monitor Paymob webhook orders."
+        subtitle="Verify Manual InstaPay transfers, monitor Premium activation, and track game synchronization status."
       />
       {error && <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200">{error}</div>}
       {feedback && <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-200">{feedback}</div>}
 
       <div className="flex flex-wrap gap-2">
-        {['all', 'pending', 'paid', 'rejected', 'failed'].map((st) => (
+        {[
+          { key: 'all', label: 'All' },
+          { key: 'pending', label: 'Pending' },
+          { key: 'paid', label: 'Approved / Paid' },
+          { key: 'sync_pending', label: 'Sync Pending' },
+          { key: 'sync_failed', label: 'Sync Failed' },
+          { key: 'rejected', label: 'Rejected' },
+          { key: 'failed', label: 'Failed' },
+        ].map((st) => (
           <button
-            key={st}
+            key={st.key}
             type="button"
-            onClick={() => setFilter(st)}
+            onClick={() => setFilter(st.key)}
             className={`rounded-lg border px-3 py-1.5 text-xs font-semibold uppercase ${
-              filter === st
+              filter === st.key
                 ? 'border-[#c5a059] bg-[#c5a059]/15 text-[#f6d365]'
                 : 'border-slate-700 bg-[#0e131b] text-[#b7afa0]'
             }`}
           >
-            {st}
+            {st.label}
           </button>
         ))}
       </div>
@@ -556,10 +671,10 @@ export const AdminOrdersPage: React.FC<{
           <thead className="border-b border-slate-800 text-[#9e9689]">
             <tr>
               <th className="p-3">Order / Account</th>
-              <th className="p-3">Provider</th>
-              <th className="p-3">Amount</th>
+              <th className="p-3">Plan & Payment</th>
               <th className="p-3">Reference / Proof</th>
-              <th className="p-3">Status</th>
+              <th className="p-3">Status & Sync</th>
+              <th className="p-3">Approval / Expiry</th>
               <th className="p-3">Action</th>
             </tr>
           </thead>
@@ -571,55 +686,107 @@ export const AdminOrdersPage: React.FC<{
                 </td>
               </tr>
             ) : (
-              orders.map((o) => (
-                <tr key={o.id}>
-                  <td className="p-3">
-                    <div className="font-mono text-[11px] text-white">{o.id}</div>
-                    <div className="text-[#b7afa0]">{o.accountEmail}</div>
-                  </td>
-                  <td className="p-3">{o.provider}</td>
-                  <td className="p-3 font-bold text-white">{o.amountEgp} EGP</td>
-                  <td className="p-3 space-y-1">
-                    <div className="font-mono text-cyan-300">{o.referenceNumber || '—'}</div>
-                    {o.proofUrl && (
-                      <a
-                        href={o.proofUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-amber-300 underline"
-                      >
-                        Proof link
-                      </a>
-                    )}
-                    {o.proofNote && <div className="text-[11px] text-[#9e9689]">{o.proofNote}</div>}
-                  </td>
-                  <td className="p-3 uppercase font-bold">{o.status}</td>
-                  <td className="p-3">
-                    {o.status === 'pending' ? (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          disabled={busyId === o.id}
-                          onClick={() => handleDecide(o.id, 'approve')}
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                        >
-                          Approve (+30d)
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === o.id}
-                          onClick={() => handleDecide(o.id, 'reject')}
-                          className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-[11px] font-bold text-rose-300 hover:bg-rose-950/50 disabled:opacity-50"
-                        >
-                          Reject
-                        </button>
+              orders.map((o) => {
+                const prem = o.premiumStatus;
+                const badgeClass =
+                  o.displayStatus === 'active'
+                    ? 'text-emerald-300'
+                    : o.displayStatus === 'sync_pending' || o.displayStatus === 'pending'
+                    ? 'text-amber-300'
+                    : o.displayStatus === 'sync_failed' || o.displayStatus === 'rejected'
+                    ? 'text-rose-400'
+                    : 'text-slate-300';
+                return (
+                  <tr key={o.id}>
+                    <td className="p-3">
+                      <div className="font-mono text-[11px] text-white">{o.id}</div>
+                      <div className="font-semibold text-[#f6d365]">{o.accountUsername || o.characterName || 'Player'}</div>
+                      <div className="text-[#b7afa0]">{o.accountEmail}</div>
+                      <div className="font-mono text-[10px] text-slate-500">{o.canonicalAccountId || o.accountId}</div>
+                      <div className={`text-[10px] ${o.firebaseUid ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        {o.firebaseUid ? 'Live Sync Ready' : 'WS Only (No Google UID)'}
                       </div>
-                    ) : (
-                      <span className="text-[#9e9689]">{o.decidedBy || '—'}</span>
-                    )}
-                  </td>
-                </tr>
-              ))
+                    </td>
+                    <td className="p-3 space-y-0.5">
+                      <div className="font-semibold text-white">{o.amountEgp} EGP · +{o.daysGranted}d</div>
+                      <div className="text-[#b7afa0]">{o.provider === 'manual_instapay' ? 'Manual InstaPay' : 'Paymob InstaPay'}</div>
+                      <div className="text-[10px] text-slate-400">{o.productName}</div>
+                    </td>
+                    <td className="p-3 space-y-1">
+                      <div className="font-mono text-cyan-300">{o.referenceNumber || '—'}</div>
+                      {o.proofUrl && (
+                        <a
+                          href={o.proofUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-amber-300 underline"
+                        >
+                          Proof link
+                        </a>
+                      )}
+                      {o.proofNote && <div className="text-[11px] text-[#9e9689]">{o.proofNote}</div>}
+                    </td>
+                    <td className="p-3 space-y-1">
+                      <div className={`uppercase font-bold ${badgeClass}`}>
+                        {o.displayStatusLabel || o.status}
+                      </div>
+                      {o.status === 'paid' && (
+                        <div className="text-[10px] text-slate-400">
+                          Sync: <span className={o.syncStatus === 'failed' ? 'text-rose-400' : o.syncStatus === 'pending' ? 'text-amber-300' : 'text-emerald-400'}>
+                            {o.syncStatus || 'synced'}
+                          </span>
+                          {o.lastSyncError ? ` — ${o.lastSyncError}` : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 space-y-0.5 text-[11px]">
+                      <div className="text-slate-300">
+                        {o.approvedAtMs ? `Approved ${formatDateTime(o.approvedAtMs)}` : `Created ${formatDateTime(o.createdAtMs)}`}
+                      </div>
+                      {prem?.expiresAtMs ? (
+                        <div className={prem.active ? 'text-emerald-300' : 'text-amber-300'}>
+                          Exp {formatDateTime(prem.expiresAtMs)} ({prem.active ? `${prem.daysRemaining}d left` : 'expired'})
+                        </div>
+                      ) : null}
+                      {o.decidedBy && <div className="text-[10px] text-[#9e9689]">By {o.decidedBy}</div>}
+                    </td>
+                    <td className="p-3">
+                      {o.status === 'pending' ? (
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            data-testid="admin-accept-order-btn"
+                            disabled={busyId === o.id}
+                            onClick={() => handleDecide(o.id, 'approve')}
+                            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            Accept (+30d)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === o.id}
+                            onClick={() => handleDecide(o.id, 'reject')}
+                            className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-[11px] font-bold text-rose-300 hover:bg-rose-950/50 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : o.status === 'paid' ? (
+                        <button
+                          type="button"
+                          disabled={busyId === o.id}
+                          onClick={() => handleRetrySync(o.id)}
+                          className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                        >
+                          Retry Sync
+                        </button>
+                      ) : (
+                        <span className="text-[#9e9689]">{o.decidedBy || '—'}</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

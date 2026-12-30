@@ -220,30 +220,42 @@ export function computePlayerCombatStats(
 }
 
 /**
- * Additive gentle level-tier scaling for stronger, more thrilling monsters
- * (+10-20% HP and +10-18% damage scaled by tier) while keeping starter mobs
- * (Lv 1-5) untouched and early-game (Lv 1-20) fair.
+ * Additive level-tier scaling for challenging, rewarding monsters
+ * (+10-20% HP, damage, and defense tuning scaled by tier/role) while keeping
+ * starter mobs (Lv 1-5) very fair for new players.
  */
 export function computeTieredMonsterPower(tpl: Pick<MonsterTemplate, 'level' | 'isBoss'>): TieredMonsterPower {
   if (tpl.level <= 5 && !tpl.isBoss) {
-    return { hpMult: 1.0, dmgMult: 1.0, defBonus: 0 };
+    return { hpMult: 1.08, dmgMult: 1.05, defBonus: 0 };
   }
   if (tpl.isBoss) {
     if (tpl.level <= 20) {
-      return { hpMult: 1.36, dmgMult: 1.3, defBonus: 6 };
+      return { hpMult: 1.58, dmgMult: 1.5, defBonus: 8 };
     }
-    return { hpMult: 1.4, dmgMult: 1.34, defBonus: 6 };
+    return { hpMult: 1.68, dmgMult: 1.6, defBonus: 10 };
   }
   if (tpl.level >= 50) {
-    return { hpMult: 1.36, dmgMult: 1.3, defBonus: 5 };
+    return { hpMult: 1.6, dmgMult: 1.52, defBonus: 8 };
   }
   if (tpl.level >= 21) {
-    return { hpMult: 1.33, dmgMult: 1.28, defBonus: 5 };
+    return { hpMult: 1.52, dmgMult: 1.46, defBonus: 7 };
   }
   if (tpl.level >= 14) {
-    return { hpMult: 1.25, dmgMult: 1.22, defBonus: 3 };
+    return { hpMult: 1.4, dmgMult: 1.36, defBonus: 4 };
   }
-  return { hpMult: 1.17, dmgMult: 1.15, defBonus: 1 };
+  return { hpMult: 1.29, dmgMult: 1.26, defBonus: 2 };
+}
+
+/**
+ * Future monster EXP reward multiplier (-15% to -20% tuned by tier and boss role).
+ * Applied strictly to future monster kills server-side; never alters saved player EXP or levels.
+ */
+export function computeMonsterXpMultiplier(tpl: Pick<MonsterTemplate, 'level' | 'isBoss'>): number {
+  if (tpl.isBoss) return 0.8;
+  if (tpl.level >= 50) return 0.82;
+  if (tpl.level >= 14) return 0.83;
+  if (tpl.level >= 6) return 0.84;
+  return 0.85;
 }
 
 /**

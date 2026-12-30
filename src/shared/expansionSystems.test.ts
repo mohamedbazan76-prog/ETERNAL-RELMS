@@ -25,8 +25,8 @@ import {
 } from './housingPremium.ts';
 import { CLASS_BALANCED_BONUS_LOOT, rollClassBalancedBonusLoot } from './lootBalance.ts';
 
-test('preserves existing 22 core quests + 3 Ice quests + 20 expansion quests + Ice/core daily/weekly tasks + world events', () => {
-  assert.equal(QUESTS.length, 25);
+test('preserves existing 22 core quests + 3 Ice quests + 10 Five Premium Cities quests + 20 expansion quests + Ice/core daily/weekly tasks + world events', () => {
+  assert.equal(QUESTS.length, 35);
   assert.equal(EXPANSION_QUESTS.length, 20);
   assert.equal(DAILY_TASKS.length, 6);
   assert.equal(WEEKLY_TASKS.length, 4);

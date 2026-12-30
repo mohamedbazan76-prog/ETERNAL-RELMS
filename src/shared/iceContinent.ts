@@ -65,7 +65,7 @@ export const FROZEN_HARBOR_TEMPLE = {
 } as const;
 
 export function isInsideIceContinentWorld(x: number, z: number): boolean {
-  return x >= 706 && z > -114;
+  return x >= 706 && x <= 992 && z > -114;
 }
 
 export function isFrozenHarborSafeZone(x: number, z: number, floor: FloorId = 0): boolean {
@@ -73,7 +73,7 @@ export function isFrozenHarborSafeZone(x: number, z: number, floor: FloorId = 0)
 }
 
 export function getIceContinentZoneAt(x: number, z: number, floor: FloorId = 0): ZoneId | null {
-  if (x < 706 || z <= -114) return null;
+  if (x < 706 || x > 992 || z <= -114) return null;
   if (floor < 0) return 'rimepeak_caverns';
   if (isFrozenHarborSafeZone(x, z, 0)) return 'frozen_harbor';
   if (x <= 852 && z < -44) return 'glacial_ridge';

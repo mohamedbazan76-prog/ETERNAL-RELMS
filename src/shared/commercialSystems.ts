@@ -38,6 +38,15 @@ export interface PaymentOrder {
   proofNote?: string;
   adminNote?: string;
   decidedBy?: string;
+  approvedAtMs?: number;
+  grantedTransactionId?: string;
+  premiumActivatedAtMs?: number;
+  premiumExpiresAtMs?: number;
+  entitlementAppliedAtMs?: number;
+  syncStatus?: 'synced' | 'pending' | 'failed';
+  lastSyncedAtMs?: number;
+  lastSyncError?: string;
+  syncAttempts?: number;
   createdAtMs: number;
   updatedAtMs: number;
   paidAtMs?: number;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeMonsterXpMultiplier,
   computePlayerCombatStats,
   computeSpellPowerScale,
   computeTieredMonsterPower,
@@ -144,10 +145,10 @@ test('resolveIncomingDamageOnPlayer reduces damage on real shield block and parr
   assert.ok(blockedHit.finalDamage < normalHit.finalDamage);
 });
 
-test('computeTieredMonsterPower keeps early game fair while scaling higher tiers gently', () => {
+test('computeTieredMonsterPower keeps early game fair while scaling higher tiers by ~10-20%', () => {
   const rat = computeTieredMonsterPower({ level: 1, isBoss: false });
-  assert.equal(rat.hpMult, 1);
-  assert.equal(rat.dmgMult, 1);
+  assert.ok(rat.hpMult >= 1.0 && rat.hpMult <= 1.1);
+  assert.ok(rat.dmgMult >= 1.0 && rat.dmgMult <= 1.08);
   assert.equal(rat.defBonus, 0);
 
   const early = computeTieredMonsterPower({ level: 10, isBoss: false });
@@ -157,14 +158,22 @@ test('computeTieredMonsterPower keeps early game fair while scaling higher tiers
   const earlyBoss = computeTieredMonsterPower({ level: 18, isBoss: true });
   const highBoss = computeTieredMonsterPower({ level: 55, isBoss: true });
 
-  assert.ok(early.hpMult >= 1.15 && early.hpMult < mid.hpMult);
-  assert.ok(early.dmgMult >= 1.12 && early.dmgMult < mid.dmgMult);
-  assert.ok(mid.hpMult > 1.2 && mid.dmgMult > 1.18);
+  assert.ok(early.hpMult >= 1.25 && early.hpMult < mid.hpMult);
+  assert.ok(early.dmgMult >= 1.22 && early.dmgMult < mid.dmgMult);
+  assert.ok(mid.hpMult >= 1.38 && mid.dmgMult >= 1.34);
   assert.ok(high.hpMult > mid.hpMult && high.dmgMult > mid.dmgMult);
   assert.ok(endgame.hpMult >= high.hpMult && endgame.dmgMult >= high.dmgMult);
-  assert.ok(earlyBoss.hpMult >= 1.3 && earlyBoss.defBonus >= 5);
-  assert.ok(highBoss.hpMult >= earlyBoss.hpMult && highBoss.hpMult <= 1.45);
-  assert.ok(highBoss.dmgMult >= earlyBoss.dmgMult && highBoss.dmgMult <= 1.4);
+  assert.ok(earlyBoss.hpMult >= 1.5 && earlyBoss.defBonus >= 7);
+  assert.ok(highBoss.hpMult >= earlyBoss.hpMult && highBoss.hpMult <= 1.72);
+  assert.ok(highBoss.dmgMult >= earlyBoss.dmgMult && highBoss.dmgMult <= 1.65);
+});
+
+test('computeMonsterXpMultiplier reduces future monster kill EXP by 15-20%', () => {
+  assert.equal(computeMonsterXpMultiplier({ level: 1, isBoss: false }), 0.85);
+  assert.equal(computeMonsterXpMultiplier({ level: 10, isBoss: false }), 0.84);
+  assert.equal(computeMonsterXpMultiplier({ level: 25, isBoss: false }), 0.83);
+  assert.equal(computeMonsterXpMultiplier({ level: 80, isBoss: false }), 0.82);
+  assert.equal(computeMonsterXpMultiplier({ level: 50, isBoss: true }), 0.8);
 });
 
 test('computeSpellPowerScale gently boosts level scaling by ~10-15% while preserving early balance and vocation identities', () => {

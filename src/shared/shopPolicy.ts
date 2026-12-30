@@ -3,6 +3,7 @@ import { EGYPT_CAVE_ITEMS } from './egyptCaveExpansion.ts';
 import { CATHEDRAL_ITEMS } from './forgottenCathedral.ts';
 import { IRONFIST_ITEMS } from './ironfistCamp.ts';
 import { ICE_ITEMS } from './iceContinent.ts';
+import { FIVE_CITIES_ITEMS } from './premiumWorldExpansion.ts';
 
 /**
  * Authoritative NPC shop blocklist & policy (Parts 1 & 2).
@@ -43,6 +44,8 @@ export const SHOP_BLOCKLIST_IDS = new Set<string>([
   ...Object.keys(IRONFIST_ITEMS),
   // All Premium Ice Continent loot, gear, relics & furniture drops (except shop ammo)
   ...Object.keys(ICE_ITEMS).filter((id) => id !== 'frost_shards_ammo'),
+  // All Five Premium Cities loot, gear, relics & boss drops (strictly loot/quest/chest-only)
+  ...Object.keys(FIVE_CITIES_ITEMS),
 ]);
 
 // Also block any top-tier / epic / legendary weapon, shield, armor, headgear, legs, boots, ring, or amulet

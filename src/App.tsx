@@ -39,7 +39,6 @@ import {
   Sun,
   Swords,
   Users,
-  Utensils,
   Vault,
   Wifi,
   X,
@@ -51,7 +50,6 @@ import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_INITIAL_FEED_SECONDS,
   ITEMS,
-  MAX_FEED_SECONDS,
   QUESTS,
   SPELLS,
   VOCATIONS,
@@ -96,9 +94,9 @@ import {
   isCandidateNewerThanLocal,
   mergeSessionSaveSeq,
 } from './shared/cloudSyncGuard';
-import { countTotalFoodItems, getFoodStatusLabel } from './shared/foodOps';
+import { countTotalFoodItems } from './shared/foodOps';
 import { applyWorldDeltaPacket, type WorldDeltaPacket } from './shared/aoiSync';
-import { isTargetStillValid, shouldWarnLowFood } from './game/targetGuard';
+import { isTargetStillValid } from './game/targetGuard';
 import {
   WORLD_NPCS,
   findDigSpotNear,
@@ -113,6 +111,10 @@ import type {
   PublicAccount,
   RealmSummary,
 } from './shared/portalTypes';
+import type {
+  PremiumNotificationPacket,
+  PremiumStatusSnapshot,
+} from './shared/housingPremium';
 import {
   getPortalAuthToken,
   portalApi,
@@ -132,6 +134,10 @@ import {
   syncAccountProfileInFirestore,
   type CloudSaveOptions,
 } from './services/firebase';
+import {
+  getCurrentFirebaseIdToken,
+  subscribePremiumEntitlement,
+} from './services/firebasePremium';
 import type { GameEngine } from './game/GameEngine';
 import {
   detectRecommendedQuality,
@@ -186,7 +192,10 @@ import type { DrawerTab } from './components/GameDrawers';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { MinimapOverlay } from './components/MinimapOverlay';
 import { GameClockHud } from './components/GameClockHud';
+import { FoodBarHud, type FeedSyncAnchor } from './components/FoodBarHud';
 import { Tactical2DFallback } from './components/Tactical2DFallback';
+
+const EMPTY_ONLINE_PLAYERS: NetworkPlayer[] = [];
 import {
   clampDayNightCycleSeconds,
   DEFAULT_DAY_NIGHT_CYCLE_SECONDS,
@@ -747,7 +756,7 @@ const SpellActionStrip: React.FC<{
     serverClockOffsetMs,
     queuedSpellId,
     onCastSpell,
-    onQuickHeal,
+    onQuickHeal: _onQuickHeal,
   }) => {
     const [, setTickNow] = useState(() => Date.now() + serverClockOffsetMs);
     const lastTouchTriggerRef = useRef<Record<string, number>>({});
@@ -878,22 +887,6 @@ const SpellActionStrip: React.FC<{
             );
           })}
         </div>
-
-        {/* Dedicated Quick Heal Button (Smart: Exura or best HP Potion, queued if on CD) */}
-        <button
-          type="button"
-          data-testid="quick-heal-btn"
-          aria-label="Quick Heal (Exura or HP Potion)"
-          title='[Q] Quick Heal · Casts Exura or drinks best HP Potion while moving'
-          {...makeMultiTouchAction('quick_heal', onQuickHeal)}
-          className="relative flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] shrink-0 flex-col items-center justify-center rounded-full border-2 border-rose-400/90 bg-gradient-to-b from-[#3b1521] to-[#1a080e] text-rose-100 shadow-[0_6px_18px_rgba(0,0,0,0.75)] active:scale-95 overflow-hidden touch-manipulation select-none"
-        >
-          <span className="hidden sm:block absolute top-1 text-[7px] font-mono-num font-bold text-rose-200/80 leading-none">
-            Q
-          </span>
-          <Heart className="h-4 w-4 text-rose-300 fill-rose-500/40" />
-          <span className="text-[8.5px] sm:text-[9px] font-extrabold leading-none mt-0.5">Q.Heal</span>
-        </button>
 
         {/* Dedicated Solis Mend Heal Button (exura) */}
         <button
@@ -1232,6 +1225,11 @@ export default function App() {
   } | null>(null);
   const [npcDialogue, setNpcDialogue] = useState<NpcDialoguePacket | null>(null);
   const [premiumGatePrompt, setPremiumGatePrompt] = useState<string | null>(null);
+  const [premiumVerifyBusy, setPremiumVerifyBusy] = useState(false);
+  const [premiumVerifyError, setPremiumVerifyError] = useState<string | null>(null);
+  const [premiumStatus, setPremiumStatus] = useState<PremiumStatusSnapshot | null>(null);
+  const lastVerifiedFirestoreKeyRef = useRef<string>('');
+  const [premiumToast, setPremiumToast] = useState<PremiumNotificationPacket | null>(null);
   const [socialSubTabHint, setSocialSubTabHint] = useState<{ mode: 'social' | 'housing' | 'premium'; nonce: number } | null>(null);
   const [deathSummary, setDeathSummary] = useState<DeathSummary | null>(null);
   const [dailyRewardBanner, setDailyRewardBanner] = useState<DailyLoginRewardPacket | null>(null);
@@ -1298,11 +1296,10 @@ export default function App() {
   const questBannerTimerRef = useRef<number | null>(null);
   const eatPulseTimerRef = useRef<number | null>(null);
   const lastPotionClientAtRef = useRef(0);
-  const [feedClockMs, setFeedClockMs] = useState(() => Date.now());
-  const feedSyncAnchorRef = useRef<{ feedSeconds: number; atMs: number }>({
+  const [feedSyncAnchor, setFeedSyncAnchor] = useState<FeedSyncAnchor>(() => ({
     feedSeconds: DEFAULT_INITIAL_FEED_SECONDS,
     atMs: Date.now(),
-  });
+  }));
   const liveDragRef = useRef<{
     id: HudElementId;
     pointerId: number;
@@ -1373,13 +1370,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [skull, skullUntil, combatLockUntil, respawnProtectedUntil, serverClockOffsetMs]);
 
-  useEffect(() => {
-    if (!enteredWorld) return;
-    const id = window.setInterval(() => {
-      setFeedClockMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [enteredWorld]);
+  // Food countdown timer lives inside isolated FoodBarHud component (zero root App 1s re-renders)
 
   useEffect(() => {
     if (!logoutBlockedMsg) return;
@@ -1639,8 +1630,8 @@ export default function App() {
         const nowMove = performance.now();
         const prev = lastTransformRef.current;
         if (
-          nowMove - lastHudTickSyncRef.current >= 220 &&
-          (Math.hypot(x - prev.x, z - prev.z) > 0.25 || Math.abs(rotY - prev.rotY) > 0.15)
+          nowMove - lastHudTickSyncRef.current >= 400 &&
+          (Math.hypot(x - prev.x, z - prev.z) > 0.6 || Math.abs(rotY - prev.rotY) > 0.25)
         ) {
           lastHudTickSyncRef.current = nowMove;
           lastTransformRef.current = { x, z, rotY };
@@ -1834,7 +1825,7 @@ export default function App() {
         engine.setLatencyProvider(() => getRtClient().getLatencySnapshot());
         (window as unknown as { __eternalGameEngine?: GameEngine }).__eternalGameEngine = engine;
         engine.applyCameraSettings(cameraSettingsRef.current);
-        engine.applyManualGraphicsSettings(manualGraphicsRef.current);
+        engine.applyManualGraphicsSettings(manualGraphicsRef.current, { preserveAdaptiveCaps: true });
         engine.setShowDamageNumbers(showDamageNumbers);
         engine.setNameplateSettings(nameplateSettingsRef.current);
         engine.setPartyId(party?.id ?? null);
@@ -2190,6 +2181,97 @@ export default function App() {
     return unsub;
   }, [clearCloudRetryTimer, saveCharacterCloudWithBackup]);
 
+  // Single real-time Firestore listener for instant Premium approval / revocation unlock.
+  // Never trusts client data directly: always triggers server-side cryptographic Firestore verification.
+  useEffect(() => {
+    const firebaseUid = user?.uid || null;
+    if (!firebaseUid || !portalAccount?.id || !getPortalAuthToken()) {
+      lastVerifiedFirestoreKeyRef.current = '';
+      return;
+    }
+    let cancelled = false;
+    let lastActiveState: boolean | null = premiumStatus?.active ?? null;
+    const unsubscribe = subscribePremiumEntitlement(
+      firebaseUid,
+      (docData) => {
+        if (cancelled || !docData) return;
+        const eventKey = `${firebaseUid}:${docData.syncVersion}:${docData.updatedAtMs}:${docData.active ? 1 : 0}:${docData.renewalStatus}`;
+        if (lastVerifiedFirestoreKeyRef.current === eventKey) return;
+        lastVerifiedFirestoreKeyRef.current = eventKey;
+
+        void getCurrentFirebaseIdToken()
+          .then((idToken) => {
+            if (cancelled || !idToken || !getPortalAuthToken()) return null;
+            return portalApi.refreshPremiumStatus(idToken);
+          })
+          .then((fresh) => {
+            if (cancelled || !fresh || typeof fresh.active !== 'boolean') return;
+            const becameActive = fresh.active && lastActiveState !== true;
+            const becameInactive = !fresh.active && lastActiveState === true;
+            lastActiveState = fresh.active;
+            setPremiumStatus(fresh);
+            if (becameActive) {
+              const note: PremiumNotificationPacket = {
+                kind: 'activated',
+                message: 'Premium activated live! All 5 Premium cities and the Ice Continent are unlocked.',
+                createdAtMs: Date.now(),
+                orderId: fresh.orderId,
+                expiresAtMs: fresh.expiresAtMs,
+              };
+              setPremiumToast(note);
+              soundEngine.playShopCoin();
+              window.setTimeout(() => {
+                setPremiumToast((cur) => (cur?.createdAtMs === note.createdAtMs ? null : cur));
+              }, 8500);
+            } else if (becameInactive) {
+              const note: PremiumNotificationPacket = {
+                kind: fresh.status === 'revoked' ? 'revoked' : 'expired',
+                message:
+                  fresh.status === 'revoked'
+                    ? 'Your Premium Membership was revoked by an administrator.'
+                    : 'Your Premium Membership has expired.',
+                createdAtMs: Date.now(),
+                orderId: fresh.orderId,
+                expiresAtMs: fresh.expiresAtMs,
+              };
+              setPremiumToast(note);
+              window.setTimeout(() => {
+                setPremiumToast((cur) => (cur?.createdAtMs === note.createdAtMs ? null : cur));
+              }, 8500);
+            }
+            setNpcDialogue((prev) =>
+              prev && prev.shipDestinations
+                ? {
+                    ...prev,
+                    shipDestinations: prev.shipDestinations.map((d) => ({
+                      ...d,
+                      locked: d.premiumRequired ? !fresh.active : d.locked,
+                    })),
+                  }
+                : prev
+            );
+            if (fresh.active) {
+              setPremiumGatePrompt(null);
+              setPremiumVerifyError(null);
+            }
+          })
+          .catch(() => {
+            // Reset key so next listener event or manual Verify retries cleanly; never grant on error
+            if (lastVerifiedFirestoreKeyRef.current === eventKey) {
+              lastVerifiedFirestoreKeyRef.current = '';
+            }
+          });
+      },
+      (err) => {
+        console.warn('Premium live listener warning:', err.message);
+      }
+    );
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [user?.uid, portalAccount?.id]);
+
   useEffect(() => {
     if (!user || portalAccount || !pendingGoogleLinkCharsRef.current) return;
     const attempt = googleLinkRetryCountRef.current;
@@ -2265,8 +2347,8 @@ export default function App() {
         const hudSig = `${nextPlayers.length}|${nextMonsters.length}|${playerFloorRef.current}|${targetSig}`;
         const sigChanged = hudSig !== lastReactHudSigRef.current;
         if (
-          nowTick - lastReactHudEntitiesAtRef.current >= 500 ||
-          (sigChanged && nowTick - lastReactHudEntitiesAtRef.current >= 140)
+          nowTick - lastReactHudEntitiesAtRef.current >= 950 ||
+          (sigChanged && nowTick - lastReactHudEntitiesAtRef.current >= 180)
         ) {
           lastReactHudEntitiesAtRef.current = nowTick;
           lastReactHudSigRef.current = hudSig;
@@ -2276,7 +2358,7 @@ export default function App() {
           setNearWater((prev) => (prev === waterNear ? prev : waterNear));
         }
 
-        if (nowTick - lastHudTickSyncRef.current >= 220) {
+        if (nowTick - lastHudTickSyncRef.current >= 400) {
           lastHudTickSyncRef.current = nowTick;
           const me = nextPlayers.find((pl) => pl.id === playerUid);
           if (me) {
@@ -2302,8 +2384,8 @@ export default function App() {
             }
             const prevT = lastTransformRef.current;
             if (
-              Math.hypot(me.x - prevT.x, me.z - prevT.z) > 0.25 ||
-              Math.abs(me.rotY - prevT.rotY) > 0.15
+              Math.hypot(me.x - prevT.x, me.z - prevT.z) > 0.6 ||
+              Math.abs(me.rotY - prevT.rotY) > 0.25
             ) {
               lastTransformRef.current = { x: me.x, z: me.z, rotY: me.rotY };
               setSelfTransform({ x: me.x, z: me.z, rotY: me.rotY });
@@ -2353,11 +2435,10 @@ export default function App() {
               characterRef.current = joinedChar;
             }
             setSelfId(msg.playerId);
-            feedSyncAnchorRef.current = {
+            setFeedSyncAnchor({
               feedSeconds: getEffectiveFeedSeconds(joinedChar),
               atMs: Date.now(),
-            };
-            setFeedClockMs(Date.now());
+            });
             setCharacter(joinedChar);
             setPortalCharacters((prev) =>
               prev.map((pc) =>
@@ -2368,6 +2449,44 @@ export default function App() {
             );
             if (!userRef.current && !portalAccountRef.current) {
               writeGuestSession(msg.playerId, joinedChar);
+            }
+            if (msg.premiumStatus && typeof msg.premiumStatus === 'object') {
+              const initPrem = msg.premiumStatus as PremiumStatusSnapshot;
+              setPremiumStatus(initPrem);
+              if (!initPrem.active && getPortalAuthToken()) {
+                void getCurrentFirebaseIdToken()
+                  .then((idToken) => portalApi.refreshPremiumStatus(idToken))
+                  .then((fresh) => {
+                    if (fresh && typeof fresh.active === 'boolean') {
+                      setPremiumStatus(fresh);
+                      if (fresh.active) {
+                        setPremiumGatePrompt(null);
+                        setPremiumVerifyError(null);
+                        setNpcDialogue((prev) =>
+                          prev && prev.shipDestinations
+                            ? {
+                                ...prev,
+                                shipDestinations: prev.shipDestinations.map((d) => ({
+                                  ...d,
+                                  locked: d.premiumRequired ? false : d.locked,
+                                })),
+                              }
+                            : prev
+                        );
+                      }
+                    }
+                  })
+                  .catch(() => {
+                    // keep server init snapshot when offline/transient network error
+                  });
+              }
+            }
+            if (msg.premiumNotification && typeof msg.premiumNotification === 'object') {
+              const note = msg.premiumNotification as PremiumNotificationPacket;
+              setPremiumToast(note);
+              window.setTimeout(() => {
+                setPremiumToast((cur) => (cur?.createdAtMs === note.createdAtMs ? null : cur));
+              }, 8500);
             }
             setSelfTransform({ x: joinedChar.posX, z: joinedChar.posZ, rotY: 0 });
             const initPlayers = (msg.players || []) as NetworkPlayer[];
@@ -2552,11 +2671,10 @@ export default function App() {
             }
           }
         }
-        feedSyncAnchorRef.current = {
+        setFeedSyncAnchor({
           feedSeconds: getEffectiveFeedSeconds(updated),
           atMs: Date.now(),
-        };
-        setFeedClockMs(Date.now());
+        });
         if (updated.id === authoritativeCharIdRef.current) {
           characterRef.current = updated;
         }
@@ -2685,6 +2803,34 @@ export default function App() {
             timestamp: Date.now(),
           },
         ]);
+      } else if (msg.type === 'premium_status_update' && msg.premium) {
+        const nextSnap = msg.premium as PremiumStatusSnapshot;
+        setPremiumStatus(nextSnap);
+        setNpcDialogue((prev) =>
+          prev && prev.shipDestinations
+            ? {
+                ...prev,
+                shipDestinations: prev.shipDestinations.map((d) => ({
+                  ...d,
+                  locked: d.premiumRequired ? !nextSnap.active : d.locked,
+                })),
+              }
+            : prev
+        );
+        if (nextSnap.active) {
+          setPremiumGatePrompt(null);
+          setPremiumVerifyError(null);
+        }
+        if (msg.notification && typeof msg.notification === 'object') {
+          const note = msg.notification as PremiumNotificationPacket;
+          setPremiumToast(note);
+          if (note.kind === 'activated' || note.kind === 'extended') {
+            soundEngine.playShopCoin();
+          }
+          window.setTimeout(() => {
+            setPremiumToast((cur) => (cur?.createdAtMs === note.createdAtMs ? null : cur));
+          }, 8500);
+        }
       } else if (msg.type === 'secret_passage_state' && Array.isArray(msg.openSecretPassages)) {
         engineRef.current?.syncSecretPassages(msg.openSecretPassages as string[]);
       } else if (msg.type === 'player_death' && msg.summary) {
@@ -4608,13 +4754,16 @@ export default function App() {
     toggleHudWindow,
   ]);
 
-  const handleSendChat = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = chatInput.trim();
-    if (!trimmed) return;
-    sendWs({ type: 'chat', channel: chatChannel, text: trimmed });
-    setChatInput('');
-  };
+  const handleSendChat = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = chatInput.trim();
+      if (!trimmed) return;
+      sendWs({ type: 'chat', channel: chatChannel, text: trimmed });
+      setChatInput('');
+    },
+    [chatInput, chatChannel, sendWs]
+  );
 
   const zoneInfo = ZONES[character.zone] || ZONES.eldoria;
   const landmarkName = getLandmarkAt(character.posX, character.posZ, playerFloor);
@@ -4623,27 +4772,279 @@ export default function App() {
   const prevXp = xpForLevel(character.level);
   const nextXp = xpForLevel(character.level + 1);
   const xpPct = Math.max(0, Math.min(100, ((character.xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100));
-  const liveFeedSeconds = Math.max(
-    0,
-    feedSyncAnchorRef.current.feedSeconds -
-      Math.max(0, Math.floor((feedClockMs - feedSyncAnchorRef.current.atMs) / 1000))
+  const handleLowFoodWarning = useCallback((remainingSeconds: number) => {
+    setPotionFeedbackMsg({
+      text: `Low Food — ${formatFeedDuration(remainingSeconds)} left. Eat soon to keep regenerating!`,
+      kind: 'info',
+    });
+  }, []);
+
+  const handleFoodEatClick = useCallback(
+    (isFull: boolean) => {
+      if (countTotalFoodItems(characterRef.current.backpack) <= 0) {
+        setPotionFeedbackMsg({ text: 'No food in backpack', kind: 'error' });
+        return;
+      }
+      if (isFull) {
+        setPotionFeedbackMsg({ text: 'You are full.', kind: 'info' });
+      } else {
+        triggerConsumeFoodFeedback();
+      }
+      sendWs({ type: 'eat_food' });
+    },
+    [sendWs, triggerConsumeFoodFeedback]
   );
-  const foodPct = Math.max(0, Math.min(100, (liveFeedSeconds / MAX_FEED_SECONDS) * 100));
-  const foodStatus = getFoodStatusLabel(liveFeedSeconds);
-  const isLowFoodWarning = shouldWarnLowFood(liveFeedSeconds, 60);
-  const lowFoodWarnedRef = useRef(false);
-  useEffect(() => {
-    if (!enteredWorld) return;
-    if (isLowFoodWarning && !lowFoodWarnedRef.current) {
-      lowFoodWarnedRef.current = true;
-      setPotionFeedbackMsg({
-        text: `Low Food — ${formatFeedDuration(liveFeedSeconds)} left. Eat soon to keep regenerating!`,
-        kind: 'info',
-      });
-    } else if (liveFeedSeconds > 60) {
-      lowFoodWarnedRef.current = false;
-    }
-  }, [enteredWorld, isLowFoodWarning, liveFeedSeconds]);
+
+  const foodDragHandlers = useMemo(
+    () => makeLiveDragHandlers('food_bar', hudLayout.items.food_bar),
+    [makeLiveDragHandlers, hudLayout.items.food_bar]
+  );
+
+  const anyGameDrawerOpen = Boolean(
+    hudLayout.items.win_inventory?.open ||
+      hudLayout.items.win_equipment?.open ||
+      hudLayout.items.win_backpack?.open ||
+      hudLayout.items.win_skills?.open ||
+      hudLayout.items.win_quests?.open ||
+      hudLayout.items.win_shop?.open ||
+      hudLayout.items.win_vault?.open ||
+      hudLayout.items.win_social?.open ||
+      hudLayout.items.win_settings?.open
+  );
+
+  const drawerStateRef = useRef({
+    potionCooldownUntil,
+    audioMuted: audioSettings.muted,
+    chaseMode,
+    autoTargetNext,
+    showDamageNumbers,
+  });
+  drawerStateRef.current = {
+    potionCooldownUntil,
+    audioMuted: audioSettings.muted,
+    chaseMode,
+    autoTargetNext,
+    showDamageNumbers,
+  };
+
+  const handleOpenConnectionTest = useCallback(() => setConnTestOpen(true), []);
+
+  const drawerCallbacks = useMemo(
+    () => ({
+      onUseItem: (uid: string) => {
+        const slot = characterRef.current.backpack.find((s) => s.uid === uid);
+        const def = slot ? ITEMS[slot.itemId] : undefined;
+        if (def?.id === 'shovel') {
+          sendWs({ type: 'use_shovel' });
+          return;
+        }
+        if (def?.id === 'rope') {
+          sendWs({ type: 'use_rope' });
+          return;
+        }
+        if (def?.category === 'potion' && !isFoodItem(def)) {
+          if (def.minLevel && characterRef.current.level < def.minLevel) {
+            setPotionFeedbackMsg({
+              text: `${def.name} requires Level ${def.minLevel}.`,
+              kind: 'error',
+            });
+            return;
+          }
+          const now = Date.now();
+          if (
+            now < drawerStateRef.current.potionCooldownUntil ||
+            now - lastPotionClientAtRef.current < 900
+          ) {
+            return;
+          }
+          lastPotionClientAtRef.current = now;
+          setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
+          soundEngine.playPotion();
+          engineRef.current?.triggerPotionVisual(def.id.includes('mana') ? 'mana' : 'health');
+        } else if (def && isFoodItem(def)) {
+          triggerConsumeFoodFeedback();
+        }
+        sendWs({ type: 'use_item', uid });
+      },
+      onEquipItem: (uid: string, targetSlot: EquipSlot) => {
+        soundEngine.playEquip(targetSlot);
+        sendWs({ type: 'equip_item', uid, targetSlot });
+      },
+      onUnequip: (slot: EquipSlot) => {
+        soundEngine.playEquip(slot);
+        sendWs({ type: 'unequip_slot', slot });
+      },
+      onDropItem: (target: { source: 'bag'; uid: string; qty?: number; targetX?: number; targetZ?: number } | { source: 'equip'; slot: EquipSlot; targetX?: number; targetZ?: number }) => {
+        soundEngine.playLootPickup();
+        if (target.source === 'equip') {
+          sendWs({
+            type: 'drop_item',
+            source: 'equip',
+            slot: target.slot,
+            targetX: target.targetX,
+            targetZ: target.targetZ,
+          });
+        } else {
+          sendWs({
+            type: 'drop_item',
+            source: 'backpack',
+            uid: target.uid,
+            qty: target.qty,
+            targetX: target.targetX,
+            targetZ: target.targetZ,
+          });
+        }
+      },
+      onSplitStack: (uid: string, qty?: number) => {
+        sendWs({ type: 'split_stack', uid, qty });
+      },
+      onMoveBackpackSlot: (fromUid: string, toUid?: string, toIndex?: number) => {
+        sendWs({ type: 'move_backpack_slot', fromUid, toUid: toUid ?? null, toIndex });
+      },
+      onBuyItem: (itemId: string, qty?: number) => {
+        soundEngine.playShopCoin();
+        sendWs({ type: 'shop_buy', itemId, qty: qty ?? 1 });
+      },
+      onSellItem: (
+        uid: string,
+        opts?: { source?: 'bag' | 'equip'; slot?: EquipSlot; qty?: number; sellToken?: string }
+      ) => {
+        soundEngine.playShopCoin();
+        sendWs({
+          type: 'shop_sell',
+          uid,
+          source: opts?.source ?? 'bag',
+          ...(opts?.slot ? { slot: opts.slot } : {}),
+          ...(typeof opts?.qty === 'number' ? { qty: opts.qty } : {}),
+          ...(opts?.sellToken ? { sellToken: opts.sellToken } : {}),
+        });
+      },
+      onSellAllJunk: () => {
+        soundEngine.playShopCoin();
+        sendWs({ type: 'shop_sell_all_junk' });
+      },
+      onBankDeposit: (amount: number) => {
+        soundEngine.playShopCoin();
+        sendWs({ type: 'bank_deposit', amount });
+      },
+      onBankWithdraw: (amount: number) => {
+        soundEngine.playShopCoin();
+        sendWs({ type: 'bank_withdraw', amount });
+      },
+      onDepotDeposit: (uid: string, qty?: number) => {
+        soundEngine.playLootPickup();
+        sendWs({ type: 'depot_deposit', uid, qty });
+      },
+      onDepotWithdraw: (uid: string, qty?: number) => {
+        soundEngine.playLootPickup();
+        sendWs({ type: 'depot_withdraw', uid, qty });
+      },
+      onMoveDepotSlot: (fromUid: string, toUid?: string, toIndex?: number) => {
+        sendWs({ type: 'move_depot_slot', fromUid, toUid: toUid ?? null, toIndex });
+      },
+      onClaimQuest: (questId: string) => sendWs({ type: 'claim_quest', questId }),
+      onTogglePvp: () => sendWs({ type: 'toggle_pvp' }),
+      onPartyInvite: (tid: string) => sendWs({ type: 'party_invite', targetId: tid }),
+      onPartyLeave: () => sendWs({ type: 'party_leave' }),
+      onPartyToggleShared: () => sendWs({ type: 'party_toggle_shared' }),
+      onTradeRequest: (tid: string) => sendWs({ type: 'trade_request', targetId: tid }),
+      onTradeOffer: (tradeId: string, gold: number, itemUid: string | null, qty?: number) =>
+        sendWs({ type: 'trade_offer', tradeId, gold, itemUid, qty }),
+      onTradeAccept: (tradeId: string) => sendWs({ type: 'trade_accept', tradeId }),
+      onTradeCancel: (tradeId: string) => sendWs({ type: 'trade_cancel', tradeId }),
+      onTargetPlayer: (tid: string) => {
+        soundEngine.playWeaponDraw();
+        setTargetId(tid);
+        setTargetKind('player');
+        setAutoAttack(true);
+        engineRef.current?.setTargetId(tid);
+        sendWs({ type: 'target', targetId: tid, targetKind: 'player', autoAttack: true });
+      },
+      onGuildChanged: (guildId: string, guildTag: string) => {
+        const curUser = userRef.current;
+        if (guildId && curUser) {
+          void curUser
+            .getIdToken()
+            .then((idToken) => sendWs({ type: 'update_guild', guildId, guildTag, idToken }))
+            .catch(() => sendWs({ type: 'update_guild', guildId: '', guildTag: '' }));
+        } else {
+          sendWs({ type: 'update_guild', guildId: '', guildTag: '' });
+        }
+        setCharacter((prev) => ({ ...prev, guildId, guildTag }));
+        if (
+          curUser &&
+          authoritativeCharIdRef.current === selfIdRef.current &&
+          isCloudSyncableCharacterId(
+            selfIdRef.current,
+            curUser.uid,
+            curUser.email,
+            curUser.emailVerified
+          )
+        ) {
+          void saveCharacterCloudWithBackup(
+            curUser.uid,
+            {
+              ...characterRef.current,
+              guildId,
+              guildTag,
+            },
+            selfIdRef.current,
+            { authoritative: true }
+          );
+        }
+      },
+      onToggleSound: () => {
+        handleUpdateAudioSettings({ muted: !drawerStateRef.current.audioMuted });
+      },
+      onToggleChaseMode: () => {
+        const next = drawerStateRef.current.chaseMode === 'follow' ? 'stand' : 'follow';
+        updateChaseMode(next);
+      },
+      onToggleAutoTargetNext: () => {
+        updateAutoTargetNext(!drawerStateRef.current.autoTargetNext);
+      },
+      onToggleDamageNumbers: () => {
+        const next = !drawerStateRef.current.showDamageNumbers;
+        setShowDamageNumbers(next);
+        engineRef.current?.setShowDamageNumbers(next);
+        writeGameplayPrefs({ ...gameplayPrefsRef.current, showDamageNumbers: next });
+      },
+      onGoogleSignIn: async () => {
+        await signInWithGoogle();
+      },
+      onSignOut: async () => {
+        await handlePortalLogout();
+      },
+      onSwitchHero: () => {
+        void requestLogoutPermission().then((allowed) => {
+          if (!allowed) return;
+          void handleSaveProgressNow().finally(() => {
+            getRtClient().disconnect();
+            setWsConnected(false);
+            setGuestCharacters(readGuestSessionsList());
+            guestResumedRef.current = true;
+            setEnteredWorld(false);
+            navigateTo('/play');
+            void refreshPortalAccount();
+          });
+        });
+      },
+    }),
+    [
+      getRtClient,
+      handlePortalLogout,
+      handleSaveProgressNow,
+      handleUpdateAudioSettings,
+      navigateTo,
+      refreshPortalAccount,
+      requestLogoutPermission,
+      sendWs,
+      triggerConsumeFoodFeedback,
+      updateAutoTargetNext,
+      updateChaseMode,
+    ]
+  );
+
   const totalFoodCount = useMemo(
     () => countTotalFoodItems(character.backpack),
     [character.backpack]
@@ -4849,6 +5250,790 @@ export default function App() {
     );
   };
 
+  const hudStatusAndBarsElement = useMemo(() => {
+    if (!enteredWorld) return null;
+    return (
+      <>
+        {(hudLayout.items.hero_status.visible || editHudMode) && (
+          <HudDraggableBox
+            id="hero_status"
+            layout={hudLayout.items.hero_status}
+            editMode={editHudMode}
+            selected={selectedHudId === 'hero_status'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+            testId="hud-hero-status"
+            className={!hudLayout.items.hero_status.visible ? 'opacity-45' : ''}
+          >
+            <div className="rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 px-2 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
+              <div
+                {...makeLiveDragHandlers('hero_status', hudLayout.items.hero_status)}
+                className="touch-none flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
+              >
+                <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
+                <div className="relative flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-[#c5a059]/60 bg-gradient-to-b from-[#1e2636] to-[#0f141e]">
+                  {character.vocation === 'knight' && <Shield className="h-3.5 w-3.5 text-amber-300" />}
+                  {character.vocation === 'sorcerer' && <Flame className="h-3.5 w-3.5 text-orange-400" />}
+                  {character.vocation === 'druid' && <Leaf className="h-3.5 w-3.5 text-emerald-400" />}
+                  {character.vocation === 'paladin' && <Crosshair className="h-3.5 w-3.5 text-yellow-300" />}
+                  <span className="absolute -bottom-1 -right-1 rounded border border-[#c5a059]/70 bg-[#0b0f17] px-1 font-mono-num text-[8px] font-bold leading-tight text-[#f6d365]">
+                    {character.level}
+                  </span>
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-display text-[11px] sm:text-xs font-bold text-[#f6d365] flex items-center gap-1">
+                      <span className="truncate">{character.name}</span>
+                      {premiumStatus?.active && (
+                        <span
+                          title={`Premium Active (${premiumStatus.daysRemaining}d remaining)`}
+                          className="shrink-0 inline-flex items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/15 px-1 py-0 text-[8px] font-bold text-amber-300"
+                        >
+                          <Crown className="h-2 w-2" />
+                          PREM
+                        </span>
+                      )}
+                    </span>
+                    {skull !== 'none' ? (
+                      <Skull
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          skull === 'red'
+                            ? 'text-red-500'
+                            : skull === 'black'
+                            ? 'text-purple-400 fill-zinc-950'
+                            : 'text-white'
+                        }`}
+                        aria-label={`${skull} skull`}
+                      />
+                    ) : (
+                      <span className="shrink-0 font-mono-num text-[9.5px] font-semibold text-amber-300">
+                        {character.gold} gp
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[9px] text-slate-400">
+                    {landmarkName} ·{' '}
+                    {zoneInfo.safeZone && skull === 'none' && combatLockUntil <= pvpNowMs
+                      ? 'Safe'
+                      : 'Open PvP'}
+                    {respawnProtectedUntil > pvpNowMs
+                      ? ` · Prot ${Math.max(1, Math.ceil((respawnProtectedUntil - pvpNowMs) / 1000))}s`
+                      : combatLockUntil > pvpNowMs
+                      ? ` · Lock ${Math.max(1, Math.ceil((combatLockUntil - pvpNowMs) / 1000))}s`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-1 flex items-center justify-between border-t border-slate-800/70 pt-1 text-[9px] font-mono-num text-slate-300">
+                <span className="flex items-center gap-0.5">
+                  <Scale className="h-2.5 w-2.5 text-slate-400" />
+                  {Math.round(usedCap)}/{maxCap} oz
+                </span>
+                <span className="text-sky-300">Bless {character.blessings || 0}/5</span>
+              </div>
+
+              <ConditionStatusBar conditions={conditions} />
+            </div>
+          </HudDraggableBox>
+        )}
+
+        {(hudLayout.items.hp_bar.visible || editHudMode) && (
+          <HudDraggableBox
+            id="hp_bar"
+            layout={hudLayout.items.hp_bar}
+            editMode={editHudMode}
+            selected={selectedHudId === 'hp_bar'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+            testId="hud-hp-bar"
+            className={!hudLayout.items.hp_bar.visible ? 'opacity-45' : ''}
+          >
+            <div
+              {...makeLiveDragHandlers('hp_bar', hudLayout.items.hp_bar)}
+              className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-red-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+            >
+              <GripVertical className="h-3 w-3 shrink-0 text-red-400/75" />
+              <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#1c1013] border border-red-950/80">
+                <div
+                  className="h-full bg-gradient-to-r from-[#991b1b] to-[#dc2626] transition-all duration-150"
+                  style={{ width: `${hpPct}%` }}
+                />
+                <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                  <span>HP</span>
+                  <span>
+                    {Math.round(character.hp)} / {character.maxHp}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </HudDraggableBox>
+        )}
+
+        {(hudLayout.items.mp_bar.visible || editHudMode) && (
+          <HudDraggableBox
+            id="mp_bar"
+            layout={hudLayout.items.mp_bar}
+            editMode={editHudMode}
+            selected={selectedHudId === 'mp_bar'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+            testId="hud-mp-bar"
+            className={!hudLayout.items.mp_bar.visible ? 'opacity-45' : ''}
+          >
+            <div
+              {...makeLiveDragHandlers('mp_bar', hudLayout.items.mp_bar)}
+              className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-sky-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+            >
+              <GripVertical className="h-3 w-3 shrink-0 text-sky-400/75" />
+              <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#0f1829] border border-sky-950/80">
+                <div
+                  className="h-full bg-gradient-to-r from-[#0369a1] to-[#0284c7] transition-all duration-150"
+                  style={{ width: `${mpPct}%` }}
+                />
+                <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                  <span>MP</span>
+                  <span>
+                    {Math.round(character.mp)} / {character.maxMp}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </HudDraggableBox>
+        )}
+
+        {(hudLayout.items.xp_bar.visible || editHudMode) && (
+          <HudDraggableBox
+            id="xp_bar"
+            layout={hudLayout.items.xp_bar}
+            editMode={editHudMode}
+            selected={selectedHudId === 'xp_bar'}
+            onSelect={setSelectedHudId}
+            onBringToFront={handleBringToFront}
+            onUpdateLayout={handleUpdateHudLayout}
+            testId="hud-xp-bar"
+            className={!hudLayout.items.xp_bar.visible ? 'opacity-45' : ''}
+          >
+            <div
+              {...makeLiveDragHandlers('xp_bar', hudLayout.items.xp_bar)}
+              className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-[#c5a059]/45 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
+            >
+              <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/75" />
+              <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#161a24] border border-amber-950/70">
+                <div
+                  className="h-full bg-gradient-to-r from-[#b88934] to-[#f6d365] transition-all duration-200"
+                  style={{ width: `${xpPct}%` }}
+                />
+                <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+                  <span>Lv.{character.level} EXP</span>
+                  <span data-testid="hud-xp-percent" className="text-[#fde68a]">
+                    {xpPct.toFixed(1)}%
+                  </span>
+                </span>
+              </div>
+            </div>
+          </HudDraggableBox>
+        )}
+
+        <FoodBarHud
+          enteredWorld={enteredWorld}
+          feedSyncAnchor={feedSyncAnchor}
+          totalFoodCount={totalFoodCount}
+          eatButtonPulse={eatButtonPulse}
+          layout={hudLayout.items.food_bar}
+          editMode={editHudMode}
+          selected={selectedHudId === 'food_bar'}
+          onSelect={setSelectedHudId}
+          onBringToFront={handleBringToFront}
+          onUpdateLayout={handleUpdateHudLayout}
+          dragHandlers={foodDragHandlers}
+          onEatClick={handleFoodEatClick}
+          onLowFoodWarning={handleLowFoodWarning}
+        />
+      </>
+    );
+  }, [
+    enteredWorld,
+    hudLayout.items.hero_status,
+    hudLayout.items.hp_bar,
+    hudLayout.items.mp_bar,
+    hudLayout.items.xp_bar,
+    hudLayout.items.food_bar,
+    editHudMode,
+    selectedHudId,
+    handleBringToFront,
+    handleUpdateHudLayout,
+    makeLiveDragHandlers,
+    character.vocation,
+    character.level,
+    character.name,
+    character.gold,
+    character.blessings,
+    character.hp,
+    character.maxHp,
+    character.mp,
+    character.maxMp,
+    premiumStatus?.active,
+    premiumStatus?.daysRemaining,
+    skull,
+    landmarkName,
+    zoneInfo.safeZone,
+    combatLockUntil,
+    respawnProtectedUntil,
+    pvpNowMs,
+    usedCap,
+    maxCap,
+    conditions,
+    hpPct,
+    mpPct,
+    xpPct,
+    feedSyncAnchor,
+    totalFoodCount,
+    eatButtonPulse,
+    foodDragHandlers,
+    handleFoodEatClick,
+    handleLowFoodWarning,
+  ]);
+
+  const hudTopActionsElement = useMemo(() => {
+    if (!enteredWorld || !(hudLayout.items.top_actions.visible || editHudMode)) return null;
+    return (
+      <HudDraggableBox
+        id="top_actions"
+        layout={hudLayout.items.top_actions}
+        editMode={editHudMode}
+        selected={selectedHudId === 'top_actions'}
+        onSelect={setSelectedHudId}
+        onBringToFront={handleBringToFront}
+        onUpdateLayout={handleUpdateHudLayout}
+        testId="hud-top-actions"
+        className={!hudLayout.items.top_actions.visible ? 'opacity-45' : ''}
+      >
+        <div
+          {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
+          className="er-hud-panel touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[456px] lg:max-w-none cursor-grab active:cursor-grabbing"
+        >
+          <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
+          <div className="grid grid-cols-7 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
+            <button
+              type="button"
+              data-testid="hud-win-btn-equipment"
+              aria-label="Equipment Window"
+              title="Equipment Window"
+              onClick={() => toggleHudWindow('win_equipment')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_equipment?.open
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-[#c5a059]'
+              }`}
+            >
+              <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-backpack"
+              aria-label="Backpack Window"
+              title="Backpack Window [B]"
+              onClick={() => toggleHudWindow('win_backpack')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_backpack?.open || hudLayout.items.win_inventory?.open
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#c5a059]'
+              }`}
+            >
+              <Backpack className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-skills"
+              aria-label="Skills and Spells Window"
+              title="Skills & Spells [K]"
+              onClick={() => toggleHudWindow('win_skills')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_skills?.open
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'border-slate-700/80 bg-[#121824] text-orange-300 hover:border-[#c5a059]'
+              }`}
+            >
+              <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-quests"
+              aria-label="Quest Log Window"
+              title="Quests [L]"
+              onClick={() => toggleHudWindow('win_quests')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_quests?.open
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'border-slate-700/80 bg-[#121824] text-amber-200 hover:border-[#c5a059]'
+              }`}
+            >
+              <ScrollText className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-shop"
+              aria-label="Eldoria Shop"
+              title="Shop"
+              onClick={() => toggleHudWindow('win_shop')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_shop?.open
+                  ? 'border-emerald-400 bg-emerald-950/50 text-emerald-200'
+                  : 'border-slate-700/80 bg-[#121824] text-emerald-300 hover:border-emerald-400'
+              }`}
+            >
+              <ShoppingBag className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-vault"
+              aria-label="Bank and Depot Vault"
+              title="Bank & Depot Vault"
+              onClick={() => toggleHudWindow('win_vault')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_vault?.open
+                  ? 'border-amber-400 bg-amber-950/50 text-amber-200'
+                  : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-amber-400'
+              }`}
+            >
+              <Vault className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-social"
+              aria-label="Social, Party and Guilds"
+              title="Social & Guilds"
+              onClick={() => toggleHudWindow('win_social')}
+              className={`relative flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_social?.open
+                  ? 'border-sky-400 bg-sky-950/50 text-sky-200'
+                  : 'border-slate-700/80 bg-[#121824] text-sky-300 hover:border-sky-400'
+              }`}
+            >
+              <Users className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+              <span className="absolute -bottom-0.5 right-0.5 font-mono-num text-[7.5px] font-bold text-sky-200">
+                {onlinePlayers.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="hud-win-btn-settings"
+              aria-label="Settings and Graphics"
+              title="Settings & Graphics"
+              onClick={() => toggleHudWindow('win_settings')}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudLayout.items.win_settings?.open
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059]'
+              }`}
+            >
+              <Settings className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-conn-test-btn"
+              aria-label="Connection & Wi-Fi Diagnostics"
+              title={
+                rtMetrics.mode === 'http_fallback'
+                  ? `HTTP Wi-Fi Fallback · ${rtMetrics.pingMs}ms`
+                  : rtMetrics.connected
+                  ? `Connected (${rtMetrics.mode.toUpperCase()}) · ${rtMetrics.pingMs}ms`
+                  : 'Connection & Wi-Fi Diagnostics'
+              }
+              onClick={() => setConnTestOpen(true)}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                rtMetrics.mode === 'http_fallback'
+                  ? 'border-amber-400/70 bg-amber-950/45 text-amber-300'
+                  : rtMetrics.connected
+                  ? 'border-emerald-500/50 bg-[#0b1714] text-emerald-300 hover:border-emerald-400'
+                  : 'border-red-500/60 bg-[#221014] text-red-300'
+              }`}
+            >
+              <Wifi className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="edit-hud-toggle-btn"
+              aria-label="Customize HUD Layout"
+              title="Customize HUD Layout (Drag & Resize)"
+              onClick={handleToggleEditHud}
+              className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                editHudMode
+                  ? 'border-[#f6d365] bg-[#b8914c] text-[#0b0f17]'
+                  : 'border-[#c5a059]/60 bg-[#1d1912] text-[#f6d365] hover:border-[#f6d365]'
+              }`}
+            >
+              <Sliders className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="in-game-save-btn"
+              aria-label="Save Character Progress"
+              title={`Save Progress (${wsConnected ? saveStatus : 'Reconnecting...'})`}
+              onClick={() => void handleSaveProgressNow()}
+              className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-emerald-500/45 bg-[#0b1714] text-emerald-300 hover:border-emerald-400 active:scale-95"
+            >
+              <Save className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="in-game-portal-btn"
+              aria-label="Return to Official Portal"
+              title="Return to Official Portal"
+              onClick={() => void handleExitWorldToPortal('/')}
+              className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#f6d365]"
+            >
+              <Globe className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-fullscreen-btn"
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              onClick={toggleFullscreen}
+              className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059] hover:text-[#f6d365]"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+              ) : (
+                <Maximize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-hud-visibility-btn"
+              aria-label={hudMinimalHidden ? 'Show HUD panels' : 'Hide HUD panels'}
+              title={hudMinimalHidden ? 'Show HUD Panels' : 'Quick Hide HUD Panels'}
+              onClick={() => setHudMinimalHidden((prev) => !prev)}
+              className={`er-hud-btn flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
+                hudMinimalHidden
+                  ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
+                  : 'text-[#e4be6d] hover:text-[#f6d365]'
+              }`}
+            >
+              {hudMinimalHidden ? (
+                <Eye className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+              ) : (
+                <EyeOff className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+      </HudDraggableBox>
+    );
+  }, [
+    enteredWorld,
+    hudLayout.items.top_actions,
+    hudLayout.items.win_equipment?.open,
+    hudLayout.items.win_backpack?.open,
+    hudLayout.items.win_inventory?.open,
+    hudLayout.items.win_skills?.open,
+    hudLayout.items.win_quests?.open,
+    hudLayout.items.win_shop?.open,
+    hudLayout.items.win_vault?.open,
+    hudLayout.items.win_social?.open,
+    hudLayout.items.win_settings?.open,
+    editHudMode,
+    selectedHudId,
+    handleBringToFront,
+    handleUpdateHudLayout,
+    makeLiveDragHandlers,
+    toggleHudWindow,
+    onlinePlayers.length,
+    rtMetrics.mode,
+    rtMetrics.connected,
+    rtMetrics.pingMs,
+    handleToggleEditHud,
+    wsConnected,
+    saveStatus,
+    handleSaveProgressNow,
+    handleExitWorldToPortal,
+    isFullscreen,
+    toggleFullscreen,
+    hudMinimalHidden,
+  ]);
+
+  const hudChatWindowElement = useMemo(() => {
+    if (!enteredWorld || !(hudLayout.items.chat_window.visible || editHudMode)) return null;
+    return (
+      <HudDraggableBox
+        id="chat_window"
+        layout={hudLayout.items.chat_window}
+        editMode={editHudMode}
+        selected={selectedHudId === 'chat_window'}
+        onSelect={setSelectedHudId}
+        onBringToFront={handleBringToFront}
+        onUpdateLayout={handleUpdateHudLayout}
+        testId="hud-chat-window"
+        className={!hudLayout.items.chat_window.visible ? 'opacity-45' : ''}
+      >
+        <div className="er-hud-panel flex flex-col rounded-xl border border-[#b8914c]/45 bg-[#0d121a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] overflow-hidden">
+          <div
+            {...makeLiveDragHandlers('chat_window', hudLayout.items.chat_window)}
+            className="touch-none flex items-center justify-between gap-1.5 border-b border-slate-800/90 px-2 py-1 text-[11px] cursor-grab active:cursor-grabbing"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+              <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
+              <MessageSquare className="h-3 w-3 shrink-0 text-[#f6d365]" />
+              {(['local', 'trade', 'global', 'party', 'guild'] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => setChatChannel(ch)}
+                  className={`capitalize font-semibold px-1 rounded ${
+                    chatChannel === ch
+                      ? 'bg-[#2a2112] text-[#f6d365]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {ch}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="chat-window-toggle-btn"
+              aria-label={hudLayout.items.chat_window.minimized ? 'Expand chat' : 'Minimize chat'}
+              onClick={() =>
+                handleUpdateHudLayout('chat_window', {
+                  minimized: !hudLayout.items.chat_window.minimized,
+                })
+              }
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#151e2c] text-slate-300 hover:text-white"
+            >
+              {hudLayout.items.chat_window.minimized ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          {!hudLayout.items.chat_window.minimized && (
+            <>
+              <div
+                style={{
+                  height: Math.max(70, (hudLayout.items.chat_window.h ?? 150) - 72),
+                  touchAction: 'pan-y',
+                }}
+                className="overflow-y-auto px-2.5 py-1.5 space-y-0.5 text-[11px] leading-snug"
+              >
+                {chatMessages.slice(-24).map((m) => (
+                  <div key={m.id} className="break-words">
+                    <span
+                      className={
+                        m.channel === 'combat'
+                          ? 'text-red-300'
+                          : m.channel === 'party'
+                          ? 'text-sky-300'
+                          : m.channel === 'guild'
+                          ? 'text-emerald-300'
+                          : m.channel === 'trade'
+                          ? 'text-amber-200'
+                          : m.channel === 'system'
+                          ? 'text-amber-300'
+                          : m.isSpellWords
+                          ? 'text-orange-300 font-semibold'
+                          : 'text-slate-200'
+                      }
+                    >
+                      <strong>{m.sender}:</strong> {m.text}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={handleSendChat} className="flex border-t border-slate-800">
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={`Say in ${chatChannel} or cast exura...`}
+                  className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  aria-label="Send message"
+                  className="px-3 text-[#f6d365] hover:bg-slate-800"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+      </HudDraggableBox>
+    );
+  }, [
+    enteredWorld,
+    hudLayout.items.chat_window,
+    editHudMode,
+    selectedHudId,
+    handleBringToFront,
+    handleUpdateHudLayout,
+    makeLiveDragHandlers,
+    chatChannel,
+    chatMessages,
+    chatInput,
+    handleSendChat,
+  ]);
+
+  const hudBottomSpellControlsElement = useMemo(() => {
+    if (!enteredWorld) return null;
+    return (
+      <>
+        <div
+          {...makeLiveDragHandlers('action_bar', hudLayout.items.action_bar)}
+          className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/35 bg-[#0b0f17]/90 px-1.5 py-0.5 shadow-md cursor-grab active:cursor-grabbing"
+        >
+          <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
+          <button
+            type="button"
+            title={chaseMode === 'follow' ? 'Follow Target (tap for Stand)' : 'Stand Ground (tap for Follow)'}
+            onClick={() => updateChaseMode(chaseMode === 'follow' ? 'stand' : 'follow')}
+            className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+              chaseMode === 'follow'
+                ? 'bg-emerald-500/90 text-[#06150e]'
+                : 'bg-amber-500/90 text-[#0b0f17]'
+            }`}
+          >
+            {chaseMode === 'follow' ? <Footprints className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
+            <span className="hidden sm:inline">{chaseMode === 'follow' ? 'Follow' : 'Stand'}</span>
+          </button>
+          <button
+            type="button"
+            title={autoTargetNext ? 'Auto-target next monster ON' : 'Auto-target next monster OFF'}
+            onClick={() => updateAutoTargetNext(!autoTargetNext)}
+            className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+              autoTargetNext
+                ? 'border border-[#f6d365]/60 bg-[#241e11] text-[#f6d365]'
+                : 'bg-[#151d2b] text-slate-400'
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            <span className="hidden sm:inline">Auto</span>
+          </button>
+          <button
+            type="button"
+            data-testid="move-place-mode-btn"
+            title={
+              movePlaceMode
+                ? movePlaceSelectedBagId
+                  ? 'Move/Place ON: tap any ground tile to place item'
+                  : 'Move/Place ON: tap a ground item to move it'
+                : 'Toggle Move/Place mode to arrange items on ground or in houses'
+            }
+            onClick={() => {
+              const next = !movePlaceMode;
+              setMovePlaceMode(next);
+              setMovePlaceSelectedBagId(null);
+              engineRef.current?.setMovePlaceMode(next);
+            }}
+            className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+              movePlaceMode
+                ? 'bg-emerald-500/90 text-[#051810] ring-1 ring-emerald-300/70'
+                : 'bg-[#151d2b] text-slate-300 hover:text-white'
+            }`}
+          >
+            <Move className="h-3 w-3" />
+            <span className="hidden sm:inline">Move</span>
+          </button>
+          <button
+            type="button"
+            data-testid="hud-perf-toggle-btn"
+            title="Toggle FPS & Performance Overlay"
+            aria-label="Toggle performance overlay"
+            onClick={handleTogglePerfMonitor}
+            className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
+              showPerfMonitor
+                ? 'bg-[#b8914c] text-[#0d1117]'
+                : 'bg-[#151d2b] text-emerald-300 hover:text-white'
+            }`}
+          >
+            <Activity className="h-3 w-3" />
+            <span>FPS</span>
+          </button>
+          <button
+            type="button"
+            data-testid="target-next-btn"
+            onClick={targetNearestMonster}
+            aria-label="Target nearest monster"
+            className="flex h-6 items-center gap-0.5 rounded border border-[#c5a059]/45 bg-[#121926] px-1.5 text-[9.5px] font-semibold text-slate-200 hover:border-[#f6d365]"
+          >
+            <Crosshair className="h-3 w-3 text-[#f6d365]" />
+            <span>Next</span>
+          </button>
+        </div>
+
+        <div className="flex items-end gap-1 sm:gap-1.5">
+          <SpellActionStrip
+            vocationSpells={vocationSpells}
+            level={character.level}
+            mp={character.mp}
+            spellCooldowns={spellCooldowns}
+            groupCooldowns={groupCooldowns}
+            serverClockOffsetMs={serverClockOffsetMs}
+            queuedSpellId={queuedSpellId}
+            onCastSpell={handleCastSpell}
+            onQuickHeal={handleQuickHeal}
+          />
+
+          <button
+            type="button"
+            data-testid="primary-attack-btn"
+            onTouchStart={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => {
+              if (!autoAttack && targetId) soundEngine.playWeaponDraw();
+              sendWs({ type: 'toggle_attack' });
+            }}
+            aria-label="Toggle auto attack"
+            className={`flex h-[54px] w-[54px] sm:h-[60px] sm:w-[60px] shrink-0 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_20px_rgba(0,0,0,0.75)] transition-colors active:scale-95 touch-manipulation select-none ${
+              autoAttack
+                ? 'border-red-300 bg-gradient-to-b from-[#dc2626] to-[#7f1d1d] text-white'
+                : 'border-[#f6d365] bg-gradient-to-b from-[#3d211c] to-[#1e100d] text-[#f6d365]'
+            }`}
+          >
+            <Swords className="h-5 w-5" />
+            <span className="mt-0.5 text-[9px] font-bold leading-none">
+              {autoAttack ? 'AUTO' : 'ATK'}
+            </span>
+          </button>
+        </div>
+      </>
+    );
+  }, [
+    enteredWorld,
+    hudLayout.items.action_bar,
+    makeLiveDragHandlers,
+    chaseMode,
+    updateChaseMode,
+    autoTargetNext,
+    updateAutoTargetNext,
+    movePlaceMode,
+    movePlaceSelectedBagId,
+    showPerfMonitor,
+    handleTogglePerfMonitor,
+    targetNearestMonster,
+    vocationSpells,
+    character.level,
+    character.mp,
+    spellCooldowns,
+    groupCooldowns,
+    serverClockOffsetMs,
+    queuedSpellId,
+    handleCastSpell,
+    handleQuickHeal,
+    autoAttack,
+    targetId,
+    sendWs,
+  ]);
+
   return (
     <div
       className={
@@ -4900,7 +6085,7 @@ export default function App() {
         <div
           role="status"
           data-testid="webgl-fallback-banner"
-          className="fixed inset-x-4 top-3 z-50 mx-auto flex max-w-lg items-center justify-between gap-3 rounded-lg border border-amber-500/50 bg-[#17120c]/90 px-3.5 py-2 text-xs text-amber-100 shadow-xl backdrop-blur"
+          className="fixed inset-x-4 top-3 z-50 mx-auto flex max-w-lg items-center justify-between gap-3 rounded-lg border border-amber-500/50 bg-[#17120c]/95 px-3.5 py-2 text-xs text-amber-100 shadow-xl"
         >
           <div className="min-w-0">
             <span className="font-semibold text-amber-300">2D Tactical Mode</span>
@@ -5079,280 +6264,8 @@ export default function App() {
             </button>
           )}
           <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
-          {/* 1. HERO STATUS PANEL (Independently Draggable & Resizable) */}
-          {(hudLayout.items.hero_status.visible || editHudMode) && (
-            <HudDraggableBox
-              id="hero_status"
-              layout={hudLayout.items.hero_status}
-              editMode={editHudMode}
-              selected={selectedHudId === 'hero_status'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-hero-status"
-              className={!hudLayout.items.hero_status.visible ? 'opacity-45' : ''}
-            >
-              <div className="rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 px-2 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
-                <div
-                  {...makeLiveDragHandlers('hero_status', hudLayout.items.hero_status)}
-                  className="touch-none flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
-                >
-                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
-                  <div className="relative flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-[#c5a059]/60 bg-gradient-to-b from-[#1e2636] to-[#0f141e]">
-                    {character.vocation === 'knight' && <Shield className="h-3.5 w-3.5 text-amber-300" />}
-                    {character.vocation === 'sorcerer' && <Flame className="h-3.5 w-3.5 text-orange-400" />}
-                    {character.vocation === 'druid' && <Leaf className="h-3.5 w-3.5 text-emerald-400" />}
-                    {character.vocation === 'paladin' && <Crosshair className="h-3.5 w-3.5 text-yellow-300" />}
-                    <span className="absolute -bottom-1 -right-1 rounded border border-[#c5a059]/70 bg-[#0b0f17] px-1 font-mono-num text-[8px] font-bold leading-tight text-[#f6d365]">
-                      {character.level}
-                    </span>
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-display text-[11px] sm:text-xs font-bold text-[#f6d365]">
-                        {character.name}
-                      </span>
-                      {skull !== 'none' ? (
-                        <Skull
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            skull === 'red'
-                              ? 'text-red-500'
-                              : skull === 'black'
-                              ? 'text-purple-400 fill-zinc-950'
-                              : 'text-white'
-                          }`}
-                          aria-label={`${skull} skull`}
-                        />
-                      ) : (
-                        <span className="shrink-0 font-mono-num text-[9.5px] font-semibold text-amber-300">
-                          {character.gold} gp
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-[9px] text-slate-400">
-                      {landmarkName} ·{' '}
-                      {zoneInfo.safeZone && skull === 'none' && combatLockUntil <= pvpNowMs
-                        ? 'Safe'
-                        : 'Open PvP'}
-                      {respawnProtectedUntil > pvpNowMs
-                        ? ` · Prot ${Math.max(1, Math.ceil((respawnProtectedUntil - pvpNowMs) / 1000))}s`
-                        : combatLockUntil > pvpNowMs
-                        ? ` · Lock ${Math.max(1, Math.ceil((combatLockUntil - pvpNowMs) / 1000))}s`
-                        : ''}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-1 flex items-center justify-between border-t border-slate-800/70 pt-1 text-[9px] font-mono-num text-slate-300">
-                  <span className="flex items-center gap-0.5">
-                    <Scale className="h-2.5 w-2.5 text-slate-400" />
-                    {Math.round(usedCap)}/{maxCap} oz
-                  </span>
-                  <span className="text-sky-300">Bless {character.blessings || 0}/5</span>
-                </div>
-
-                <ConditionStatusBar conditions={conditions} />
-              </div>
-            </HudDraggableBox>
-          )}
-
-          {/* 2. INDEPENDENT HEALTH BAR */}
-          {(hudLayout.items.hp_bar.visible || editHudMode) && (
-            <HudDraggableBox
-              id="hp_bar"
-              layout={hudLayout.items.hp_bar}
-              editMode={editHudMode}
-              selected={selectedHudId === 'hp_bar'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-hp-bar"
-              className={!hudLayout.items.hp_bar.visible ? 'opacity-45' : ''}
-            >
-              <div
-                {...makeLiveDragHandlers('hp_bar', hudLayout.items.hp_bar)}
-                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-red-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
-              >
-                <GripVertical className="h-3 w-3 shrink-0 text-red-400/75" />
-                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#1c1013] border border-red-950/80">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#991b1b] to-[#dc2626] transition-all duration-150"
-                    style={{ width: `${hpPct}%` }}
-                  />
-                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
-                    <span>HP</span>
-                    <span>
-                      {Math.round(character.hp)} / {character.maxHp}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </HudDraggableBox>
-          )}
-
-          {/* 3. INDEPENDENT MANA BAR */}
-          {(hudLayout.items.mp_bar.visible || editHudMode) && (
-            <HudDraggableBox
-              id="mp_bar"
-              layout={hudLayout.items.mp_bar}
-              editMode={editHudMode}
-              selected={selectedHudId === 'mp_bar'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-mp-bar"
-              className={!hudLayout.items.mp_bar.visible ? 'opacity-45' : ''}
-            >
-              <div
-                {...makeLiveDragHandlers('mp_bar', hudLayout.items.mp_bar)}
-                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-sky-900/70 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
-              >
-                <GripVertical className="h-3 w-3 shrink-0 text-sky-400/75" />
-                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#0f1829] border border-sky-950/80">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#0369a1] to-[#0284c7] transition-all duration-150"
-                    style={{ width: `${mpPct}%` }}
-                  />
-                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9.5px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
-                    <span>MP</span>
-                    <span>
-                      {Math.round(character.mp)} / {character.maxMp}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </HudDraggableBox>
-          )}
-
-          {/* 4. INDEPENDENT EXPERIENCE BAR WITH EXPLICIT EXP % */}
-          {(hudLayout.items.xp_bar.visible || editHudMode) && (
-            <HudDraggableBox
-              id="xp_bar"
-              layout={hudLayout.items.xp_bar}
-              editMode={editHudMode}
-              selected={selectedHudId === 'xp_bar'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-xp-bar"
-              className={!hudLayout.items.xp_bar.visible ? 'opacity-45' : ''}
-            >
-              <div
-                {...makeLiveDragHandlers('xp_bar', hudLayout.items.xp_bar)}
-                className="er-hud-panel touch-none flex items-center gap-1 rounded-md border border-[#c5a059]/45 bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing"
-              >
-                <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/75" />
-                <div className="relative h-4 flex-1 overflow-hidden rounded-sm bg-[#161a24] border border-amber-950/70">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#b88934] to-[#f6d365] transition-all duration-200"
-                    style={{ width: `${xpPct}%` }}
-                  />
-                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
-                    <span>Lv.{character.level} EXP</span>
-                    <span data-testid="hud-xp-percent" className="text-[#fde68a]">
-                      {xpPct.toFixed(1)}%
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </HudDraggableBox>
-          )}
-
-          {/* 4b. INDEPENDENT TIBIA-STYLE FOOD TIMER & QUICK EAT */}
-          {(hudLayout.items.food_bar?.visible !== false || editHudMode) && (
-            <HudDraggableBox
-              id="food_bar"
-              layout={hudLayout.items.food_bar}
-              editMode={editHudMode}
-              selected={selectedHudId === 'food_bar'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-food-bar"
-              className={hudLayout.items.food_bar?.visible === false ? 'opacity-45' : ''}
-            >
-              <div
-                {...makeLiveDragHandlers('food_bar', hudLayout.items.food_bar)}
-                className={`er-hud-panel touch-none flex items-center gap-1 rounded-md border bg-[#0b0f17]/92 px-1.5 py-1 shadow-lg cursor-grab active:cursor-grabbing ${
-                  liveFeedSeconds <= 0
-                    ? 'border-amber-600/80'
-                    : isLowFoodWarning
-                    ? 'border-amber-400/95 ring-1 ring-amber-400/50'
-                    : 'border-emerald-900/75'
-                }`}
-              >
-                <GripVertical className="h-3 w-3 shrink-0 text-amber-400/75" />
-                <div className="relative h-5 flex-1 overflow-hidden rounded-sm bg-[#16130d] border border-amber-950/80">
-                  <div
-                    className={`h-full transition-all duration-200 ${
-                      liveFeedSeconds <= 0
-                        ? 'bg-slate-800/70'
-                        : isLowFoodWarning
-                        ? 'bg-gradient-to-r from-[#dc2626] to-[#f59e0b]'
-                        : liveFeedSeconds >= MAX_FEED_SECONDS - 120
-                        ? 'bg-gradient-to-r from-[#047857] to-[#10b981]'
-                        : 'bg-gradient-to-r from-[#b45309] to-[#f59e0b]'
-                    }`}
-                    style={{ width: `${foodPct}%` }}
-                  />
-                  <span className="absolute inset-0 flex items-center justify-between px-1.5 font-mono-num text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
-                    <span className="flex items-center gap-1 truncate">
-                      <Utensils className="h-2.5 w-2.5 shrink-0 text-amber-200" />
-                      <span data-testid="hud-food-status">
-                        {liveFeedSeconds <= 0
-                          ? 'Hungry (No Regen)'
-                          : isLowFoodWarning
-                          ? 'Low Food!'
-                          : foodStatus}
-                      </span>
-                    </span>
-                    <span data-testid="hud-food-timer" className="tabular-nums text-amber-100">
-                      {formatFeedDuration(liveFeedSeconds)}
-                    </span>
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="hud-quick-eat-btn"
-                  title={
-                    totalFoodCount > 0
-                      ? liveFeedSeconds >= MAX_FEED_SECONDS
-                        ? 'You are full'
-                        : `Quick Eat (${totalFoodCount} food left)`
-                      : 'No food in backpack'
-                  }
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (editHudMode) return;
-                    if (totalFoodCount <= 0) {
-                      setPotionFeedbackMsg({ text: 'No food in backpack', kind: 'error' });
-                      return;
-                    }
-                    if (liveFeedSeconds >= MAX_FEED_SECONDS) {
-                      setPotionFeedbackMsg({ text: 'You are full.', kind: 'info' });
-                    } else {
-                      triggerConsumeFoodFeedback();
-                    }
-                    sendWs({ type: 'eat_food' });
-                  }}
-                  className={`flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 font-mono-num text-[9px] font-bold transition-transform ${
-                    eatButtonPulse ? 'scale-90 ring-1 ring-emerald-400/80' : 'scale-100'
-                  } ${
-                    totalFoodCount > 0
-                      ? 'border-amber-500/70 bg-amber-950/80 text-amber-200 hover:bg-amber-900/90 active:scale-95'
-                      : 'border-slate-700 bg-slate-900/80 text-slate-500'
-                  }`}
-                >
-                  <span>Eat</span>
-                  <span data-testid="hud-quick-eat-count" className="text-[8.5px] text-amber-300">
-                    {totalFoodCount}
-                  </span>
-                </button>
-              </div>
-            </HudDraggableBox>
-          )}
+          {/* 1-4b. MEMOIZED HERO STATUS, HP/MP/XP & FOOD BARS */}
+          {hudStatusAndBarsElement}
 
           {/* 5. SELECTED TARGET FRAME (Independently Draggable) */}
           {(targetInfo !== null || editHudMode) &&
@@ -5429,232 +6342,8 @@ export default function App() {
               </HudDraggableBox>
             )}
 
-          {/* 6. TOP QUICK MENU & MULTI-WINDOW TOGGLES */}
-          {(hudLayout.items.top_actions.visible || editHudMode) && (
-            <HudDraggableBox
-              id="top_actions"
-              layout={hudLayout.items.top_actions}
-              editMode={editHudMode}
-              selected={selectedHudId === 'top_actions'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-top-actions"
-              className={!hudLayout.items.top_actions.visible ? 'opacity-45' : ''}
-            >
-              <div
-                {...makeLiveDragHandlers('top_actions', hudLayout.items.top_actions)}
-                className="er-hud-panel touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/45 bg-[#0b0f17]/92 p-1 shadow-[0_8px_20px_rgba(0,0,0,0.65)] max-w-[208px] sm:max-w-[456px] lg:max-w-none cursor-grab active:cursor-grabbing"
-              >
-                <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#c5a059]/70" />
-                <div className="grid grid-cols-7 sm:flex sm:flex-nowrap items-center gap-0.5 lg:gap-1">
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-equipment"
-                    aria-label="Equipment Window"
-                    title="Equipment Window"
-                    onClick={() => toggleHudWindow('win_equipment')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_equipment?.open
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-[#c5a059]'
-                    }`}
-                  >
-                    <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-backpack"
-                    aria-label="Backpack Window"
-                    title="Backpack Window [B]"
-                    onClick={() => toggleHudWindow('win_backpack')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_backpack?.open || hudLayout.items.win_inventory?.open
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#c5a059]'
-                    }`}
-                  >
-                    <Backpack className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-skills"
-                    aria-label="Skills and Spells Window"
-                    title="Skills & Spells [K]"
-                    onClick={() => toggleHudWindow('win_skills')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_skills?.open
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'border-slate-700/80 bg-[#121824] text-orange-300 hover:border-[#c5a059]'
-                    }`}
-                  >
-                    <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-quests"
-                    aria-label="Quest Log Window"
-                    title="Quests [L]"
-                    onClick={() => toggleHudWindow('win_quests')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_quests?.open
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'border-slate-700/80 bg-[#121824] text-amber-200 hover:border-[#c5a059]'
-                    }`}
-                  >
-                    <ScrollText className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-shop"
-                    aria-label="Eldoria Shop"
-                    title="Shop"
-                    onClick={() => toggleHudWindow('win_shop')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_shop?.open
-                        ? 'border-emerald-400 bg-emerald-950/50 text-emerald-200'
-                        : 'border-slate-700/80 bg-[#121824] text-emerald-300 hover:border-emerald-400'
-                    }`}
-                  >
-                    <ShoppingBag className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-vault"
-                    aria-label="Bank and Depot Vault"
-                    title="Bank & Depot Vault"
-                    onClick={() => toggleHudWindow('win_vault')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_vault?.open
-                        ? 'border-amber-400 bg-amber-950/50 text-amber-200'
-                        : 'border-slate-700/80 bg-[#121824] text-amber-300 hover:border-amber-400'
-                    }`}
-                  >
-                    <Vault className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-social"
-                    aria-label="Social, Party and Guilds"
-                    title="Social & Guilds"
-                    onClick={() => toggleHudWindow('win_social')}
-                    className={`relative flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_social?.open
-                        ? 'border-sky-400 bg-sky-950/50 text-sky-200'
-                        : 'border-slate-700/80 bg-[#121824] text-sky-300 hover:border-sky-400'
-                    }`}
-                  >
-                    <Users className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                    <span className="absolute -bottom-0.5 right-0.5 font-mono-num text-[7.5px] font-bold text-sky-200">
-                      {onlinePlayers.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-win-btn-settings"
-                    aria-label="Settings and Graphics"
-                    title="Settings & Graphics"
-                    onClick={() => toggleHudWindow('win_settings')}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudLayout.items.win_settings?.open
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059]'
-                    }`}
-                  >
-                    <Settings className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-conn-test-btn"
-                    aria-label="Connection & Wi-Fi Diagnostics"
-                    title={
-                      rtMetrics.mode === 'http_fallback'
-                        ? `HTTP Wi-Fi Fallback · ${rtMetrics.pingMs}ms`
-                        : rtMetrics.connected
-                        ? `Connected (${rtMetrics.mode.toUpperCase()}) · ${rtMetrics.pingMs}ms`
-                        : 'Connection & Wi-Fi Diagnostics'
-                    }
-                    onClick={() => setConnTestOpen(true)}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      rtMetrics.mode === 'http_fallback'
-                        ? 'border-amber-400/70 bg-amber-950/45 text-amber-300'
-                        : rtMetrics.connected
-                        ? 'border-emerald-500/50 bg-[#0b1714] text-emerald-300 hover:border-emerald-400'
-                        : 'border-red-500/60 bg-[#221014] text-red-300'
-                    }`}
-                  >
-                    <Wifi className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="edit-hud-toggle-btn"
-                    aria-label="Customize HUD Layout"
-                    title="Customize HUD Layout (Drag & Resize)"
-                    onClick={handleToggleEditHud}
-                    className={`flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      editHudMode
-                        ? 'border-[#f6d365] bg-[#b8914c] text-[#0b0f17]'
-                        : 'border-[#c5a059]/60 bg-[#1d1912] text-[#f6d365] hover:border-[#f6d365]'
-                    }`}
-                  >
-                    <Sliders className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="in-game-save-btn"
-                    aria-label="Save Character Progress"
-                    title={`Save Progress (${wsConnected ? saveStatus : 'Reconnecting...'})`}
-                    onClick={() => void handleSaveProgressNow()}
-                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-emerald-500/45 bg-[#0b1714] text-emerald-300 hover:border-emerald-400 active:scale-95"
-                  >
-                    <Save className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="in-game-portal-btn"
-                    aria-label="Return to Official Portal"
-                    title="Return to Official Portal"
-                    onClick={() => void handleExitWorldToPortal('/')}
-                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-[#f6d365] hover:border-[#f6d365]"
-                  >
-                    <Globe className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="toggle-fullscreen-btn"
-                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                    title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                    onClick={toggleFullscreen}
-                    className="flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#121824] text-slate-300 hover:border-[#c5a059] hover:text-[#f6d365]"
-                  >
-                    {isFullscreen ? (
-                      <Minimize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                    ) : (
-                      <Maximize2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="toggle-hud-visibility-btn"
-                    aria-label={hudMinimalHidden ? 'Show HUD panels' : 'Hide HUD panels'}
-                    title={hudMinimalHidden ? 'Show HUD Panels' : 'Quick Hide HUD Panels'}
-                    onClick={() => setHudMinimalHidden((prev) => !prev)}
-                    className={`er-hud-btn flex h-6 w-6 sm:h-7 sm:w-7 lg:h-8 lg:w-8 items-center justify-center rounded-md border transition-colors ${
-                      hudMinimalHidden
-                        ? 'border-[#f6d365] bg-[#2a2112] text-[#f6d365]'
-                        : 'text-[#e4be6d] hover:text-[#f6d365]'
-                    }`}
-                  >
-                    {hudMinimalHidden ? (
-                      <Eye className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                    ) : (
-                      <EyeOff className="h-3 w-3 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            </HudDraggableBox>
-          )}
+          {/* 6. TOP QUICK MENU & MULTI-WINDOW TOGGLES (memoized) */}
+          {hudTopActionsElement}
 
           {/* 7. REAL-TIME DRAGGABLE & RESIZABLE MINIMAP */}
           <MinimapOverlay
@@ -5774,123 +6463,15 @@ export default function App() {
             cooldownUntilMs={potionCooldownUntil}
             cooldownDurationMs={POTION_COOLDOWN_MS}
             queuedPotionId={queuedPotionId}
-            onSelectHudId={(id) => setSelectedHudId(id)}
+            onSelectHudId={setSelectedHudId}
             onBringToFront={handleBringToFront}
             onUpdateLayout={handleUpdateHudLayout}
-            onUsePotion={(itemId) => handleUseQuickPotion(itemId)}
+            onUsePotion={handleUseQuickPotion}
           />
 
-          {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (Desktop & Mobile) */}
+          {/* 12. UNIFIED DRAGGABLE & RESIZABLE CHAT WINDOW (memoized) */}
           <div className={hudMinimalHidden && !editHudMode ? 'hidden' : 'contents'}>
-          {(hudLayout.items.chat_window.visible || editHudMode) && (
-            <HudDraggableBox
-              id="chat_window"
-              layout={hudLayout.items.chat_window}
-              editMode={editHudMode}
-              selected={selectedHudId === 'chat_window'}
-              onSelect={setSelectedHudId}
-              onBringToFront={handleBringToFront}
-              onUpdateLayout={handleUpdateHudLayout}
-              testId="hud-chat-window"
-              className={!hudLayout.items.chat_window.visible ? 'opacity-45' : ''}
-            >
-              <div className="er-hud-panel flex flex-col rounded-xl border border-[#b8914c]/45 bg-[#0d121a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] overflow-hidden">
-                <div
-                  {...makeLiveDragHandlers('chat_window', hudLayout.items.chat_window)}
-                  className="touch-none flex items-center justify-between gap-1.5 border-b border-slate-800/90 px-2 py-1 text-[11px] cursor-grab active:cursor-grabbing"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
-                    <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
-                    <MessageSquare className="h-3 w-3 shrink-0 text-[#f6d365]" />
-                    {(['local', 'trade', 'global', 'party', 'guild'] as const).map((ch) => (
-                      <button
-                        key={ch}
-                        type="button"
-                        onClick={() => setChatChannel(ch)}
-                        className={`capitalize font-semibold px-1 rounded ${
-                          chatChannel === ch
-                            ? 'bg-[#2a2112] text-[#f6d365]'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {ch}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="chat-window-toggle-btn"
-                    aria-label={hudLayout.items.chat_window.minimized ? 'Expand chat' : 'Minimize chat'}
-                    onClick={() =>
-                      handleUpdateHudLayout('chat_window', {
-                        minimized: !hudLayout.items.chat_window.minimized,
-                      })
-                    }
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#151e2c] text-slate-300 hover:text-white"
-                  >
-                    {hudLayout.items.chat_window.minimized ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </div>
-
-                {!hudLayout.items.chat_window.minimized && (
-                  <>
-                    <div
-                      style={{
-                        height: Math.max(70, (hudLayout.items.chat_window.h ?? 150) - 72),
-                        touchAction: 'pan-y',
-                      }}
-                      className="overflow-y-auto px-2.5 py-1.5 space-y-0.5 text-[11px] leading-snug"
-                    >
-                      {chatMessages.slice(-24).map((m) => (
-                        <div key={m.id} className="break-words">
-                          <span
-                            className={
-                              m.channel === 'combat'
-                                ? 'text-red-300'
-                                : m.channel === 'party'
-                                ? 'text-sky-300'
-                                : m.channel === 'guild'
-                                ? 'text-emerald-300'
-                                : m.channel === 'trade'
-                                ? 'text-amber-200'
-                                : m.channel === 'system'
-                                ? 'text-amber-300'
-                                : m.isSpellWords
-                                ? 'text-orange-300 font-semibold'
-                                : 'text-slate-200'
-                            }
-                          >
-                            <strong>{m.sender}:</strong> {m.text}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                    <form onSubmit={handleSendChat} className="flex border-t border-slate-800">
-                      <input
-                        type="text"
-                        maxLength={180}
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder={`Say in ${chatChannel} or cast exura...`}
-                        className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs text-white outline-none"
-                      />
-                      <button
-                        type="submit"
-                        aria-label="Send message"
-                        className="px-3 text-[#f6d365] hover:bg-slate-800"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                      </button>
-                    </form>
-                  </>
-                )}
-              </div>
-            </HudDraggableBox>
-          )}
+            {hudChatWindowElement}
           </div>
 
           {/* 13. SPELL, STANCE, CONTEXTUAL & PRIMARY ATTACK ACTION PANEL */}
@@ -6019,126 +6600,8 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Stance, Auto-Target, FPS, Next Target & Drag Grip */}
-                <div
-                  {...makeLiveDragHandlers('action_bar', hudLayout.items.action_bar)}
-                  className="touch-none flex items-center gap-1 rounded-lg border border-[#c5a059]/35 bg-[#0b0f17]/90 px-1.5 py-0.5 shadow-md cursor-grab active:cursor-grabbing"
-                >
-                  <GripVertical className="h-3 w-3 shrink-0 text-[#c5a059]/70" />
-                  <button
-                    type="button"
-                    title={chaseMode === 'follow' ? 'Follow Target (tap for Stand)' : 'Stand Ground (tap for Follow)'}
-                    onClick={() => updateChaseMode(chaseMode === 'follow' ? 'stand' : 'follow')}
-                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
-                      chaseMode === 'follow'
-                        ? 'bg-emerald-500/90 text-[#06150e]'
-                        : 'bg-amber-500/90 text-[#0b0f17]'
-                    }`}
-                  >
-                    {chaseMode === 'follow' ? <Footprints className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-                    <span className="hidden sm:inline">{chaseMode === 'follow' ? 'Follow' : 'Stand'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    title={autoTargetNext ? 'Auto-target next monster ON' : 'Auto-target next monster OFF'}
-                    onClick={() => updateAutoTargetNext(!autoTargetNext)}
-                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
-                      autoTargetNext
-                        ? 'border border-[#f6d365]/60 bg-[#241e11] text-[#f6d365]'
-                        : 'bg-[#151d2b] text-slate-400'
-                    }`}
-                  >
-                    <Crosshair className="h-3 w-3" />
-                    <span className="hidden sm:inline">Auto</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="move-place-mode-btn"
-                    title={
-                      movePlaceMode
-                        ? movePlaceSelectedBagId
-                          ? 'Move/Place ON: tap any ground tile to place item'
-                          : 'Move/Place ON: tap a ground item to move it'
-                        : 'Toggle Move/Place mode to arrange items on ground or in houses'
-                    }
-                    onClick={() => {
-                      const next = !movePlaceMode;
-                      setMovePlaceMode(next);
-                      setMovePlaceSelectedBagId(null);
-                      engineRef.current?.setMovePlaceMode(next);
-                    }}
-                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
-                      movePlaceMode
-                        ? 'bg-emerald-500/90 text-[#051810] ring-1 ring-emerald-300/70'
-                        : 'bg-[#151d2b] text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Move className="h-3 w-3" />
-                    <span className="hidden sm:inline">Move</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="hud-perf-toggle-btn"
-                    title="Toggle FPS & Performance Overlay"
-                    aria-label="Toggle performance overlay"
-                    onClick={handleTogglePerfMonitor}
-                    className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
-                      showPerfMonitor
-                        ? 'bg-[#b8914c] text-[#0d1117]'
-                        : 'bg-[#151d2b] text-emerald-300 hover:text-white'
-                    }`}
-                  >
-                    <Activity className="h-3 w-3" />
-                    <span>FPS</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="target-next-btn"
-                    onClick={targetNearestMonster}
-                    aria-label="Target nearest monster"
-                    className="flex h-6 items-center gap-0.5 rounded border border-[#c5a059]/45 bg-[#121926] px-1.5 text-[9.5px] font-semibold text-slate-200 hover:border-[#f6d365]"
-                  >
-                    <Crosshair className="h-3 w-3 text-[#f6d365]" />
-                    <span>Next</span>
-                  </button>
-                </div>
-
-                {/* Vocation Spells + Mend + Primary Auto-Attack */}
-                <div className="flex items-end gap-1 sm:gap-1.5">
-                  <SpellActionStrip
-                    vocationSpells={vocationSpells}
-                    level={character.level}
-                    mp={character.mp}
-                    spellCooldowns={spellCooldowns}
-                    groupCooldowns={groupCooldowns}
-                    serverClockOffsetMs={serverClockOffsetMs}
-                    queuedSpellId={queuedSpellId}
-                    onCastSpell={handleCastSpell}
-                    onQuickHeal={handleQuickHeal}
-                  />
-
-                  <button
-                    type="button"
-                    data-testid="primary-attack-btn"
-                    onTouchStart={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => {
-                      if (!autoAttack && targetId) soundEngine.playWeaponDraw();
-                      sendWs({ type: 'toggle_attack' });
-                    }}
-                    aria-label="Toggle auto attack"
-                    className={`flex h-[54px] w-[54px] sm:h-[60px] sm:w-[60px] shrink-0 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_20px_rgba(0,0,0,0.75)] transition-colors active:scale-95 touch-manipulation select-none ${
-                      autoAttack
-                        ? 'border-red-300 bg-gradient-to-b from-[#dc2626] to-[#7f1d1d] text-white'
-                        : 'border-[#f6d365] bg-gradient-to-b from-[#3d211c] to-[#1e100d] text-[#f6d365]'
-                    }`}
-                  >
-                    <Swords className="h-5 w-5" />
-                    <span className="mt-0.5 text-[9px] font-bold leading-none">
-                      {autoAttack ? 'AUTO' : 'ATK'}
-                    </span>
-                  </button>
-                </div>
+                {/* Stance, Auto-Target, FPS, Next Target, Spells & Primary Auto-Attack (memoized) */}
+                {hudBottomSpellControlsElement}
               </div>
             </HudDraggableBox>
           )}
@@ -6322,7 +6785,7 @@ export default function App() {
               character={character}
               selfId={selfId}
               user={user}
-              onlinePlayers={onlinePlayers}
+              onlinePlayers={anyGameDrawerOpen ? onlinePlayers : EMPTY_ONLINE_PLAYERS}
               party={party}
               trade={trade}
               pvpEnabled={pvpEnabled}
@@ -6356,122 +6819,32 @@ export default function App() {
               autoPotionMpPct={autoPotionMpPct}
               nameplateSettings={nameplateSettings}
               hasPortalAccount={Boolean(portalAccount)}
+              premiumStatus={premiumStatus}
               saveStatus={wsConnected ? saveStatus : 'Reconnecting server...'}
               trackedQuestId={trackedQuestId}
-              playerX={selfTransform.x}
-              playerZ={selfTransform.z}
+              playerX={anyGameDrawerOpen ? selfTransform.x : 0}
+              playerZ={anyGameDrawerOpen ? selfTransform.z : 0}
               playerFloor={playerFloor}
-              onOpenConnectionTest={() => setConnTestOpen(true)}
+              onOpenConnectionTest={handleOpenConnectionTest}
               onEnableLowGraphics={handleEnableLowGraphics}
               rtMode={rtMetrics.mode}
               rtPingMs={rtMetrics.pingMs}
               rtKbPerSec={rtMetrics.kbInPerSec}
               socialSubTabHint={socialSubTabHint}
-              onUseItem={(uid) => {
-                const slot = characterRef.current.backpack.find((s) => s.uid === uid);
-                const def = slot ? ITEMS[slot.itemId] : undefined;
-                if (def?.id === 'shovel') {
-                  sendWs({ type: 'use_shovel' });
-                  return;
-                }
-                if (def?.id === 'rope') {
-                  sendWs({ type: 'use_rope' });
-                  return;
-                }
-                if (def?.category === 'potion' && !isFoodItem(def)) {
-                  if (def.minLevel && characterRef.current.level < def.minLevel) {
-                    setPotionFeedbackMsg({
-                      text: `${def.name} requires Level ${def.minLevel}.`,
-                      kind: 'error',
-                    });
-                    return;
-                  }
-                  const now = Date.now();
-                  if (now < potionCooldownUntil || now - lastPotionClientAtRef.current < 900) {
-                    return;
-                  }
-                  lastPotionClientAtRef.current = now;
-                  setPotionCooldownUntil(now + POTION_COOLDOWN_MS);
-                  soundEngine.playPotion();
-                  engineRef.current?.triggerPotionVisual(def.id.includes('mana') ? 'mana' : 'health');
-                } else if (def && isFoodItem(def)) {
-                  triggerConsumeFoodFeedback();
-                }
-                sendWs({ type: 'use_item', uid });
-              }}
-              onEquipItem={(uid, targetSlot) => {
-                soundEngine.playEquip(targetSlot);
-                sendWs({ type: 'equip_item', uid, targetSlot });
-              }}
-              onUnequip={(slot: EquipSlot) => {
-                soundEngine.playEquip(slot);
-                sendWs({ type: 'unequip_slot', slot });
-              }}
-              onDropItem={(target) => {
-                soundEngine.playLootPickup();
-                if (target.source === 'equip') {
-                  sendWs({
-                    type: 'drop_item',
-                    source: 'equip',
-                    slot: target.slot,
-                    targetX: target.targetX,
-                    targetZ: target.targetZ,
-                  });
-                } else {
-                  sendWs({
-                    type: 'drop_item',
-                    source: 'backpack',
-                    uid: target.uid,
-                    qty: target.qty,
-                    targetX: target.targetX,
-                    targetZ: target.targetZ,
-                  });
-                }
-              }}
-              onSplitStack={(uid, qty) => {
-                sendWs({ type: 'split_stack', uid, qty });
-              }}
-              onMoveBackpackSlot={(fromUid, toUid, toIndex) => {
-                sendWs({ type: 'move_backpack_slot', fromUid, toUid, toIndex });
-              }}
-              onBuyItem={(itemId, qty) => {
-                soundEngine.playShopCoin();
-                sendWs({ type: 'shop_buy', itemId, qty });
-              }}
-              onSellItem={(uid, opts) => {
-                soundEngine.playShopCoin();
-                sendWs({
-                  type: 'shop_sell',
-                  uid,
-                  source: opts?.source ?? 'bag',
-                  ...(opts?.slot ? { slot: opts.slot } : {}),
-                  ...(typeof opts?.qty === 'number' ? { qty: opts.qty } : {}),
-                  ...(opts?.sellToken ? { sellToken: opts.sellToken } : {}),
-                });
-              }}
-              onSellAllJunk={() => {
-                soundEngine.playShopCoin();
-                sendWs({ type: 'shop_sell_all_junk' });
-              }}
-              onBankDeposit={(amount) => {
-                soundEngine.playShopCoin();
-                sendWs({ type: 'bank_deposit', amount });
-              }}
-              onBankWithdraw={(amount) => {
-                soundEngine.playShopCoin();
-                sendWs({ type: 'bank_withdraw', amount });
-              }}
-              onDepotDeposit={(uid, qty) => {
-                soundEngine.playLootPickup();
-                sendWs({ type: 'depot_deposit', uid, qty });
-              }}
-              onDepotWithdraw={(uid, qty) => {
-                soundEngine.playLootPickup();
-                sendWs({ type: 'depot_withdraw', uid, qty });
-              }}
-              onMoveDepotSlot={(fromUid, toUid, toIndex) => {
-                sendWs({ type: 'move_depot_slot', fromUid, toUid, toIndex });
-              }}
+              onUseItem={drawerCallbacks.onUseItem}
+              onEquipItem={drawerCallbacks.onEquipItem}
+              onUnequip={drawerCallbacks.onUnequip}
+              onDropItem={drawerCallbacks.onDropItem}
+              onSplitStack={drawerCallbacks.onSplitStack}
+              onMoveBackpackSlot={drawerCallbacks.onMoveBackpackSlot}
+              onBuyItem={drawerCallbacks.onBuyItem}
+              onSellItem={drawerCallbacks.onSellItem}
+              onSellAllJunk={drawerCallbacks.onSellAllJunk}
+              onBankDeposit={drawerCallbacks.onBankDeposit}
+              onBankWithdraw={drawerCallbacks.onBankWithdraw}
+              onDepotDeposit={drawerCallbacks.onDepotDeposit}
+              onDepotWithdraw={drawerCallbacks.onDepotWithdraw}
+              onMoveDepotSlot={drawerCallbacks.onMoveDepotSlot}
               hotbarSlots={hotbarSlots}
               onAssignHotbarSlot={handleAssignHotbarSlot}
               dragActionBridgeRef={dragActionBridgeRef}
@@ -6479,93 +6852,35 @@ export default function App() {
               onTrackQuest={handleTrackQuest}
               onWalkToQuest={handleWalkToQuest}
               onInteractNpc={handleInteractNpc}
-              onClaimQuest={(questId) => sendWs({ type: 'claim_quest', questId })}
+              onClaimQuest={drawerCallbacks.onClaimQuest}
               onCastSpell={handleCastSpell}
-              onTogglePvp={() => sendWs({ type: 'toggle_pvp' })}
-              onPartyInvite={(tid) => sendWs({ type: 'party_invite', targetId: tid })}
-              onPartyLeave={() => sendWs({ type: 'party_leave' })}
-              onPartyToggleShared={() => sendWs({ type: 'party_toggle_shared' })}
-              onTradeRequest={(tid) => sendWs({ type: 'trade_request', targetId: tid })}
-              onTradeOffer={(tradeId, gold, itemUid, qty) =>
-                sendWs({ type: 'trade_offer', tradeId, gold, itemUid, qty })
-              }
-              onTradeAccept={(tradeId) => sendWs({ type: 'trade_accept', tradeId })}
-              onTradeCancel={(tradeId) => sendWs({ type: 'trade_cancel', tradeId })}
-              onTargetPlayer={(tid) => {
-                soundEngine.playWeaponDraw();
-                setTargetId(tid);
-                setTargetKind('player');
-                setAutoAttack(true);
-                engineRef.current?.setTargetId(tid);
-                sendWs({ type: 'target', targetId: tid, targetKind: 'player', autoAttack: true });
-              }}
-              onGuildChanged={(guildId, guildTag) => {
-                sendWs({ type: 'update_guild', guildId, guildTag });
-                setCharacter((prev) => ({ ...prev, guildId, guildTag }));
-                if (
-                  user &&
-                  authoritativeCharIdRef.current === selfIdRef.current &&
-                  isCloudSyncableCharacterId(selfIdRef.current, user.uid, user.email, user.emailVerified)
-                ) {
-                  void saveCharacterCloudWithBackup(
-                    user.uid,
-                    {
-                      ...characterRef.current,
-                      guildId,
-                      guildTag,
-                    },
-                    selfIdRef.current,
-                    { authoritative: true }
-                  );
-                }
-              }}
+              onTogglePvp={drawerCallbacks.onTogglePvp}
+              onPartyInvite={drawerCallbacks.onPartyInvite}
+              onPartyLeave={drawerCallbacks.onPartyLeave}
+              onPartyToggleShared={drawerCallbacks.onPartyToggleShared}
+              onTradeRequest={drawerCallbacks.onTradeRequest}
+              onTradeOffer={drawerCallbacks.onTradeOffer}
+              onTradeAccept={drawerCallbacks.onTradeAccept}
+              onTradeCancel={drawerCallbacks.onTradeCancel}
+              onTargetPlayer={drawerCallbacks.onTargetPlayer}
+              onGuildChanged={drawerCallbacks.onGuildChanged}
               onQualityChange={handleQualityChange}
               onEffectsQualityChange={handleEffectsQualityChange}
               onFpsCapChange={handleFpsCapChange}
               onTogglePerfMonitor={handleTogglePerfMonitor}
               onUpdateCameraSettings={handleUpdateCameraSettings}
               onResetCameraDefaults={handleResetCameraDefaults}
-              onToggleSound={() => {
-                handleUpdateAudioSettings({ muted: !audioSettings.muted });
-              }}
+              onToggleSound={drawerCallbacks.onToggleSound}
               onUpdateAudioSettings={handleUpdateAudioSettings}
-              onToggleChaseMode={() => {
-                const next = chaseMode === 'follow' ? 'stand' : 'follow';
-                updateChaseMode(next);
-              }}
-              onToggleAutoTargetNext={() => {
-                const next = !autoTargetNext;
-                updateAutoTargetNext(next);
-              }}
-              onToggleDamageNumbers={() => {
-                const next = !showDamageNumbers;
-                setShowDamageNumbers(next);
-                engineRef.current?.setShowDamageNumbers(next);
-                writeGameplayPrefs({ ...gameplayPrefsRef.current, showDamageNumbers: next });
-              }}
+              onToggleChaseMode={drawerCallbacks.onToggleChaseMode}
+              onToggleAutoTargetNext={drawerCallbacks.onToggleAutoTargetNext}
+              onToggleDamageNumbers={drawerCallbacks.onToggleDamageNumbers}
               onUpdateAutoPotionPrefs={handleUpdateAutoPotionPrefs}
               onUpdateNameplateSettings={handleUpdateNameplateSettings}
               onManualSave={handleSaveProgressNow}
-              onGoogleSignIn={async () => {
-                await signInWithGoogle();
-              }}
-              onSignOut={async () => {
-                await handlePortalLogout();
-              }}
-              onSwitchHero={() => {
-                void requestLogoutPermission().then((allowed) => {
-                  if (!allowed) return;
-                  void handleSaveProgressNow().finally(() => {
-                    getRtClient().disconnect();
-                    setWsConnected(false);
-                    setGuestCharacters(readGuestSessionsList());
-                    guestResumedRef.current = true;
-                    setEnteredWorld(false);
-                    navigateTo('/play');
-                    void refreshPortalAccount();
-                  });
-                });
-              }}
+              onGoogleSignIn={drawerCallbacks.onGoogleSignIn}
+              onSignOut={drawerCallbacks.onSignOut}
+              onSwitchHero={drawerCallbacks.onSwitchHero}
             />
           </Suspense>
 
@@ -6679,7 +6994,47 @@ export default function App() {
             </div>
           )}
 
-          {/* Premium Ice Continent Gate Upgrade Prompt */}
+          {/* Live Premium Activation / Renewal Notification Toast */}
+          {premiumToast && (
+            <div
+              data-testid="premium-toast"
+              className={`fixed top-16 left-1/2 z-[96] w-[92%] max-w-md -translate-x-1/2 rounded-xl border px-4 py-3 shadow-2xl flex items-start gap-2.5 ${
+                premiumToast.kind === 'activated' || premiumToast.kind === 'extended'
+                  ? 'border-emerald-400/60 bg-[#0b1f17]/95 text-emerald-100'
+                  : 'border-amber-400/60 bg-[#1f160b]/95 text-amber-100'
+              }`}
+            >
+              <Crown
+                className={`h-4 w-4 shrink-0 mt-0.5 ${
+                  premiumToast.kind === 'activated' || premiumToast.kind === 'extended'
+                    ? 'text-emerald-300'
+                    : 'text-amber-300'
+                }`}
+              />
+              <div className="min-w-0 flex-1 text-xs leading-relaxed">
+                <div className="font-bold">
+                  {premiumToast.kind === 'activated'
+                    ? 'Premium Activated'
+                    : premiumToast.kind === 'extended'
+                    ? 'Premium Extended'
+                    : premiumToast.kind === 'revoked'
+                    ? 'Premium Updated'
+                    : 'Premium Expired'}
+                </div>
+                <div className="opacity-90">{premiumToast.message}</div>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setPremiumToast(null)}
+                className="shrink-0 text-slate-300 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Premium Realm Gate Upgrade & Verification Prompt */}
           {premiumGatePrompt && (
             <div
               data-testid="premium-gate-prompt"
@@ -6688,22 +7043,98 @@ export default function App() {
               <div className="w-full max-w-md rounded-2xl border border-sky-400/50 bg-[#0d1522] p-5 shadow-2xl space-y-3">
                 <div className="flex items-center gap-2 text-base font-bold text-sky-200">
                   <Crown className="h-5 w-5 text-amber-300" />
-                  <span>Premium Ice Continent Locked</span>
+                  <span>Premium Realm Access Locked</span>
                 </div>
                 <p className="text-xs leading-relaxed text-slate-300">{premiumGatePrompt}</p>
+                {premiumVerifyError && (
+                  <div
+                    data-testid="premium-gate-verify-error"
+                    className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200"
+                  >
+                    {premiumVerifyError}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     data-testid="premium-gate-dismiss-btn"
-                    onClick={() => setPremiumGatePrompt(null)}
+                    onClick={() => {
+                      setPremiumVerifyError(null);
+                      setPremiumGatePrompt(null);
+                    }}
                     className="min-h-[38px] rounded-xl border border-slate-700 bg-[#141d2c] px-3.5 text-xs font-semibold text-slate-300"
                   >
                     Dismiss
                   </button>
                   <button
                     type="button"
+                    data-testid="premium-gate-verify-btn"
+                    disabled={premiumVerifyBusy}
+                    onClick={async () => {
+                      setPremiumVerifyError(null);
+                      if (!getPortalAuthToken()) {
+                        setPremiumVerifyError('Sign in to your account to verify Premium membership.');
+                        return;
+                      }
+                      setPremiumVerifyBusy(true);
+                      try {
+                        const idToken = await getCurrentFirebaseIdToken();
+                        const fresh = await portalApi.refreshPremiumStatus(idToken);
+                        setPremiumStatus(fresh);
+                        if (fresh.active) {
+                          setPremiumGatePrompt(null);
+                          setNpcDialogue((prev) =>
+                            prev && prev.shipDestinations
+                              ? {
+                                  ...prev,
+                                  shipDestinations: prev.shipDestinations.map((d) => ({
+                                    ...d,
+                                    locked: d.premiumRequired ? false : d.locked,
+                                  })),
+                                }
+                              : prev
+                          );
+                          const note: PremiumNotificationPacket = {
+                            kind: 'activated',
+                            message: 'Premium verified! All 5 Premium cities and Ice Continent are unlocked.',
+                            createdAtMs: Date.now(),
+                            orderId: fresh.orderId,
+                            expiresAtMs: fresh.expiresAtMs,
+                          };
+                          setPremiumToast(note);
+                          window.setTimeout(() => {
+                            setPremiumToast((cur) => (cur?.createdAtMs === note.createdAtMs ? null : cur));
+                          }, 8500);
+                        } else {
+                          const statusLabel =
+                            fresh.status === 'expired'
+                              ? 'expired'
+                              : fresh.status === 'revoked'
+                                ? 'revoked'
+                                : 'not active';
+                          setPremiumVerifyError(
+                            `Account ${fresh.canonicalAccountId} is currently ${statusLabel}. Approved payments sync automatically once confirmed.`
+                          );
+                        }
+                      } catch (err) {
+                        setPremiumVerifyError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Could not reach the server to verify Premium. Please try again.'
+                        );
+                      } finally {
+                        setPremiumVerifyBusy(false);
+                      }
+                    }}
+                    className="min-h-[38px] rounded-xl border border-cyan-500/50 bg-cyan-950/50 px-3.5 text-xs font-semibold text-cyan-200 disabled:opacity-60"
+                  >
+                    {premiumVerifyBusy ? 'Verifying...' : 'Verify Premium'}
+                  </button>
+                  <button
+                    type="button"
                     data-testid="premium-gate-upgrade-btn"
                     onClick={() => {
+                      setPremiumVerifyError(null);
                       setPremiumGatePrompt(null);
                       setSocialSubTabHint({ mode: 'premium', nonce: Date.now() });
                       openDrawerWindow('social');

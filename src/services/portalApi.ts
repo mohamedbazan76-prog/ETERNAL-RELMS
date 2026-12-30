@@ -23,6 +23,8 @@ import type {
   HouseDefinition,
   HouseOwnershipRecord,
   PlacedFurnitureItem,
+  PremiumLifecycleStatus,
+  PremiumStatusSnapshot,
 } from '../shared/housingPremium';
 
 let inMemoryAuthToken: string | null = null;
@@ -373,7 +375,12 @@ export const portalApi = {
     }>('/api/admin/overview'),
   getAdminPlayers: () =>
     apiRequest<{
-      accounts: (PublicAccount & { characterCount: number; characterIds: string[] })[];
+      accounts: (PublicAccount & {
+        firebaseUid?: string | null;
+        characterCount: number;
+        characterIds: string[];
+        premium?: PremiumStatusSnapshot;
+      })[];
       characters: {
         id: string;
         ownerUid: string;
@@ -482,30 +489,97 @@ export const portalApi = {
 
   // Premium Membership & Sanctum Gate
   getPremiumStatus: () =>
-    apiRequest<{
-      active: boolean;
-      expiresAtMs: number;
-      daysRemaining: number;
-      sanctumGate: {
-        id: string;
-        name: string;
-        floor: number;
-        x: number;
-        z: number;
-        minLevel: number;
-        description: string;
-      };
-    }>('/api/premium/status'),
+    apiRequest<
+      PremiumStatusSnapshot & {
+        canonicalAccountId?: string;
+        unlockedPremiumCities?: string[];
+        sanctumGate: {
+          id: string;
+          name: string;
+          floor: number;
+          x: number;
+          z: number;
+          minLevel: number;
+          description: string;
+        };
+      }
+    >('/api/premium/status'),
+  refreshPremiumStatus: (firebaseIdToken?: string) =>
+    apiRequest<
+      PremiumStatusSnapshot & {
+        ok: boolean;
+        reconciledCount: number;
+        onlineSynced: boolean;
+        firestoreVerified?: boolean;
+        firestoreAction?: string;
+        firestoreError?: string;
+        canonicalAccountId: string;
+        unlockedPremiumCities: string[];
+        sanctumGate: {
+          id: string;
+          name: string;
+          floor: number;
+          x: number;
+          z: number;
+          minLevel: number;
+          description: string;
+        };
+      }
+    >('/api/premium/refresh', {
+      method: 'POST',
+      body: JSON.stringify(firebaseIdToken ? { firebaseIdToken } : {}),
+    }),
   enterPremiumSanctum: () =>
     apiRequest<{ allowed: boolean; sanctum: { id: string; name: string; floor: number; x: number; z: number } }>(
       '/api/premium/enter-sanctum',
       { method: 'POST' }
     ),
-  adminUpdatePremium: (payload: { accountId: string; action: 'grant' | 'revoke'; days?: number }) =>
-    apiRequest<{ ok: boolean; active: boolean; premium: { expiresAtMs: number } }>('/api/admin/premium', {
+  adminUpdatePremium: (payload: {
+    accountId: string;
+    action: 'grant' | 'revoke';
+    days?: number;
+    idempotencyKey?: string;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      duplicate?: boolean;
+      active: boolean;
+      premium: { expiresAtMs: number };
+      premiumStatus?: PremiumStatusSnapshot;
+      sync?: { ok: boolean; onlineClientsNotified: number; queuedForOfflineLogin: boolean; error?: string };
+    }>('/api/admin/premium', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  retryAdminPremiumSync: (accountId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      results: {
+        accountId: string;
+        ok: boolean;
+        onlineClientsNotified: number;
+        queuedForOfflineLogin: boolean;
+        error?: string;
+        premiumStatus: PremiumStatusSnapshot;
+      }[];
+    }>('/api/admin/premium/retry-sync', {
+      method: 'POST',
+      body: JSON.stringify(accountId ? { accountId } : {}),
+    }),
+  getAdminPremiumAudit: (limit = 60) =>
+    apiRequest<{
+      logs: {
+        id: string;
+        atMs: number;
+        accountId: string;
+        event: string;
+        actor: string;
+        detail: string;
+        orderId?: string;
+        expiresAtMs?: number;
+      }[];
+      pendingSyncAccounts: string[];
+    }>(`/api/admin/premium/audit?limit=${limit}`),
 
   // Purchasable Eldoria & Frozen Harbor Houses + Decoration Mode
   listHouses: () =>
@@ -580,19 +654,51 @@ export const portalApi = {
     ),
   getPaymentHistory: () =>
     apiRequest<{
-      premium: { active: boolean; expiresAtMs: number; daysRemaining: number };
-      orders: import('../shared/commercialSystems').PaymentOrder[];
+      premium: PremiumStatusSnapshot;
+      orders: (import('../shared/commercialSystems').PaymentOrder & {
+        displayStatus?: PremiumLifecycleStatus;
+        displayStatusLabel?: string;
+      })[];
       transactions: import('../shared/commercialSystems').PaymentTransaction[];
     }>('/api/payments/history'),
   getAdminOrders: (status?: string) =>
-    apiRequest<{ orders: import('../shared/commercialSystems').PaymentOrder[] }>(
+    apiRequest<{
+      orders: (import('../shared/commercialSystems').PaymentOrder & {
+        canonicalAccountId?: string;
+        firebaseUid?: string | null;
+        accountUsername?: string;
+        accountRole?: string;
+        premiumStatus?: PremiumStatusSnapshot;
+        displayStatus?: PremiumLifecycleStatus;
+        displayStatusLabel?: string;
+      })[];
+    }>(
       `/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`
     ),
   decideAdminOrder: (orderId: string, decision: 'approve' | 'reject', adminNote?: string) =>
-    apiRequest<{ ok: boolean; order: import('../shared/commercialSystems').PaymentOrder }>(
+    apiRequest<{
+      ok: boolean;
+      duplicate?: boolean;
+      canonicalAccountId?: string;
+      firebaseUid?: string | null;
+      order: import('../shared/commercialSystems').PaymentOrder;
+      transaction?: import('../shared/commercialSystems').PaymentTransaction;
+      premium?: { expiresAtMs: number };
+      premiumStatus?: PremiumStatusSnapshot;
+      sync?: { ok: boolean; onlineClientsNotified: number; queuedForOfflineLogin: boolean; error?: string };
+    }>(
       `/api/admin/orders/${encodeURIComponent(orderId)}/decide`,
       { method: 'POST', body: JSON.stringify({ decision, adminNote }) }
     ),
+  retryAdminOrderSync: (orderId: string) =>
+    apiRequest<{
+      ok: boolean;
+      order: import('../shared/commercialSystems').PaymentOrder;
+      premiumStatus?: PremiumStatusSnapshot;
+      sync?: { ok: boolean; onlineClientsNotified: number; queuedForOfflineLogin: boolean; error?: string };
+    }>(`/api/admin/orders/${encodeURIComponent(orderId)}/retry-sync`, {
+      method: 'POST',
+    }),
   getMarketListings: () =>
     apiRequest<{ listings: import('../shared/commercialSystems').MarketListing[] }>('/api/market/listings'),
   createMarketListing: (payload: { itemId: string; qty: number; priceGold: number; characterId?: string }) =>

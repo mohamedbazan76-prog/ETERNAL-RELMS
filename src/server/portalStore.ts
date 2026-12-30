@@ -21,6 +21,14 @@ import {
 import { getEnvironmentIdentity } from './envIdentity.ts';
 import { CloudBackupService } from './cloudBackup.ts';
 import { mergeCharacterRecordsPreservingProgress } from '../shared/accountMerge.ts';
+import {
+  computeManifestTotalSha256,
+  parseJsonStrict,
+  safeWriteJsonAtomic,
+  verifyFileParsesAsJson,
+} from './safePersistence.ts';
+import { getLastCommercialSaveAt, isCommercialQuarantined } from './commercialStore.ts';
+import { getLastExpansionSaveAt, isExpansionQuarantined } from './expansionStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,6 +68,8 @@ export type BackupTier = 'frequent' | 'daily' | 'weekly';
 export interface BackupManifest {
   version: 1;
   schemaVersion?: 2;
+  backupId?: string;
+  sourceDataVersion?: number;
   createdAt: number;
   isoTimestamp: string;
   label: string;
@@ -72,6 +82,19 @@ export interface BackupManifest {
   nodeEnv: string;
   accountsCount: number;
   sessionsCount: number;
+  totalSha256?: string;
+  verificationStatus?: 'VERIFIED' | 'FAILED';
+  recordCounts?: {
+    accounts: number;
+    characterMeta: number;
+    sessions: number;
+    orders: number;
+    transactions: number;
+    guilds: number;
+    tickets: number;
+    deletedCharacters: number;
+    auditLogLines: number;
+  };
   files: BackupFileChecksum[];
 }
 
@@ -110,6 +133,7 @@ let lastSuccessfulPortalSaveAt: number | null = null;
 let lastSuccessfulRestoreTestAt: number | null = null;
 let lastKnownCharacterCount = 0;
 let autoBackupCount = 0;
+let portalQuarantinedWithoutRecovery = false;
 
 export function trackCharacterCountSnapshot(currentCount: number, reason: string) {
   const clean = Math.max(0, Math.floor(currentCount));
@@ -171,7 +195,8 @@ export function recordPersistenceEvent(key: PersistenceMetricKey, detail: string
 
 export function verifyBackupSnapshot(snapshotDir: string): { ok: boolean; reason?: string; manifest?: BackupManifest } {
   try {
-    const manifestPath = path.join(snapshotDir, 'manifest.json');
+    const resolvedDir = path.resolve(snapshotDir);
+    const manifestPath = path.join(resolvedDir, 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
       return { ok: false, reason: 'missing_manifest' };
     }
@@ -180,16 +205,33 @@ export function verifyBackupSnapshot(snapshotDir: string): { ok: boolean; reason
       return { ok: false, reason: 'invalid_manifest' };
     }
     for (const file of manifest.files) {
-      const resolved = path.resolve(snapshotDir, path.basename(file.name));
-      if (!resolved.startsWith(path.resolve(snapshotDir) + path.sep) || !fs.existsSync(resolved)) {
+      const safeName = path.basename(file.name);
+      const resolved = path.resolve(resolvedDir, safeName);
+      if (!resolved.startsWith(resolvedDir + path.sep) || !fs.existsSync(resolved)) {
         return { ok: false, reason: `missing_file:${file.name}` };
       }
       const buf = fs.readFileSync(resolved);
       if (buf.length !== file.bytes || sha256Buffer(buf) !== file.sha256) {
         return { ok: false, reason: `checksum_mismatch:${file.name}` };
       }
-      if (file.name.endsWith('.json')) {
-        JSON.parse(buf.toString('utf8'));
+      if (safeName.endsWith('.json')) {
+        if (!parseJsonStrict(buf.toString('utf8'))) {
+          return { ok: false, reason: `invalid_json_object:${file.name}` };
+        }
+      } else if (safeName.endsWith('.jsonl')) {
+        const lines = buf
+          .toString('utf8')
+          .split(/\r?\n/)
+          .filter((l) => l.trim().length > 0);
+        for (const line of lines) {
+          JSON.parse(line);
+        }
+      }
+    }
+    if (manifest.totalSha256) {
+      const expectedTotal = computeManifestTotalSha256(manifest.files);
+      if (expectedTotal !== manifest.totalSha256) {
+        return { ok: false, reason: 'manifest_total_checksum_mismatch' };
       }
     }
     return { ok: true, manifest };
@@ -258,15 +300,21 @@ export function getPersistenceHealthSnapshot() {
   if (cloudStatus.pendingBackupUploads > 0) {
     integrityWarnings.push('cloud_backup_uploads_pending');
   }
+  if (portalQuarantinedWithoutRecovery || isCommercialQuarantined() || isExpansionQuarantined()) {
+    integrityWarnings.push('corrupt_store_quarantined_awaiting_recovery');
+  }
   return {
     counters: { ...persistenceCounters },
     recentEvents: persistenceRecentEvents.slice(-30).reverse(),
     backupsAvailable: snapshots.length,
+    verifiedBackupsCount: snapshots.filter((s) => s.verified).length,
     backupsByTier,
     autoBackupCount,
     lastAutoBackupAt,
     lastAutoBackupVerified,
     lastSuccessfulPortalSaveAt,
+    lastSuccessfulCommercialSaveAt: getLastCommercialSaveAt(),
+    lastSuccessfulExpansionSaveAt: getLastExpansionSaveAt(),
     lastSuccessfulRestoreTestAt: lastSuccessfulRestoreTestAt || cloudStatus.lastSuccessfulRestoreTestAt,
     softDeletedCharactersCount: deletedCharacters.size,
     retiredAccountsCount: retiredAccounts.size,
@@ -291,23 +339,52 @@ export function createAutomatedBackupSnapshot(
     const safeTier: BackupTier = tier === 'daily' || tier === 'weekly' ? tier : 'frequent';
     const now = Date.now();
     const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+    const backupId = `bkp_${now.toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const targetDir = path.join(AUTO_BACKUPS_DIR, `${stamp}_${safeTier}_${safeLabel}`);
     fs.mkdirSync(targetDir, { recursive: true });
     const files: BackupFileChecksum[] = [];
     let accountsCount = accounts.size;
+    let characterMetaCount = characterMeta.size;
     let sessionsCount = 0;
+    let ordersCount = 0;
+    let transactionsCount = 0;
+    let auditLogLines = 0;
 
-    for (const fileName of ['portal-state.json', 'world-state.json', 'audit-log.jsonl']) {
+    for (const fileName of [
+      'portal-state.json',
+      'world-state.json',
+      'expansion_state.json',
+      'commercial_state.json',
+      'audit-log.jsonl',
+    ]) {
       const src = path.join(PORTAL_DATA_DIR, fileName);
       if (!fs.existsSync(src)) continue;
       const buf = fs.readFileSync(src);
       if (fileName === 'portal-state.json') {
-        const parsed = JSON.parse(buf.toString('utf8')) as { accounts?: Record<string, unknown> };
+        const parsed = JSON.parse(buf.toString('utf8')) as {
+          accounts?: Record<string, unknown>;
+          characterMeta?: Record<string, unknown>;
+        };
         accountsCount = parsed.accounts ? Object.keys(parsed.accounts).length : accountsCount;
-      }
-      if (fileName === 'world-state.json') {
+        characterMetaCount = parsed.characterMeta ? Object.keys(parsed.characterMeta).length : characterMetaCount;
+      } else if (fileName === 'world-state.json') {
         const parsed = JSON.parse(buf.toString('utf8')) as { sessions?: Record<string, unknown> };
         sessionsCount = parsed.sessions ? Object.keys(parsed.sessions).length : 0;
+      } else if (fileName === 'commercial_state.json') {
+        const parsed = JSON.parse(buf.toString('utf8')) as {
+          orders?: unknown[];
+          transactions?: unknown[];
+        };
+        ordersCount = Array.isArray(parsed.orders) ? parsed.orders.length : 0;
+        transactionsCount = Array.isArray(parsed.transactions) ? parsed.transactions.length : 0;
+      } else if (fileName === 'expansion_state.json') {
+        JSON.parse(buf.toString('utf8'));
+      } else if (fileName === 'audit-log.jsonl') {
+        const lines = buf
+          .toString('utf8')
+          .split(/\r?\n/)
+          .filter((l) => l.trim().length > 0);
+        auditLogLines = lines.length;
       }
       fs.writeFileSync(path.join(targetDir, fileName), buf);
       files.push({ name: fileName, bytes: buf.length, sha256: sha256Buffer(buf) });
@@ -321,9 +398,12 @@ export function createAutomatedBackupSnapshot(
 
     const fb = readPublicFirebaseIds();
     const envIdentity = getEnvironmentIdentity();
+    const totalSha256 = computeManifestTotalSha256(files);
     const manifest: BackupManifest = {
       version: 1,
       schemaVersion: 2,
+      backupId,
+      sourceDataVersion: 1,
       createdAt: now,
       isoTimestamp: new Date(now).toISOString(),
       label: safeLabel,
@@ -336,30 +416,52 @@ export function createAutomatedBackupSnapshot(
       nodeEnv: envIdentity.nodeEnv,
       accountsCount,
       sessionsCount,
+      totalSha256,
+      verificationStatus: 'VERIFIED',
+      recordCounts: {
+        accounts: accountsCount,
+        characterMeta: characterMetaCount,
+        sessions: sessionsCount,
+        orders: ordersCount,
+        transactions: transactionsCount,
+        guilds: guilds.size,
+        tickets: tickets.size,
+        deletedCharacters: deletedCharacters.size,
+        auditLogLines,
+      },
       files,
     };
-    fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    const manifestPath = path.join(targetDir, 'manifest.json');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
 
     const verification = verifyBackupSnapshot(targetDir);
     lastAutoBackupAt = now;
     lastAutoBackupVerified = verification.ok;
     autoBackupCount += 1;
     if (!verification.ok) {
+      try {
+        manifest.verificationStatus = 'FAILED';
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+      } catch {
+        // ignore metadata update error
+      }
       recordPersistenceEvent('backupVerificationFailures', `Backup verify failed: ${verification.reason}`);
       return { ok: false, verified: false, dir: targetDir, error: verification.reason };
     }
 
-    // Tiered retention policy (never removes the only recoverable copy!)
+    // Tiered retention policy (never removes the last verified recoverable backup!)
     const maxByTier: Record<BackupTier, number> = { frequent: 10, daily: 7, weekly: 4 };
     const allSnaps = listBackupSnapshots();
+    let remainingVerifiedCount = allSnaps.filter((s) => s.verified).length;
     const sameTier = allSnaps.filter((s) => s.tier === safeTier);
     const keepLimit = maxByTier[safeTier];
     for (let i = keepLimit; i < sameTier.length; i++) {
       if (allSnaps.length <= 1) break;
       const toRemove = sameTier[i];
-      if (toRemove && toRemove.dir !== targetDir) {
-        fs.rmSync(toRemove.dir, { recursive: true, force: true });
-      }
+      if (!toRemove || toRemove.dir === targetDir) continue;
+      if (toRemove.verified && remainingVerifiedCount <= 1) continue;
+      fs.rmSync(toRemove.dir, { recursive: true, force: true });
+      if (toRemove.verified) remainingVerifiedCount -= 1;
     }
     cloudBackupService.enqueueSnapshot(targetDir, safeTier);
     return { ok: true, verified: true, dir: targetDir };
@@ -927,6 +1029,7 @@ function buildPortalSnapshotPayload(): PersistedPortalState {
 
 function wouldOverwriteNonEmptyPortalWithEmpty(): boolean {
   if (accounts.size > 0) return false;
+  if (portalQuarantinedWithoutRecovery) return true;
   try {
     if (!fs.existsSync(PORTAL_STATE_FILE)) return false;
     const raw = fs.readFileSync(PORTAL_STATE_FILE, 'utf8');
@@ -935,7 +1038,7 @@ function wouldOverwriteNonEmptyPortalWithEmpty(): boolean {
     const existingCount = parsed.accounts && typeof parsed.accounts === 'object' ? Object.keys(parsed.accounts).length : 0;
     return existingCount > 0;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -945,33 +1048,35 @@ export function flushPortalStateSync(force = false): boolean {
     clearTimeout(portalPersistTimer);
     portalPersistTimer = null;
   }
-  if (wouldOverwriteNonEmptyPortalWithEmpty()) {
-    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked overwriting non-empty portal-state.json with 0 accounts');
-    appendAuditLog('empty_overwrite_blocked', 'system', 'Refused to overwrite non-empty portal-state.json with empty accounts', 'security');
-    return false;
-  }
-  try {
-    fs.mkdirSync(PORTAL_DATA_DIR, { recursive: true });
-    const serialized = JSON.stringify(buildPortalSnapshotPayload());
-    const tmp = `${PORTAL_STATE_FILE}.sync.tmp`;
-    fs.writeFileSync(tmp, serialized, 'utf8');
-    if (fs.existsSync(PORTAL_STATE_FILE)) {
-      try {
-        fs.copyFileSync(PORTAL_STATE_FILE, PORTAL_BACKUP_FILE);
-      } catch {
-        // ignore backup copy error if main file unreadable
+  const payload = buildPortalSnapshotPayload();
+  const res = safeWriteJsonAtomic<PersistedPortalState>({
+    filePath: PORTAL_STATE_FILE,
+    backupPath: PORTAL_BACKUP_FILE,
+    payload,
+    forceWrite: force,
+    quarantinedWithoutRecovery: portalQuarantinedWithoutRecovery,
+    isExistingNonEmpty: (ex) => Boolean(ex.accounts && Object.keys(ex.accounts).length > 0),
+    isIncomingEmpty: (inc) => Object.keys(inc.accounts || {}).length === 0,
+    extractTimestamp: (obj) => (typeof obj.savedAt === 'number' && obj.savedAt > 0 ? obj.savedAt : null),
+    onEvent: (kind, detail) => {
+      if (kind === 'empty_overwrite_blocked' || kind === 'empty_overwrite_over_corrupt_blocked' || kind === 'quarantined_empty_write_blocked') {
+        recordPersistenceEvent('emptyOverwriteBlocked', detail);
+        appendAuditLog('empty_overwrite_blocked', 'system', detail, 'security');
+      } else {
+        recordPersistenceEvent('saveAckFailures', detail);
       }
-    }
-    fs.renameSync(tmp, PORTAL_STATE_FILE);
+    },
+  });
+  if (res.ok) {
     portalDirty = false;
-    lastSuccessfulPortalSaveAt = Date.now();
+    lastSuccessfulPortalSaveAt = payload.savedAt;
+    if (accounts.size > 0) portalQuarantinedWithoutRecovery = false;
     return true;
-  } catch (err) {
-    portalDirty = true;
-    recordPersistenceEvent('saveAckFailures', `portal-state sync flush error: ${err instanceof Error ? err.message : 'unknown'}`);
-    console.error('Failed to persist portal state:', err);
-    return false;
   }
+  if (res.reason === 'write_failed' || res.reason === 'tmp_size_mismatch' || res.reason === 'serialize_failed') {
+    portalDirty = true;
+  }
+  return false;
 }
 
 export async function flushPortalStateAsync(force = false): Promise<void> {
@@ -981,7 +1086,7 @@ export async function flushPortalStateAsync(force = false): Promise<void> {
     portalPersistTimer = null;
   }
   if (wouldOverwriteNonEmptyPortalWithEmpty()) {
-    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty portal-state.json with 0 accounts');
+    recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async overwrite of non-empty/quarantined portal-state.json with 0 accounts');
     return;
   }
   if (portalAsyncFlushPromise) {
@@ -992,18 +1097,47 @@ export async function flushPortalStateAsync(force = false): Promise<void> {
     try {
       do {
         portalAsyncRerun = false;
-        const serialized = JSON.stringify(buildPortalSnapshotPayload());
+        const payload = buildPortalSnapshotPayload();
+        const serialized = JSON.stringify(payload);
+        if (!parseJsonStrict(serialized)) {
+          throw new Error('serialized_portal_json_invalid');
+        }
+        if (!force && fs.existsSync(PORTAL_STATE_FILE)) {
+          try {
+            const diskParsed = parseJsonStrict<Partial<PersistedPortalState>>(
+              await fs.promises.readFile(PORTAL_STATE_FILE, 'utf8')
+            );
+            if (diskParsed && typeof diskParsed.savedAt === 'number' && diskParsed.savedAt > payload.savedAt) {
+              recordPersistenceEvent('staleSaveSeqRejections', `Blocked stale async portal-state write (${payload.savedAt} < ${diskParsed.savedAt})`);
+              return;
+            }
+          } catch {
+            if (Object.keys(payload.accounts).length === 0) {
+              recordPersistenceEvent('emptyOverwriteBlocked', 'Blocked async empty write over unreadable portal-state.json');
+              return;
+            }
+          }
+        }
         portalDirty = false;
         await fs.promises.mkdir(PORTAL_DATA_DIR, { recursive: true });
         const tmp = `${PORTAL_STATE_FILE}.async.tmp`;
+        const expectedBytes = Buffer.byteLength(serialized, 'utf8');
         await fs.promises.writeFile(tmp, serialized, 'utf8');
-        try {
-          await fs.promises.copyFile(PORTAL_STATE_FILE, PORTAL_BACKUP_FILE);
-        } catch {
-          // ignore if main file doesn't exist yet
+        const st = await fs.promises.stat(tmp);
+        if (st.size !== expectedBytes) {
+          await fs.promises.unlink(tmp).catch(() => undefined);
+          throw new Error('portal_tmp_size_mismatch');
+        }
+        if (verifyFileParsesAsJson(PORTAL_STATE_FILE)) {
+          try {
+            await fs.promises.copyFile(PORTAL_STATE_FILE, PORTAL_BACKUP_FILE);
+          } catch {
+            // ignore if backup copy fails
+          }
         }
         await fs.promises.rename(tmp, PORTAL_STATE_FILE);
-        lastSuccessfulPortalSaveAt = Date.now();
+        lastSuccessfulPortalSaveAt = payload.savedAt;
+        if (accounts.size > 0) portalQuarantinedWithoutRecovery = false;
       } while (portalAsyncRerun || portalDirty);
     } catch (err) {
       portalDirty = true;
@@ -1072,6 +1206,7 @@ export function loadPortalStateSync() {
     if (!parsed) {
       if (primaryCorrupted) {
         // NEVER overwrite a corrupted primary file with an empty seed state!
+        portalQuarantinedWithoutRecovery = true;
         const quarantinePath = `${PORTAL_STATE_FILE}.corrupt.${Date.now()}`;
         try {
           fs.copyFileSync(PORTAL_STATE_FILE, quarantinePath);
@@ -1083,12 +1218,14 @@ export function loadPortalStateSync() {
         console.error(`Quarantined corrupt portal-state.json to ${quarantinePath}; refusing empty overwrite.`);
         return;
       }
+      portalQuarantinedWithoutRecovery = false;
       newsList = createSeedNews();
       worldConfig = { ...DEFAULT_WORLD_CONFIG };
       portalDirty = true;
       flushPortalStateSync(true);
       return;
     }
+    portalQuarantinedWithoutRecovery = false;
     if (parsed.deletedCharacters && typeof parsed.deletedCharacters === 'object') {
       for (const [cid, tomb] of Object.entries(parsed.deletedCharacters)) {
         if (!tomb || typeof tomb !== 'object' || !tomb.snapshot) continue;
@@ -1274,6 +1411,29 @@ export function resolveCanonicalAccountId(idOrAlias: string): string {
     curr = next;
   }
   return curr;
+}
+
+export function getAllAliasIdsForCanonical(idOrAlias: string): string[] {
+  const canonicalId = resolveCanonicalAccountId(idOrAlias);
+  const out = new Set<string>();
+  if (idOrAlias) out.add(idOrAlias);
+  if (canonicalId) out.add(canonicalId);
+  const acc = accounts.get(canonicalId);
+  if (acc) {
+    if (acc.googleUid) out.add(acc.googleUid);
+    if (Array.isArray(acc.legacyAccountIds)) {
+      for (const lid of acc.legacyAccountIds) if (lid) out.add(lid);
+    }
+    if (Array.isArray(acc.legacyGoogleUids)) {
+      for (const lg of acc.legacyGoogleUids) if (lg) out.add(lg);
+    }
+  }
+  for (const [aliasKey] of accountAliases.entries()) {
+    if (resolveCanonicalAccountId(aliasKey) === canonicalId) {
+      out.add(aliasKey);
+    }
+  }
+  return Array.from(out);
 }
 
 export function getAllAccounts(): ServerAccountRecord[] {

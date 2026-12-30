@@ -19,6 +19,7 @@ import { getResculptSpec } from './resculptCatalog';
 import { getEgyptCaveResculptSpec } from './egyptCaveModels';
 import { getIceContinentResculptSpec } from './iceContinentModels';
 import { getIronfistResculptSpec } from './ironfistModels';
+import { getFiveCitiesResculptSpec } from './fiveCitiesModels';
 import { buildResculptedMonsterRig } from './resculptGeo';
 import { applyVisualVisionSurfaceToMat } from './visualVisionTextures';
 import {
@@ -2813,10 +2814,12 @@ function getOrCreateMonsterPrototype(
       ? getResculptSpec(templateId) ??
         getEgyptCaveResculptSpec(templateId) ??
         getIronfistResculptSpec(templateId) ??
-        getIceContinentResculptSpec(templateId)
+        getIceContinentResculptSpec(templateId) ??
+        getFiveCitiesResculptSpec(templateId)
       : getEgyptCaveResculptSpec(templateId) ??
         getIronfistResculptSpec(templateId) ??
-        getIceContinentResculptSpec(templateId);
+        getIceContinentResculptSpec(templateId) ??
+        getFiveCitiesResculptSpec(templateId);
   let resculptExtras: THREE.Object3D[] | null = null;
   if (resculptSpec) {
     while (body.children.length > 0) {

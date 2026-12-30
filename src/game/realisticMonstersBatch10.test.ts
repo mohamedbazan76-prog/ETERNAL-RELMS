@@ -22,6 +22,7 @@ import { CATHEDRAL_MONSTERS } from '../shared/forgottenCathedral';
 import { EGYPT_CAVE_RESCULPT_SPECS } from './egyptCaveModels';
 import { ICE_CONTINENT_RESCULPT_SPECS } from './iceContinentModels';
 import { IRONFIST_RESCULPT_SPECS } from './ironfistModels';
+import { FIVE_CITIES_RESCULPT_SPECS } from './fiveCitiesModels';
 import { disposeRealisticMonsterMaterialPack } from './realisticMonsterTextures';
 
 const KNOWN_ALIASES: Record<string, string> = {
@@ -125,6 +126,7 @@ test('Batch 10 contains 9 distinct monsters and completes 100% coverage of every
     ...EGYPT_CAVE_RESCULPT_SPECS.map((s) => s.id),
     ...IRONFIST_RESCULPT_SPECS.map((s) => s.id),
     ...ICE_CONTINENT_RESCULPT_SPECS.map((s) => s.id),
+    ...FIVE_CITIES_RESCULPT_SPECS.map((s) => s.id),
     ...Object.keys(CATHEDRAL_MONSTERS),
   ];
   const expansionSeen = new Set<string>();

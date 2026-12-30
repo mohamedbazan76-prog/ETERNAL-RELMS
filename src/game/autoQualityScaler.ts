@@ -158,3 +158,16 @@ export function stepAutoQualityScaler(
 
   return noop;
 }
+
+/**
+ * Updates smoothed frame time EMA for real frame deltas up to 4500ms while
+ * still ignoring background tab-switch pauses (>= 4500ms).
+ */
+export function stepFrameTimeEma(prevEmaMs: number, frameDeltaMs: number): number {
+  if (!Number.isFinite(frameDeltaMs) || frameDeltaMs <= 0.5 || frameDeltaMs >= 4500) {
+    return prevEmaMs;
+  }
+  const alpha = frameDeltaMs >= 150 ? 0.28 : 0.14;
+  return prevEmaMs + (frameDeltaMs - prevEmaMs) * alpha;
+}
+

@@ -408,10 +408,23 @@ export function getDefaultHudLayout(
       food_bar: { id: 'food_bar', x: 14, y: 180, w: 236, visible: true, zIndex: 20 },
       quest_tracker: { id: 'quest_tracker', x: 14, y: 218, w: 236, visible: true, minimized: false, zIndex: 21 },
       battle_list: { id: 'battle_list', x: 14, y: 412, w: 236, h: 224, visible: true, minimized: false, zIndex: 22 },
-      perf_overlay: { id: 'perf_overlay', x: 264, y: 14, visible: true, zIndex: 22 },
-      game_clock: { id: 'game_clock', x: Math.max(410, Math.round((safeW - 144) / 2)), y: 14, scale: 1, visible: true, zIndex: 23 },
+      perf_overlay: {
+        id: 'perf_overlay',
+        x: safeW >= 1280 ? 260 : 14,
+        y: safeW >= 1280 ? 14 : safeH - 186,
+        visible: true,
+        zIndex: 22,
+      },
+      game_clock: {
+        id: 'game_clock',
+        x: safeW >= 1380 ? Math.round((safeW - 144) / 2) : Math.max(574, safeW - 566 - 148),
+        y: 14,
+        scale: 1,
+        visible: true,
+        zIndex: 23,
+      },
       target_frame: { id: 'target_frame', x: Math.round((safeW - 236) / 2), y: 66, w: 236, visible: true, zIndex: 21 },
-      top_actions: { id: 'top_actions', x: Math.max(270, safeW - 508), y: 14, scale: 1, visible: true, zIndex: 24 },
+      top_actions: { id: 'top_actions', x: Math.max(270, safeW - 566), y: 14, scale: 1, visible: true, zIndex: 24 },
       minimap: { id: 'minimap', x: safeW - 216, y: 66, w: 202, visible: true, minimized: false, zIndex: 23 },
       joystick: { id: 'joystick', x: 16, y: safeH - 118, size: 100, scale: 1, visible: true, zIndex: 20 },
       potion_health_potion: { id: 'potion_health_potion', x: 132, y: potY, size: 52, visible: true, zIndex: 25 },
@@ -431,8 +444,8 @@ export function getDefaultHudLayout(
       },
       action_bar: {
         id: 'action_bar',
-        x: Math.max(safeW - 336, Math.round(safeW / 2 + 225)),
-        y: safeH - 160,
+        x: Math.max(safeW - 344, Math.round(safeW / 2 + 225)),
+        y: safeH - 182,
         scale: 1,
         visible: true,
         zIndex: 25,
@@ -680,15 +693,15 @@ export function clampHudElementLayout(
       : next.w !== undefined
       ? next.w
       : item.id === 'top_actions'
-      ? (safeW >= 1024 ? 492 : safeW >= 640 ? 416 : 208) * scale
+      ? (safeW >= 1024 ? 562 : safeW >= 640 ? 416 : 208) * scale
       : item.id === 'action_bar'
-      ? (safeW >= 1024 ? 320 : 260) * scale
+      ? (safeW >= 1024 ? 336 : 272) * scale
       : item.id === 'game_clock'
       ? 144 * scale
       : item.id === 'quick_hotbar'
       ? 230 * scale
       : item.id === 'perf_overlay'
-      ? 128
+      ? (safeW >= 1280 ? 316 : 280)
       : 160;
   const approxH =
     next.minimized
@@ -700,11 +713,13 @@ export function clampHudElementLayout(
       : item.id === 'minimap'
       ? (next.w ?? 202) + 52
       : item.id === 'action_bar'
-      ? 146 * scale
+      ? (safeW >= 1024 ? 174 : 156) * scale
       : item.id === 'quick_hotbar'
       ? 46 * scale
       : item.id === 'top_actions'
       ? (safeW >= 640 ? 44 : 68) * scale
+      : item.id === 'perf_overlay'
+      ? 48
       : item.id === 'quest_tracker'
       ? 160
       : item.id === 'target_frame'
@@ -729,6 +744,19 @@ export function clampLayoutState(
   const nextItems = { ...state.items };
   for (const key of Object.keys(nextItems) as HudElementId[]) {
     nextItems[key] = clampHudElementLayout(nextItems[key], vw, vh);
+  }
+  if (
+    state.bucket === 'desktop' &&
+    nextItems.game_clock &&
+    nextItems.top_actions &&
+    nextItems.game_clock.y < 60 &&
+    nextItems.top_actions.y < 60 &&
+    nextItems.game_clock.x >= 500
+  ) {
+    const clockMaxX = Math.max(264, nextItems.top_actions.x - 140);
+    if (nextItems.game_clock.x > clockMaxX) {
+      nextItems.game_clock = { ...nextItems.game_clock, x: clockMaxX };
+    }
   }
   return {
     ...state,
