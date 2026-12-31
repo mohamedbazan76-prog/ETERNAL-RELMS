@@ -53,12 +53,12 @@ export const PageBannerHeader: React.FC<{
   breadcrumbs?: BreadcrumbItem[];
   onNavigate?: (path: string) => void;
 }> = ({ kicker, title, subtitle, rightSlot, breadcrumbs, onNavigate }) => (
-  <div className="relative overflow-hidden border-b border-slate-800/80 bg-[#0b0f17]">
+  <div className="relative overflow-hidden border-b border-slate-800/80 bg-[#0a0e15]">
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 top-0 h-full bg-[radial-gradient(ellipse_at_top_left,rgba(197,160,89,0.09),transparent_55%)]"
+      className="pointer-events-none absolute inset-x-0 top-0 h-full bg-[radial-gradient(ellipse_at_top_left,rgba(212,175,106,0.08),transparent_58%)]"
     />
-    <div className="relative mx-auto flex max-w-7xl flex-col sm:flex-row sm:items-end justify-between gap-5 px-4 py-9 sm:py-11 sm:px-6 lg:px-8">
+    <div className="relative mx-auto flex max-w-7xl flex-col sm:flex-row sm:items-end justify-between gap-5 px-4 py-9 sm:py-12 sm:px-6 lg:px-8">
       <div className="space-y-2">
         {breadcrumbs && breadcrumbs.length > 0 && (
           <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 pb-1">
@@ -69,20 +69,20 @@ export const PageBannerHeader: React.FC<{
                   <button
                     type="button"
                     onClick={() => onNavigate(crumb.path!)}
-                    className="hover:text-[#f6d365] transition-colors"
+                    className="hover:text-[#f0cd7e] transition-colors"
                   >
                     {crumb.label}
                   </button>
                 ) : (
-                  <span className="text-[#c5a059] font-medium">{crumb.label}</span>
+                  <span className="text-[#d4af6a] font-medium">{crumb.label}</span>
                 )}
               </React.Fragment>
             ))}
           </nav>
         )}
-        <p className="text-xs font-medium tracking-wider text-[#c5a059]">{kicker}</p>
+        <p className="text-xs font-medium tracking-wide text-[#d4af6a]">{kicker}</p>
         <h1
-          className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-[#fff7e6]"
+          className="font-display text-3xl sm:text-5xl font-bold leading-[1.06] tracking-tight text-[#fff7e6]"
           style={{ textWrap: 'balance' }}
         >
           {title}

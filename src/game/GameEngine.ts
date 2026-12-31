@@ -11,9 +11,17 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   detectRecommendedQuality,
+  isCapableMobileGpu,
+  isCapablePcGpu,
   normalizeGraphicsQuality,
   probeGlContextCapabilities,
   resolveSceneLightBudget,
+  validateHdrHalfFloatSupport,
+  type CompressedTextureFormatSupport,
+  type GlCapabilities,
+  type GpuDeviceClass,
+  type GpuVendor,
+  type HdrValidationResult,
 } from './qualityUtils';
 import {
   clampDayNightCycleSeconds,
@@ -146,6 +154,7 @@ import {
 import { computeRemoteInterpDelayMs } from '../shared/reconnectPolicy';
 import {
   computeCappedPixelRatio,
+  computeHardwareDprCap,
   createAutoQualityScalerState,
   isWeakOrMobileDevice,
   stepAutoQualityScaler,
@@ -346,6 +355,11 @@ function applyMonsterLodDistances(lod: THREE.LOD | undefined, q: GraphicsQuality
   lod.levels[2].distance = d2;
 }
 
+/** Dedicated minimum chunk/building cull distance for the character showcase so courtyard walls stay visible on Low/Medium. */
+export const SHOWCASE_MIN_BUILDING_CULL_DIST = 92;
+
+const _pmremCacheByRenderer = new WeakMap<THREE.WebGLRenderer, THREE.Texture>();
+
 const QUALITY_PROFILES: Record<GraphicsQuality, QualityProfile> = {
   low: {
     maxDpr: 1.0,
@@ -357,66 +371,66 @@ const QUALITY_PROFILES: Record<GraphicsQuality, QualityProfile> = {
     shadowMoveThreshold: 0.8,
     rimLight: false,
     torchLight: false,
-    camFar: 64,
-    actorCullDist: 25,
-    buildingCullDist: 38,
+    camFar: 135,
+    actorCullDist: 36,
+    buildingCullDist: 56,
     actorShadowDist: 0,
-    animLodDist: 14,
-    labelDist: 20,
+    animLodDist: 16,
+    labelDist: 22,
     overlayIntervalMs: 80,
   },
   medium: {
-    maxDpr: 1.25,
-    shadows: true,
-    shadowType: THREE.PCFShadowMap,
-    shadowMapSize: 768,
-    shadowFrustum: 22,
-    shadowUpdateInterval: 3,
-    shadowMoveThreshold: 0.45,
-    rimLight: true,
-    torchLight: true,
-    camFar: 74,
-    actorCullDist: 32,
-    buildingCullDist: 52,
-    actorShadowDist: 14,
-    animLodDist: 18,
-    labelDist: 24,
-    overlayIntervalMs: 66,
-  },
-  high: {
     maxDpr: 1.5,
     shadows: true,
-    shadowType: THREE.PCFShadowMap,
+    shadowType: THREE.PCFSoftShadowMap,
     shadowMapSize: 1024,
     shadowFrustum: 26,
     shadowUpdateInterval: 3,
-    shadowMoveThreshold: 0.35,
+    shadowMoveThreshold: 0.4,
     rimLight: true,
     torchLight: true,
     camFar: 135,
-    actorCullDist: 50,
-    buildingCullDist: 100,
-    actorShadowDist: 18,
-    animLodDist: 24,
-    labelDist: 28,
-    overlayIntervalMs: 55,
+    actorCullDist: 42,
+    buildingCullDist: 78,
+    actorShadowDist: 16,
+    animLodDist: 20,
+    labelDist: 26,
+    overlayIntervalMs: 66,
   },
-  ultra: {
+  high: {
     maxDpr: 1.75,
     shadows: true,
     shadowType: THREE.PCFSoftShadowMap,
-    shadowMapSize: 1280,
-    shadowFrustum: 32,
+    shadowMapSize: 1024,
+    shadowFrustum: 28,
     shadowUpdateInterval: 2,
-    shadowMoveThreshold: 0.25,
+    shadowMoveThreshold: 0.3,
     rimLight: true,
     torchLight: true,
-    camFar: 180,
-    actorCullDist: 64,
-    buildingCullDist: 132,
+    camFar: 165,
+    actorCullDist: 56,
+    buildingCullDist: 125,
     actorShadowDist: 22,
-    animLodDist: 30,
-    labelDist: 34,
+    animLodDist: 26,
+    labelDist: 30,
+    overlayIntervalMs: 55,
+  },
+  ultra: {
+    maxDpr: 2.0,
+    shadows: true,
+    shadowType: THREE.PCFSoftShadowMap,
+    shadowMapSize: 2048,
+    shadowFrustum: 34,
+    shadowUpdateInterval: 1,
+    shadowMoveThreshold: 0.2,
+    rimLight: true,
+    torchLight: true,
+    camFar: 210,
+    actorCullDist: 72,
+    buildingCullDist: 150,
+    actorShadowDist: 28,
+    animLodDist: 34,
+    labelDist: 36,
     overlayIntervalMs: 50,
   },
 };
@@ -699,68 +713,99 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
 }
 
 function createSkyDome(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex: THREE.CanvasTexture } {
+  const w = 1024;
+  const h = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#0d1729');
-  grad.addColorStop(0.24, '#1b3152');
-  grad.addColorStop(0.43, '#385d85');
-  grad.addColorStop(0.54, '#6b6f7a');
-  grad.addColorStop(0.62, '#c29265');
-  grad.addColorStop(0.74, '#4e413b');
-  grad.addColorStop(1.0, '#161b22');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
 
-  // Deterministic twilight stars + subtle nebula shimmer in upper dome
+  // Richer Rayleigh-to-Mie atmospheric gradient for crisp depth & warm horizon glow
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, '#091224');
+  grad.addColorStop(0.18, '#14294a');
+  grad.addColorStop(0.36, '#2d5584');
+  grad.addColorStop(0.49, '#5e7fa3');
+  grad.addColorStop(0.56, '#b09a8e');
+  grad.addColorStop(0.62, '#d89d68');
+  grad.addColorStop(0.72, '#4d3e3a');
+  grad.addColorStop(1.0, '#121822');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle horizontal solar scattering glow band near the horizon
+  const scatter = ctx.createRadialGradient(w * 0.28, h * 0.60, 12, w * 0.28, h * 0.60, 290);
+  scatter.addColorStop(0, 'rgba(255, 224, 168, 0.34)');
+  scatter.addColorStop(0.45, 'rgba(235, 168, 112, 0.14)');
+  scatter.addColorStop(1, 'rgba(120, 110, 130, 0)');
+  ctx.fillStyle = scatter;
+  ctx.fillRect(0, 0, w, h);
+
+  // Deterministic multi-magnitude twilight stars + faint nebula wash in upper dome
   let s = 91823;
   const rand = () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
-  for (let i = 0; i < 160; i++) {
-    const x = rand() * 512;
-    const y = rand() * 196;
-    const a = 0.14 + rand() * 0.56;
-    const r = rand() > 0.86 ? 1.7 : 1.05;
-    ctx.fillStyle = `rgba(232,240,255,${a.toFixed(2)})`;
+  for (let i = 0; i < 6; i++) {
+    const nx = rand() * w;
+    const ny = 40 + rand() * 140;
+    const nr = 90 + rand() * 140;
+    const nGrad = ctx.createRadialGradient(nx, ny, 8, nx, ny, nr);
+    nGrad.addColorStop(0, i % 2 === 0 ? 'rgba(98, 138, 214, 0.08)' : 'rgba(148, 118, 204, 0.06)');
+    nGrad.addColorStop(1, 'rgba(30, 50, 90, 0)');
+    ctx.fillStyle = nGrad;
+    ctx.beginPath();
+    ctx.arc(nx, ny, nr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 280; i++) {
+    const x = rand() * w;
+    const y = rand() * 204;
+    const a = 0.14 + rand() * 0.62;
+    const r = rand() > 0.90 ? 1.8 : rand() > 0.65 ? 1.25 : 0.85;
+    const warm = rand() > 0.78;
+    ctx.fillStyle = warm
+      ? `rgba(255,238,210,${a.toFixed(2)})`
+      : `rgba(220,236,255,${a.toFixed(2)})`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Luminous crescent moon + atmospheric corona halo
-  const moonX = 368;
-  const moonY = 124;
-  const halo = ctx.createRadialGradient(moonX, moonY, 4, moonX, moonY, 64);
-  halo.addColorStop(0, 'rgba(238, 246, 255, 0.52)');
-  halo.addColorStop(0.35, 'rgba(176, 206, 245, 0.18)');
+  // Luminous crescent moon + layered atmospheric corona halo
+  const moonX = Math.round(w * 0.72);
+  const moonY = 122;
+  const halo = ctx.createRadialGradient(moonX, moonY, 6, moonX, moonY, 82);
+  halo.addColorStop(0, 'rgba(242, 248, 255, 0.56)');
+  halo.addColorStop(0.28, 'rgba(176, 210, 252, 0.24)');
+  halo.addColorStop(0.65, 'rgba(120, 162, 224, 0.08)');
   halo.addColorStop(1, 'rgba(120, 160, 220, 0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(moonX, moonY, 64, 0, Math.PI * 2);
+  ctx.arc(moonX, moonY, 82, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = 'rgba(246, 250, 255, 0.92)';
+  ctx.fillStyle = 'rgba(248, 252, 255, 0.95)';
   ctx.beginPath();
-  ctx.arc(moonX, moonY, 13, 0, Math.PI * 2);
+  ctx.arc(moonX, moonY, 15, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#1b3152';
+  ctx.fillStyle = '#162d52';
   ctx.beginPath();
-  ctx.arc(moonX + 5.5, moonY - 3, 11.5, 0, Math.PI * 2);
+  ctx.arc(moonX + 6.5, moonY - 3.5, 13.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Soft painterly twilight cloud wisps near upper horizon
-  for (let i = 0; i < 34; i++) {
-    const cx = rand() * 512;
-    const cy = 225 + rand() * 75;
-    const rx = 28 + rand() * 56;
-    const ry = 7 + rand() * 14;
-    for (const wrap of [0, -512, 512]) {
+  // Layered painterly volumetric cloud banks along upper horizon
+  for (let i = 0; i < 62; i++) {
+    const cx = rand() * w;
+    const cy = 212 + rand() * 88;
+    const rx = 42 + rand() * 92;
+    const ry = 8 + rand() * 20;
+    const warm = cy > 262;
+    const alpha = 0.09 + rand() * 0.14;
+    for (const wrap of [0, -w, w]) {
       const cGrad = ctx.createRadialGradient(cx + wrap, cy, 2, cx + wrap, cy, rx);
-      const warm = cy > 268;
-      cGrad.addColorStop(0, warm ? 'rgba(235, 190, 152, 0.16)' : 'rgba(170, 198, 232, 0.14)');
+      cGrad.addColorStop(0, warm ? `rgba(248, 200, 156, ${alpha.toFixed(3)})` : `rgba(182, 208, 240, ${alpha.toFixed(3)})`);
+      cGrad.addColorStop(0.55, warm ? `rgba(194, 156, 136, ${(alpha * 0.5).toFixed(3)})` : `rgba(124, 154, 198, ${(alpha * 0.45).toFixed(3)})`);
       cGrad.addColorStop(1, 'rgba(120, 135, 165, 0)');
       ctx.fillStyle = cGrad;
       ctx.save();
@@ -777,6 +822,9 @@ function createSkyDome(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex:
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
 
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
@@ -784,7 +832,7 @@ function createSkyDome(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tex:
     depthWrite: false,
     fog: false,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(205, 28, 16), mat);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(225, 36, 20), mat);
   mesh.frustumCulled = false;
   return { mesh, mat, tex };
 }
@@ -1091,9 +1139,20 @@ export class GameEngine {
   private autoMonsterShadowsDisabled = false;
   private autoReducedStage: 'none' | 'effects' | 'res85' | 'res72' | 'shadows' | 'tier' = 'none';
   private autoScalerState: AutoQualityScalerState = createAutoQualityScalerState();
+  private autoCeilingQuality: GraphicsQuality = 'ultra';
   private lowFpsAccumMs = 0;
   private readonly isMobileDevice: boolean;
   private readonly isWeakOrMobile: boolean;
+  private glCaps: GlCapabilities;
+  private capableMobileGpu = false;
+  private contextLossCount = 0;
+  private hdrValidation: HdrValidationResult = {
+    supported: false,
+    colorBufferExt: false,
+    linearFiltering: false,
+    framebufferComplete: false,
+    reason: 'disabled_by_budget',
+  };
   private vfx: CombatVfxSystem;
   private contactShadowGeo: THREE.PlaneGeometry;
   private contactShadowInst: THREE.InstancedMesh;
@@ -1151,6 +1210,7 @@ export class GameEngine {
     this.callbacks = callbacks;
     const normalizedQuality = normalizeGraphicsQuality(initialQuality);
     this.quality = normalizedQuality;
+    this.autoCeilingQuality = normalizedQuality;
     this.profile = QUALITY_PROFILES[normalizedQuality];
     this.effectsQuality = initialEffectsQuality;
     this.cinematicEnabled = initialCinematicEnabled;
@@ -1169,26 +1229,60 @@ export class GameEngine {
           : undefined,
     });
 
+    // Prefer hardware-accelerated WebGL 2 on BOTH PC (discrete NVIDIA/AMD/Intel Arc & iGPU)
+    // and Android (Qualcomm Adreno / ARM Mali / Immortalis) with an opaque backbuffer
+    // so the compositor skips unnecessary per-frame alpha blending.
+    const wantAntialias = !this.isMobileDevice && !earlyHardwareWeak && normalizedQuality !== 'low';
     try {
-      this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isMobileDevice && !earlyHardwareWeak && normalizedQuality !== 'low',
-        powerPreference: earlyHardwareWeak ? 'default' : 'high-performance',
-      });
+      const glCanvas = document.createElement('canvas');
+      const contextAttrs: WebGLContextAttributes = {
+        antialias: wantAntialias,
+        alpha: false,
+        depth: true,
+        stencil: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: false,
+        failIfMajorPerformanceCaveat: false,
+      };
+      const preferredGl =
+        (glCanvas.getContext('webgl2', contextAttrs) as WebGL2RenderingContext | null) ||
+        (glCanvas.getContext('webgl', contextAttrs) as WebGLRenderingContext | null);
+      if (preferredGl) {
+        this.renderer = new THREE.WebGLRenderer({
+          canvas: glCanvas,
+          context: preferredGl,
+          antialias: wantAntialias,
+          alpha: false,
+          powerPreference: 'high-performance',
+        });
+      } else {
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: wantAntialias,
+          alpha: false,
+          powerPreference: 'high-performance',
+        });
+      }
     } catch (err) {
-      console.warn('High-performance WebGL context failed; retrying safe WebGL fallback:', err);
+      console.warn('High-performance WebGL2 context failed; retrying safe WebGL fallback:', err);
       this.renderer = new THREE.WebGLRenderer({
         antialias: false,
+        alpha: false,
         powerPreference: 'default',
       });
       this.safeModeActive = true;
     }
 
     // Inspect the newly created renderer context directly (avoids creating & losing a throwaway WebGL2 context!)
-    const glCaps = probeGlContextCapabilities(this.renderer.getContext());
+    const glCaps = probeGlContextCapabilities(this.renderer.getContext(), {
+      isMobileHint: this.isMobileDevice,
+    });
+    this.glCaps = glCaps;
     this.isSoftwareGl = glCaps.isSoftwareGl;
+    this.capableMobileGpu = this.isMobileDevice && isCapableMobileGpu(glCaps);
     this.isWeakOrMobile = isWeakOrMobileDevice({
       isMobileDevice: this.isMobileDevice,
       isSoftwareGl: this.isSoftwareGl,
+      isCapableHardwareGpu: isCapablePcGpu(glCaps),
       hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined,
       deviceMemoryGb:
         typeof navigator !== 'undefined'
@@ -1222,7 +1316,8 @@ export class GameEngine {
     const shadowsOn = !this.isSoftwareGl && !this.safeModeActive && this.profile.shadows;
     this.renderer.shadowMap.enabled = shadowsOn;
     this.renderer.shadowMap.type = this.profile.shadowType;
-    this.renderer.shadowMap.autoUpdate = this.profile.shadowUpdateInterval <= 1;
+    // Always use texel-snapped cadence updates so stationary scenes don't re-render shadow maps needlessly
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = shadowsOn;
     const initW = Math.max(1, container.clientWidth || window.innerWidth || 1);
     const initH = Math.max(1, container.clientHeight || window.innerHeight || 1);
@@ -1316,8 +1411,17 @@ export class GameEngine {
     this.starField.visible = false;
     this.scene.add(this.celestialGroup);
 
-    // RoomEnvironment PMREM is deferred until after first rendered frame on fast desktop GPUs
-    // so startup NEVER blocks on synchronous cubemap filtering in preview/WebGL environments.
+    // Schedule RoomEnvironment PMREM outside the synchronous constructor so startup stays responsive
+    // while ensuring every device (including Showcase & software GL) still gets cached metallic reflections.
+    const cachedEnv = _pmremCacheByRenderer.get(this.renderer);
+    if (cachedEnv) {
+      this.scene.environment = cachedEnv;
+      this.scene.environmentIntensity = 0.42;
+      this.pmremGenerated = true;
+    } else {
+      this.scene.environmentIntensity = 0.42;
+      this.scheduleDeferredPmrem(60);
+    }
 
     const initAspect = initW / initH;
     this.camera = new THREE.PerspectiveCamera(
@@ -1369,9 +1473,10 @@ export class GameEngine {
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 110;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.02;
+    this.sunLight.shadow.camera.far = 120;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.028;
+    this.sunLight.shadow.radius = 2.6;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -1642,36 +1747,43 @@ export class GameEngine {
       disableLights: initBudget.maxVfxPointLights === 0,
     });
 
-    // Keep post-processing off software renderers, weak/mobile GPUs, safe mode, or GPUs without float FBO support.
-    const canUsePostProcessing = (() => {
-      if (!initBudget.allowPostProcessing) return false;
-      try {
-        const gl = this.renderer.getContext();
-        if (!gl) return false;
-        const isWebGL2 = this.renderer.capabilities.isWebGL2;
-        if (isWebGL2) {
-          return Boolean(
-            gl.getExtension('EXT_color_buffer_float') ||
-              gl.getExtension('EXT_color_buffer_half_float')
-          );
-        }
-        return Boolean(gl.getExtension('EXT_color_buffer_half_float'));
-      } catch {
-        return false;
-      }
-    })();
+    // Keep HDR post-processing off software renderers, weak/mobile GPUs, safe mode, or GPUs failing
+    // extension, linear filtering, or real RGBA16F/HALF_FLOAT framebuffer completeness checks.
+    // Failing HDR validation disables ONLY EffectComposer bloom (preserving PBR, PMREM, shadows, water, sky, VFX).
+    const hdrCheck: HdrValidationResult = initBudget.allowPostProcessing
+      ? validateHdrHalfFloatSupport(this.renderer.getContext(), this.renderer.capabilities.isWebGL2)
+      : {
+          supported: false,
+          colorBufferExt: false,
+          linearFiltering: false,
+          framebufferComplete: false,
+          reason: 'disabled_by_budget',
+        };
+    this.hdrValidation = hdrCheck;
+    const canUsePostProcessing = hdrCheck.supported;
 
     if (canUsePostProcessing) {
       try {
-        this.composer = new EffectComposer(this.renderer);
+        const gl = this.renderer.getContext();
+        const isWebGL2 = this.renderer.capabilities.isWebGL2;
+        const maxSamples = isWebGL2 && gl ? Number(gl.getParameter((gl as WebGL2RenderingContext).MAX_SAMPLES) || 0) : 0;
+        const hdrTarget = new THREE.WebGLRenderTarget(
+          Math.max(1, initW),
+          Math.max(1, initH),
+          {
+            type: THREE.HalfFloatType,
+            samples: !this.isMobileDevice && maxSamples >= 4 ? 4 : 0,
+          }
+        );
+        this.composer = new EffectComposer(this.renderer, hdrTarget);
         this.composer.setPixelRatio(this.renderer.getPixelRatio());
         this.composer.setSize(initW, initH);
         this.composer.addPass(new RenderPass(this.scene, this.camera));
         this.bloomPass = new UnrealBloomPass(
           new THREE.Vector2(Math.max(1, Math.floor(initW * 0.5)), Math.max(1, Math.floor(initH * 0.5))),
-          0.24,
-          0.34,
-          0.92
+          0.28,
+          0.38,
+          1.02
         );
         this.composer.addPass(this.bloomPass);
         this.vignettePass = new ShaderPass({
@@ -1692,7 +1804,7 @@ export class GameEngine {
               varying vec2 vUv;
               void main() {
                 vec4 color = texture2D(tDiffuse, vUv);
-                float vignette = smoothstep(0.35, 0.95, length((vUv - 0.5) * 1.4142));
+                float vignette = smoothstep(0.38, 0.96, length((vUv - 0.5) * 1.4142));
                 color.rgb *= 1.0 - vignette * darkness;
                 gl_FragColor = color;
               }
@@ -1715,8 +1827,11 @@ export class GameEngine {
     this.syncCinematicRendering();
 
     const ctorElapsedMs = performance.now() - ctorStartMs;
-    if (ctorElapsedMs > 1200 && !this.safeModeActive) {
-      this.activateSafeRenderFallback(`slow startup (${Math.round(ctorElapsedMs)}ms)`);
+    // Never falsely banish real hardware GPUs into safe/low mode due to cold JS startup or texture bake time.
+    if ((this.isSoftwareGl && ctorElapsedMs > 1200) || ctorElapsedMs > 15000) {
+      if (!this.safeModeActive) {
+        this.activateSafeRenderFallback(`slow startup (${Math.round(ctorElapsedMs)}ms)`);
+      }
     }
 
     this.preloadScheduler = new BackgroundPreloadScheduler(Object.keys(MONSTER_TEMPLATES));
@@ -1744,7 +1859,104 @@ export class GameEngine {
       safeModeActive: this.safeModeActive,
       lampsEnabled: this.manualGraphics.lightingAndLamps,
       effectsQuality: this.effectsQuality,
+      capableMobileGpu: this.capableMobileGpu,
     });
+  }
+
+  /**
+   * Read-only GPU & rendering diagnostics snapshot for PC/Android hardware verification.
+   * Zero per-frame overhead and zero UI clutter.
+   */
+  public getGpuDiagnostics(): {
+    vendor: string;
+    vendorId: GpuVendor;
+    renderer: string;
+    deviceClass: GpuDeviceClass;
+    isHardwareAccelerated: boolean;
+    isSoftwareGl: boolean;
+    webglVersion: 'webgl2' | 'webgl1' | 'none';
+    maxTextureSize: number;
+    maxCubeMapSize: number;
+    maxRenderbufferSize: number;
+    maxSamples: number;
+    maxAnisotropy: number;
+    maxTextureImageUnits: number;
+    floatColorBuffer: boolean;
+    halfFloatColorBuffer: boolean;
+    compressedTextures: CompressedTextureFormatSupport;
+    quality: GraphicsQuality;
+    effectsQuality: EffectsQuality;
+    safeModeActive: boolean;
+    isMobileDevice: boolean;
+    isWeakOrMobile: boolean;
+    capableMobileGpu: boolean;
+    pixelRatio: number;
+    resolutionScale: number;
+    canvasWidth: number;
+    canvasHeight: number;
+    shadowsEnabled: boolean;
+    shadowType: number;
+    shadowMapSize: number;
+    shadowAutoUpdate: boolean;
+    hasEnvMap: boolean;
+    environmentIntensity: number;
+    hasComposer: boolean;
+    hdrValidation: HdrValidationResult;
+    contextLossCount: number;
+    drawCalls: number;
+    triangles: number;
+    geometries: number;
+    textures: number;
+    programs: number | null;
+    emaFrameTimeMs: number;
+    estimatedFps: number;
+  } {
+    const info = this.renderer.info;
+    const ema = Number.isFinite(this.frameTimeEmaMs) && this.frameTimeEmaMs > 0 ? this.frameTimeEmaMs : 0;
+    return {
+      vendor: this.glCaps.vendor,
+      vendorId: this.glCaps.vendorId,
+      renderer: this.glCaps.renderer,
+      deviceClass: this.glCaps.deviceClass,
+      isHardwareAccelerated: this.glCaps.isHardwareAccelerated,
+      isSoftwareGl: this.isSoftwareGl,
+      webglVersion: this.glCaps.webglVersion,
+      maxTextureSize: this.glCaps.maxTextureSize,
+      maxCubeMapSize: this.glCaps.maxCubeMapSize,
+      maxRenderbufferSize: this.glCaps.maxRenderbufferSize,
+      maxSamples: this.glCaps.maxSamples,
+      maxAnisotropy: this.glCaps.maxAnisotropy,
+      maxTextureImageUnits: this.glCaps.maxTextureImageUnits,
+      floatColorBuffer: this.glCaps.floatColorBuffer,
+      halfFloatColorBuffer: this.glCaps.halfFloatColorBuffer,
+      compressedTextures: { ...this.glCaps.compressedTextures },
+      quality: this.quality,
+      effectsQuality: this.effectsQuality,
+      safeModeActive: this.safeModeActive,
+      isMobileDevice: this.isMobileDevice,
+      isWeakOrMobile: this.isWeakOrMobile,
+      capableMobileGpu: this.capableMobileGpu,
+      pixelRatio: this.renderer.getPixelRatio(),
+      resolutionScale: this.resolutionScale,
+      canvasWidth: this.renderer.domElement.width,
+      canvasHeight: this.renderer.domElement.height,
+      shadowsEnabled: this.renderer.shadowMap.enabled,
+      shadowType: this.renderer.shadowMap.type,
+      shadowMapSize: this.sunLight?.shadow?.mapSize?.x ?? 0,
+      shadowAutoUpdate: this.renderer.shadowMap.autoUpdate,
+      hasEnvMap: Boolean(this.scene.environment),
+      environmentIntensity: this.scene.environmentIntensity,
+      hasComposer: Boolean(this.composer),
+      hdrValidation: { ...this.hdrValidation },
+      contextLossCount: this.contextLossCount,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs?.length ?? null,
+      emaFrameTimeMs: Number(ema.toFixed(2)),
+      estimatedFps: ema > 0 ? Number((1000 / ema).toFixed(1)) : 0,
+    };
   }
 
   private syncCaveKeyLightsBudget() {
@@ -1782,37 +1994,73 @@ export class GameEngine {
     }
   }
 
+  private scheduleDeferredPmrem(delayMs = 80) {
+    if (this.disposed || this.pmremGenerated || this.pmremTimerId) return;
+    const cached = _pmremCacheByRenderer.get(this.renderer);
+    if (cached) {
+      this.scene.environment = cached;
+      this.scene.environmentIntensity = 0.42;
+      this.pmremGenerated = true;
+      return;
+    }
+    this.pmremTimerId = window.setTimeout(() => {
+      this.pmremTimerId = 0;
+      if (this.disposed || this.contextLost || this.pmremGenerated) return;
+      const existing = _pmremCacheByRenderer.get(this.renderer);
+      if (existing) {
+        this.scene.environment = existing;
+        this.scene.environmentIntensity = 0.42;
+        this.pmremGenerated = true;
+        return;
+      }
+      let pmrem: THREE.PMREMGenerator | null = null;
+      try {
+        pmrem = new THREE.PMREMGenerator(this.renderer);
+        const envTex = pmrem.fromScene(
+          new RoomEnvironment(),
+          UNIFIED_GAME_RENDERER_CONFIG.pmremBlur
+        ).texture;
+        _pmremCacheByRenderer.set(this.renderer, envTex);
+        this.scene.environment = envTex;
+        this.scene.environmentIntensity = 0.42;
+        this.pmremGenerated = true;
+      } catch (err) {
+        console.warn('Skipped deferred RoomEnvironment PMREM:', err);
+        this.scene.environment = null;
+      } finally {
+        pmrem?.dispose();
+      }
+    }, delayMs);
+  }
+
+  private resetFrameTimeBaseline(warmupMs = 1500) {
+    this.frameTimeEmaMs = 16.6;
+    this.slowFrameStreak = 0;
+    this.lowFpsAccumMs = 0;
+    this.autoScalerState.lowFpsAccumMs = 0;
+    this.autoScalerState.severeFpsAccumMs = 0;
+    this.autoScalerState.highFpsAccumMs = 0;
+    this.autoScalerState.warmupRemainingMs = Math.max(
+      this.autoScalerState.warmupRemainingMs,
+      warmupMs
+    );
+    this.timer.reset();
+  }
+
   private scheduleDeferredGpuWarmup() {
     if (
       this.deferredWarmupScheduled ||
       this.disposed ||
       this.safeModeActive ||
       this.isSoftwareGl ||
-      this.isWeakOrMobile ||
-      this.firstFrameRenderMs > 140
+      this.isWeakOrMobile
     ) {
       return;
     }
     this.deferredWarmupScheduled = true;
     const budget = this.getCurrentLightBudget();
-    if (budget.allowPmrem && !this.pmremGenerated) {
-      this.pmremTimerId = window.setTimeout(() => {
-        this.pmremTimerId = 0;
-        if (this.disposed || this.contextLost || this.safeModeActive || this.pmremGenerated) return;
-        const latestBudget = this.getCurrentLightBudget();
-        if (!latestBudget.allowPmrem) return;
-        let pmrem: THREE.PMREMGenerator | null = null;
-        try {
-          pmrem = new THREE.PMREMGenerator(this.renderer);
-          this.scene.environment = pmrem.fromScene(new RoomEnvironment(), UNIFIED_GAME_RENDERER_CONFIG.pmremBlur).texture;
-          this.pmremGenerated = true;
-        } catch (err) {
-          console.warn('Skipped deferred RoomEnvironment PMREM:', err);
-          this.scene.environment = null;
-        } finally {
-          pmrem?.dispose();
-        }
-      }, 450);
+    if (budget.allowPmrem && !this.pmremGenerated && !this.pmremTimerId) {
+      this.scheduleDeferredPmrem(450);
     }
     if (typeof this.renderer.compileAsync === 'function') {
       this.compileTimerId = window.setTimeout(() => {
@@ -1946,7 +2194,10 @@ export class GameEngine {
       // ignore VFX light cleanup errors
     }
     this.syncCaveKeyLightsBudget();
-    this.scene.environment = null;
+    // Preserve RoomEnvironment PMREM unless a shader compile or direct render exception occurred
+    if (reason === 'shader compile error' || reason === 'direct render exception') {
+      this.scene.environment = null;
+    }
     try {
       this.libs.disableCustomShaders();
     } catch {
@@ -2173,18 +2424,22 @@ export class GameEngine {
         varying vec2 vUv;
         void main() {
           vec4 color = texture2D(tDiffuse, vUv);
-          vec2 stepUv = (sunPosition - vUv) * (0.12 / 6.0);
+          if (strength <= 0.002) {
+            gl_FragColor = color;
+            return;
+          }
+          vec2 stepUv = (sunPosition - vUv) * (0.14 / 6.0);
           vec2 sampleUv = vUv;
           float decay = 1.0;
           vec3 shafts = vec3(0.0);
           for (int i = 0; i < 6; i++) {
-            sampleUv += stepUv;
+            sampleUv = clamp(sampleUv + stepUv, vec2(0.001), vec2(0.999));
             vec3 sampleColor = texture2D(tDiffuse, sampleUv).rgb;
             float luminance = dot(sampleColor, vec3(0.2126, 0.7152, 0.0722));
-            shafts += sampleColor * max(luminance - 0.62, 0.0) * decay;
+            shafts += sampleColor * max(luminance - 0.65, 0.0) * decay;
             decay *= 0.82;
           }
-          color.rgb += shafts * strength * vec3(0.15, 0.09, 0.035);
+          color.rgb += shafts * strength * vec3(0.18, 0.11, 0.045);
           gl_FragColor = color;
         }
       `,
@@ -2394,8 +2649,11 @@ export class GameEngine {
     if (!this.firstFrameDone) {
       this.firstFrameDone = true;
       this.firstFrameRenderMs = renderMs;
-      if (renderMs > 450 && !this.safeModeActive) {
-        this.activateSafeRenderFallback(`slow first WebGL frame (${Math.round(renderMs)}ms)`);
+      // Only trigger fallback on slow software GL or truly catastrophic render stalls (never real GPU shader warmup!)
+      if ((this.isSoftwareGl && renderMs > 450) || renderMs > 2200) {
+        if (!this.safeModeActive) {
+          this.activateSafeRenderFallback(`slow first WebGL frame (${Math.round(renderMs)}ms)`);
+        }
       } else {
         this.scheduleDeferredGpuWarmup();
       }
@@ -2404,9 +2662,11 @@ export class GameEngine {
         safeMode: this.safeModeActive,
       });
     } else if (!this.safeModeActive) {
-      if (renderMs > 320) {
+      const slowMsThreshold = this.isSoftwareGl ? 320 : 1200;
+      const slowStreakLimit = this.isSoftwareGl ? 3 : 6;
+      if (renderMs > slowMsThreshold) {
         this.slowFrameStreak++;
-        if (this.slowFrameStreak >= 3) {
+        if (this.slowFrameStreak >= slowStreakLimit) {
           this.activateSafeRenderFallback(`sustained slow WebGL frames (${Math.round(renderMs)}ms)`);
         }
       } else {
@@ -2473,7 +2733,7 @@ export class GameEngine {
         this.previewRig = null;
       }
       if (wasShowcase) {
-        this.lowFpsAccumMs = 0;
+        this.resetFrameTimeBaseline(1800);
         const fx = this.selfId ? this.selfPos.x : 0;
         const fz = this.selfId ? this.selfPos.z : 8;
         const fy = groundHeightAt(fx, fz, this.selfFloor);
@@ -2490,17 +2750,23 @@ export class GameEngine {
       clearTimeout(this.frameId);
       this.frameId = 0;
     } else {
-      this.timer.reset();
+      this.resetFrameTimeBaseline(1200);
       this.tick();
     }
   }
 
   private applyQualityPixelRatio() {
+    const hwCap = computeHardwareDprCap({
+      profileMaxDpr: this.profile.maxDpr,
+      isMobileDevice: this.isMobileDevice,
+      isCapableMobileGpu: this.capableMobileGpu,
+      isSoftwareGl: this.isSoftwareGl,
+    });
     const nextPr = computeCappedPixelRatio({
       devicePixelRatio: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      profileMaxDpr: this.profile.maxDpr,
+      profileMaxDpr: hwCap,
       resolutionScale: this.resolutionScale,
-      isMobileOrWeak: this.isWeakOrMobile,
+      isMobileOrWeak: this.isWeakOrMobile && !this.capableMobileGpu,
       isSoftwareGl: this.isSoftwareGl,
     });
     this.renderer.setPixelRatio(nextPr);
@@ -2861,6 +3127,7 @@ export class GameEngine {
       currentResolutionScale: this.resolutionScale,
       isPausedOrShowcase: this.paused || this.showcaseActive || this.contextLost,
       fpsCap: this.fpsCap,
+      ceilingQuality: this.autoCeilingQuality,
     });
     if (dec.action === 'none') return;
 
@@ -2868,20 +3135,31 @@ export class GameEngine {
     if (dec.disableMonsterShadows) {
       this.autoMonsterShadowsDisabled = true;
     }
-    if (dec.action === 'switch_low') {
+    if (dec.restoreShadows) {
+      this.autoShadowsDisabled = false;
+      this.autoMonsterShadowsDisabled = false;
+    }
+
+    if (dec.action === 'step_down_high' || dec.action === 'step_down_medium') {
+      this.setQuality(dec.nextQuality, true);
+    } else if (dec.action === 'switch_low') {
       this.autoShadowsDisabled = true;
       this.setQuality('low', true);
-    } else if (dec.action === 'trim_low_res' && dec.nextResolutionScale) {
+    } else if (dec.action === 'step_up') {
+      this.setQuality(dec.nextQuality, true);
+    } else if ((dec.action === 'trim_low_res' || dec.action === 'restore_res') && dec.nextResolutionScale) {
       this.resolutionScale = dec.nextResolutionScale;
       this.applyQualityPixelRatio();
-      this.applyEffectiveShadowState(false);
+      this.applyEffectiveShadowState(
+        !this.isSoftwareGl && !this.safeModeActive && !this.autoShadowsDisabled && this.manualGraphics.shadows && this.profile.shadows
+      );
       this.notifyAutoQuality();
       this.schedulePerfNotify();
     }
   }
 
   private evaluateDynamicResolution(_frameDeltaMs: number) {
-    // Handled cleanly inside evaluateAutoReduce when FPS stays below 40.
+    // Handled cleanly inside evaluateAutoReduce with gradual transitions and hysteresis.
   }
 
   public syncSecretPassages(openIds: string[]) {
@@ -2896,6 +3174,7 @@ export class GameEngine {
   public setQuality(rawQ: GraphicsQuality, isAuto = false) {
     const q = normalizeGraphicsQuality(rawQ);
     if (!isAuto) {
+      this.autoCeilingQuality = q;
       this.resolutionScale = this.manualGraphics.resolutionScale;
       this.autoShadowsDisabled = false;
       this.autoMonsterShadowsDisabled = false;
@@ -2930,7 +3209,7 @@ export class GameEngine {
       this.profile.shadows;
     this.renderer.shadowMap.enabled = shadowsOn;
     this.renderer.shadowMap.type = this.profile.shadowType;
-    this.renderer.shadowMap.autoUpdate = this.profile.shadowUpdateInterval <= 1;
+    this.renderer.shadowMap.autoUpdate = false;
     this.sunLight.castShadow = shadowsOn;
 
     const d = this.profile.shadowFrustum;
@@ -3279,6 +3558,7 @@ export class GameEngine {
     this.camKickZ = 0;
     this.lastFootTileKind = getTileAtWorld(this.selfPos.x, this.selfPos.z, nextFloor).kind;
     this.updateWorldFloorVisibility();
+    this.resetFrameTimeBaseline(1800);
     this.forceShadowUpdate = true;
     if (nextFloor < 0 && isInsideForgottenCathedral(this.selfPos.x, this.selfPos.z, nextFloor)) {
       soundEngine.playCathedralBell(nextFloor <= -4);
@@ -4910,11 +5190,18 @@ export class GameEngine {
   private onContextLost = (e: Event) => {
     e.preventDefault();
     this.contextLost = true;
+    this.contextLossCount++;
+    console.warn(`WebGL context lost (count: ${this.contextLossCount}); awaiting restoration.`);
   };
 
   private onContextRestored = () => {
     this.contextLost = false;
-    this.timer.reset();
+    this.glCaps = probeGlContextCapabilities(this.renderer.getContext(), {
+      isMobileHint: this.isMobileDevice,
+    });
+    this.capableMobileGpu = this.isMobileDevice && isCapableMobileGpu(this.glCaps);
+    this.resetFrameTimeBaseline(1200);
+    this.applyQualityPixelRatio();
     this.forceShadowUpdate = !this.safeModeActive && this.renderer.shadowMap.enabled;
     this.renderActiveFrame();
   };
@@ -6066,7 +6353,7 @@ export class GameEngine {
     if (floorChunks) {
       const vdCullMult = VIEW_DISTANCE_PROFILES[this.manualGraphics.viewDistance].cullMult;
       const baseDist =
-        (inShowcase ? Math.min(48, this.profile.buildingCullDist) : this.profile.buildingCullDist) *
+        (inShowcase ? Math.max(SHOWCASE_MIN_BUILDING_CULL_DIST, this.profile.buildingCullDist) : this.profile.buildingCullDist) *
         (this.isSoftwareGl || this.safeModeActive ? Math.min(1.0, vdCullMult) : vdCullMult);
       const chunkBaseY = activeFloor * -4;
       for (let i = 0; i < floorChunks.length; i++) {
@@ -6213,7 +6500,7 @@ export class GameEngine {
       const dt = rawDt * simScale;
       this.smoothedDt = computeSmoothedDt(rawDt, this.smoothedDt);
       const elapsed = this.timer.getElapsed();
-      this.libs.updateWaterUniforms(elapsed);
+      this.libs.updateWaterUniforms(elapsed, _curHemiSky, _curSunCol);
       this.lodCounts.lod0 = 0;
       this.lodCounts.lod1 = 0;
       this.lodCounts.lod2 = 0;
@@ -7100,6 +7387,7 @@ export class GameEngine {
       const noRimComp = !this.rimLight.visible ? 1.26 : 1.0;
       this.sunLight.intensity = nbProfile.caveSunIntensity * noRimComp;
       this.hemiLight.intensity = nbProfile.caveHemiIntensity * noRimComp;
+      this.scene.environmentIntensity = 0.3;
       this.caveAmbientLight.color.setHex(
         inEgyptTomb
           ? 0x7a654a
@@ -7231,6 +7519,7 @@ export class GameEngine {
       this.hemiLight.groundColor.lerp(_nightFog, nightMix * nbProfile.hemiGndTintLerp);
       const baseHemi = inDesert ? 0.90 : 0.86;
       this.hemiLight.intensity = baseHemi * (1 - nightMix * (1 - nbProfile.hemiRetain));
+      this.scene.environmentIntensity = 0.3 + 0.28 * dn.daylight;
       this.caveAmbientLight.color.setHex(0x5273a0);
       this.caveAmbientLight.intensity = nbProfile.surfaceNightAmbientIntensity * nightMix;
       this.playerFillLight.color.setHex(0xdde8ff);

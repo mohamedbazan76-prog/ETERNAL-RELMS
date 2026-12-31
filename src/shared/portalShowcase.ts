@@ -328,3 +328,82 @@ export function getBreadcrumbTrail(pathname: string): BreadcrumbItem[] {
   if (clean === '/admin') return [{ label: 'Home', path: '/' }, { label: 'Administration' }];
   return [{ label: 'Home', path: '/' }, { label: 'Portal' }];
 }
+
+export interface WorldRegionPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  floor: -5 | -4 | -3 | -2 | -1 | 0;
+  landmarkId: string;
+  zoom: number;
+  resetFullWorld?: boolean;
+}
+
+export const WORLD_REGION_PRESETS: WorldRegionPreset[] = [
+  {
+    id: 'full',
+    label: 'Full Continent',
+    subtitle: 'Complete surface panorama',
+    floor: 0,
+    landmarkId: 'egypt_city',
+    zoom: 1.0,
+    resetFullWorld: true,
+  },
+  {
+    id: 'eldoria',
+    label: 'Eldoria Citadel',
+    subtitle: 'Safe starting capital',
+    floor: 0,
+    landmarkId: 'fountain',
+    zoom: 2.35,
+  },
+  {
+    id: 'port_solis',
+    label: 'Port Solis',
+    subtitle: 'Coastal harbor gateway',
+    floor: 0,
+    landmarkId: 'port_solis_harbor',
+    zoom: 2.4,
+  },
+  {
+    id: 'aetherport',
+    label: 'Aetherport',
+    subtitle: 'Maritime showcase city',
+    floor: 0,
+    landmarkId: 'aetherport_plaza',
+    zoom: 2.4,
+  },
+  {
+    id: 'egypt',
+    label: 'Egypt & Dunes',
+    subtitle: 'Northern desert kingdom',
+    floor: 0,
+    landmarkId: 'egypt_city',
+    zoom: 2.2,
+  },
+  {
+    id: 'ironfist',
+    label: 'Ironfist Camp',
+    subtitle: 'Outdoor giant highlands',
+    floor: 0,
+    landmarkId: 'ironfist_central_camp',
+    zoom: 2.75,
+  },
+  {
+    id: 'cathedral_gate',
+    label: 'Cathedral Gate',
+    subtitle: 'Darkwood ruin entrance',
+    floor: 0,
+    landmarkId: 'cathedral_courtyard_gate',
+    zoom: 2.6,
+  },
+  {
+    id: 'cathedral_abyss',
+    label: 'Sealed Abyss (-5)',
+    subtitle: 'Arch-Confessor sanctum',
+    floor: -5,
+    landmarkId: 'cathedral_f5_boss_sanctum',
+    zoom: 2.5,
+  },
+];
+

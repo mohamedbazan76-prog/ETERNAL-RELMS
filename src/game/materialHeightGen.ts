@@ -81,3 +81,152 @@ export function computeSobelNormalAndRoughnessBytes(
 
   return { normalBytes, roughnessBytes };
 }
+
+/**
+ * Pure vectorized periodic cavity / crevice Ambient Occlusion (AO) generator
+ * from an RGBA height buffer (reads Red channel every 4 bytes).
+ * Compares each texel against two concentric neighbor rings (r=2 and r=5)
+ * so recessed mortar beds, cracks, and pits receive physically plausible darkening
+ * while raised stone/metal faces stay cleanly lit (255).
+ */
+export function computeHeightAmbientOcclusionBytes(
+  srcRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  strength = 0.72,
+  minAo = 0.36
+): Uint8ClampedArray {
+  const pixelCount = width * height;
+  const aoBytes = new Uint8ClampedArray(pixelCount * 4);
+  if (width <= 0 || height <= 0) {
+    return aoBytes;
+  }
+
+  const inv255 = 1 / 255;
+  const inv8 = 1 / 8;
+  const clampedMin = Math.max(0.05, Math.min(0.95, minAo));
+  const safeStrength = Math.max(0, strength);
+
+  const wrap = (v: number, size: number) => {
+    let m = v;
+    while (m < 0) m += size;
+    while (m >= size) m -= size;
+    return m;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const yMid = y * width;
+    const yN2 = wrap(y - 2, height) * width;
+    const yS2 = wrap(y + 2, height) * width;
+    const yN5 = wrap(y - 5, height) * width;
+    const yS5 = wrap(y + 5, height) * width;
+
+    for (let x = 0; x < width; x++) {
+      const idx = (yMid + x) << 2;
+      const c = srcRgba[idx];
+
+      const xW2 = wrap(x - 2, width);
+      const xE2 = wrap(x + 2, width);
+      const xW5 = wrap(x - 5, width);
+      const xE5 = wrap(x + 5, width);
+
+      // Local ring average (r=2, 4 cardinals) + wide ring (r=5, 4 diagonals)
+      const nearSum =
+        srcRgba[(yN2 + x) << 2] +
+        srcRgba[(yS2 + x) << 2] +
+        srcRgba[(yMid + xW2) << 2] +
+        srcRgba[(yMid + xE2) << 2];
+      const farSum =
+        srcRgba[(yN5 + xW5) << 2] +
+        srcRgba[(yN5 + xE5) << 2] +
+        srcRgba[(yS5 + xW5) << 2] +
+        srcRgba[(yS5 + xE5) << 2];
+
+      const neighborAvg = (nearSum * 1.15 + farSum * 0.85) * inv8;
+      // Only occlude when surroundings sit higher than this texel (cavity/crevice)
+      const occ = neighborAvg > c ? (neighborAvg - c) * inv255 * safeStrength * 2.2 : 0;
+      let ao = 1.0 - occ;
+      if (ao < clampedMin) ao = clampedMin;
+      else if (ao > 1.0) ao = 1.0;
+
+      // Subtle global depth anchoring from normalized height for mortar contrast
+      const heightFloor = 0.84 + 0.16 * (c * inv255);
+      ao *= heightFloor;
+      if (ao < clampedMin) ao = clampedMin;
+      const byte = (ao * 255 + 0.5) | 0;
+      aoBytes[idx] = byte;
+      aoBytes[idx + 1] = byte;
+      aoBytes[idx + 2] = byte;
+      aoBytes[idx + 3] = 255;
+    }
+  }
+
+  return aoBytes;
+}
+
+const MAX_AO_CACHE_ENTRIES = 64;
+const _aoByteCache = new Map<string, Uint8ClampedArray>();
+let _aoCacheHits = 0;
+let _aoCacheMisses = 0;
+
+/**
+ * Fast sampled FNV-1a cache key over heightmap red-channel bytes + dimensions + parameters.
+ * Zero extra buffer allocations and bounded ~256 samples.
+ */
+export function computeHeightCacheKey(
+  srcRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  strength = 0.72,
+  minAo = 0.36
+): string {
+  const len = srcRgba.length;
+  const stride = Math.max(4, Math.floor(len / 256) & ~3);
+  let hash = 2166136261 >>> 0;
+  for (let i = 0; i < len; i += stride) {
+    hash ^= srcRgba[i];
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return `${width}x${height}|${len}|${strength.toFixed(3)}|${minAo.toFixed(3)}|${hash.toString(16)}`;
+}
+
+/**
+ * Cached wrapper around computeHeightAmbientOcclusionBytes so identical heightmaps
+ * reuse computed crevice AO bytes instead of re-running the 2-ring neighborhood loop.
+ */
+export function getOrComputeHeightAoBytes(
+  srcRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  strength = 0.72,
+  minAo = 0.36
+): Uint8ClampedArray {
+  if (width <= 0 || height <= 0) {
+    return new Uint8ClampedArray(0);
+  }
+  const key = computeHeightCacheKey(srcRgba, width, height, strength, minAo);
+  const existing = _aoByteCache.get(key);
+  if (existing) {
+    _aoCacheHits++;
+    return existing;
+  }
+  _aoCacheMisses++;
+  const computed = computeHeightAmbientOcclusionBytes(srcRgba, width, height, strength, minAo);
+  if (_aoByteCache.size >= MAX_AO_CACHE_ENTRIES) {
+    const oldestKey = _aoByteCache.keys().next().value;
+    if (oldestKey !== undefined) _aoByteCache.delete(oldestKey);
+  }
+  _aoByteCache.set(key, computed);
+  return computed;
+}
+
+export function getAoByteCacheStats(): { size: number; hits: number; misses: number } {
+  return { size: _aoByteCache.size, hits: _aoCacheHits, misses: _aoCacheMisses };
+}
+
+export function clearAoByteCache(): void {
+  _aoByteCache.clear();
+  _aoCacheHits = 0;
+  _aoCacheMisses = 0;
+}
+

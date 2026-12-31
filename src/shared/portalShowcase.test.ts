@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  WORLD_REGION_PRESETS,
   computeVocationProfileBars,
   filterSpellsByQueryAndVocation,
   getBreadcrumbTrail,
   searchRealmCodex,
 } from './portalShowcase.ts';
+import { WORLD_LANDMARKS } from './worldGrid.ts';
 
 test('computeVocationProfileBars produces bounded 0-100 comparative stats from real vocation data', () => {
   const knightBars = computeVocationProfileBars('knight');
@@ -65,4 +67,15 @@ test('getBreadcrumbTrail returns clean navigational paths for nested routes', ()
 
   const charTrail = getBreadcrumbTrail('/characters/Sir%20Aldric');
   assert.equal(charTrail[2].label, 'Sir Aldric');
+});
+
+test('WORLD_REGION_PRESETS every preset targets a real landmark with valid zoom and floor', () => {
+  assert.ok(WORLD_REGION_PRESETS.length >= 6);
+  const byId = new Map(WORLD_LANDMARKS.map((lm) => [lm.id, lm]));
+  for (const preset of WORLD_REGION_PRESETS) {
+    const lm = byId.get(preset.landmarkId);
+    assert.ok(lm, `Missing landmark ${preset.landmarkId} for preset ${preset.id}`);
+    assert.equal(lm.floor, preset.floor, `Floor mismatch on preset ${preset.id}`);
+    assert.ok(preset.zoom >= 1.0 && preset.zoom <= 5.0, `Zoom out of bounds on preset ${preset.id}`);
+  }
 });

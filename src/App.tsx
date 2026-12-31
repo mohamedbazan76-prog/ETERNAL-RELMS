@@ -23,7 +23,6 @@ import {
   MessageCircle,
   MessageSquare,
   Minimize2,
-  Move,
   PackageOpen,
   Save,
   Scale,
@@ -1210,8 +1209,6 @@ export default function App() {
   const serverClockOffsetRef = useRef(0);
   const [dayNightCycleSec, setDayNightCycleSec] = useState(DEFAULT_DAY_NIGHT_CYCLE_SECONDS);
   const [corpseBag, setCorpseBag] = useState<WorldLootBag | null>(null);
-  const [movePlaceMode, setMovePlaceMode] = useState(false);
-  const [movePlaceSelectedBagId, setMovePlaceSelectedBagId] = useState<string | null>(null);
   const externalDragBridgeRef = useRef<{
     beginExternalDrag: (
       item: { source: 'ground_bag'; bagId: string; itemId: string; qty: number },
@@ -1712,9 +1709,6 @@ export default function App() {
       soundEngine.playConfirmThump();
       sendWs({ type: 'loot_move', bagId, targetX: x, targetZ: z });
     },
-    onMovePlaceSelectChange: (bagId: string | null) => {
-      setMovePlaceSelectedBagId(bagId);
-    },
     onGroundDragNotice: (reason: string) => {
       soundEngine.playError();
       externalDragBridgeRef.current?.showDragNotice(reason);
@@ -1798,7 +1792,6 @@ export default function App() {
             onGroundDragMove: (x, y) => callbacksRef.current.onGroundDragMove(x, y),
             onGroundDragEnd: (x, y) => callbacksRef.current.onGroundDragEnd(x, y),
             onLootMove: (bagId, x, z) => callbacksRef.current.onLootMove(bagId, x, z),
-            onMovePlaceSelectChange: (bagId) => callbacksRef.current.onMovePlaceSelectChange(bagId),
             onGroundDragNotice: (reason) => callbacksRef.current.onGroundDragNotice(reason),
             onFirstFrameRendered: () => {
               firstFrameReceived = true;
@@ -5920,31 +5913,6 @@ export default function App() {
           </button>
           <button
             type="button"
-            data-testid="move-place-mode-btn"
-            title={
-              movePlaceMode
-                ? movePlaceSelectedBagId
-                  ? 'Move/Place ON: tap any ground tile to place item'
-                  : 'Move/Place ON: tap a ground item to move it'
-                : 'Toggle Move/Place mode to arrange items on ground or in houses'
-            }
-            onClick={() => {
-              const next = !movePlaceMode;
-              setMovePlaceMode(next);
-              setMovePlaceSelectedBagId(null);
-              engineRef.current?.setMovePlaceMode(next);
-            }}
-            className={`flex h-6 items-center gap-0.5 rounded px-1.5 text-[9.5px] font-bold transition-colors ${
-              movePlaceMode
-                ? 'bg-emerald-500/90 text-[#051810] ring-1 ring-emerald-300/70'
-                : 'bg-[#151d2b] text-slate-300 hover:text-white'
-            }`}
-          >
-            <Move className="h-3 w-3" />
-            <span className="hidden sm:inline">Move</span>
-          </button>
-          <button
-            type="button"
             data-testid="hud-perf-toggle-btn"
             title="Toggle FPS & Performance Overlay"
             aria-label="Toggle performance overlay"
@@ -6015,8 +5983,6 @@ export default function App() {
     updateChaseMode,
     autoTargetNext,
     updateAutoTargetNext,
-    movePlaceMode,
-    movePlaceSelectedBagId,
     showPerfMonitor,
     handleTogglePerfMonitor,
     targetNearestMonster,

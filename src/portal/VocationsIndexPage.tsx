@@ -125,7 +125,7 @@ export const VocationsIndexPage: React.FC<VocationsIndexPageProps> = ({ onNaviga
                   <button
                     type="button"
                     onClick={() => onNavigate(`/vocations/${id}`)}
-                    className="flex items-center gap-1.5 font-display text-sm font-bold text-[#f6d365] hover:text-[#ffe189]"
+                    className="flex items-center gap-1.5 text-sm font-semibold text-[#f0cd7e] hover:text-[#ffe189]"
                   >
                     <span>View Complete Guide &amp; Gear</span>
                     <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
@@ -133,7 +133,7 @@ export const VocationsIndexPage: React.FC<VocationsIndexPageProps> = ({ onNaviga
                   <button
                     type="button"
                     onClick={() => onNavigate('/play')}
-                    className="rounded-lg bg-[#c5a059] px-3.5 py-1.5 font-display text-xs font-bold text-[#090c12] hover:bg-[#d4af37]"
+                    className="rounded-lg bg-gradient-to-b from-[#f0cd7e] to-[#c49744] px-3.5 py-1.5 text-xs font-semibold text-[#080b10] hover:from-[#f7da95] hover:to-[#d2a552]"
                   >
                     Play as {displayName}
                   </button>

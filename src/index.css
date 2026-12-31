@@ -3,17 +3,17 @@
 
 @layer base {
   :root {
-    --font-display: 'Cinzel', Georgia, serif;
+    --font-display: 'Cormorant Garamond', Georgia, serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-    --er-canvas: #080b11;
-    --er-surface: #0e131b;
-    --er-surface-elevated: #131924;
-    --er-border: rgba(148, 163, 184, 0.14);
-    --er-border-brass: rgba(197, 160, 89, 0.28);
-    --er-brass: #c5a059;
-    --er-gold: #f6d365;
-    --er-ink: #f3efe6;
+    --er-canvas: #070a0f;
+    --er-surface: #0d121a;
+    --er-surface-elevated: #121924;
+    --er-border: rgba(148, 163, 184, 0.13);
+    --er-border-brass: rgba(212, 175, 106, 0.3);
+    --er-brass: #d4af6a;
+    --er-gold: #f0cd7e;
+    --er-ink: #f4efe6;
     --er-ink-muted: #b7afa0;
   }
 
@@ -51,6 +51,7 @@
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    letter-spacing: 0.005em;
   }
 
   html.website-mode a:focus-visible,
@@ -92,7 +93,7 @@
 }
 
 .er-rule {
-  border-color: var(--er-border);
+  border-bottom: 1px solid var(--er-border);
 }
 
 .er-hud-panel {

@@ -40,7 +40,11 @@ import {
   type LabelPlacementItem,
 } from '../game/atlasRenderer';
 import { portalApi } from '../services/portalApi';
-import { getBreadcrumbTrail } from '../shared/portalShowcase';
+import {
+  WORLD_REGION_PRESETS,
+  getBreadcrumbTrail,
+  type WorldRegionPreset,
+} from '../shared/portalShowcase';
 import type { RealmSummary } from '../shared/portalTypes';
 import { PORTAL_MEDIA } from './mediaLibrary';
 import { ArtworkFrame } from './PortalArtwork';
@@ -158,6 +162,25 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
     setZoom(1.0);
     setPanCenter({ cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z });
   }, []);
+
+  const handleSelectPreset = useCallback(
+    (preset: WorldRegionPreset) => {
+      setSelectedFloor(preset.floor);
+      setSelectedLandmarkId(preset.landmarkId);
+      if (preset.resetFullWorld) {
+        setZoom(1.0);
+        setPanCenter({ cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z });
+        return;
+      }
+      const lm = WORLD_LANDMARKS.find((item) => item.id === preset.landmarkId);
+      const targetCenter = lm ? { cx: lm.x, cz: lm.z } : { cx: WORLD_CENTER_X, cz: WORLD_CENTER_Z };
+      const { w, h } = canvasSizeRef.current;
+      const win = computeViewWindow(preset.zoom, targetCenter, w || 900, h || 620);
+      setZoom(win.zClamped);
+      setPanCenter({ cx: win.cx, cz: win.cz });
+    },
+    [computeViewWindow]
+  );
 
   const adjustZoom = useCallback(
     (delta: number) => {
@@ -603,7 +626,7 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
           <button
             type="button"
             onClick={onPlayNow}
-            className="rounded-lg bg-gradient-to-b from-[#e4be6d] to-[#b4893d] px-4 py-2 font-display text-xs font-bold text-[#0b0e14] whitespace-nowrap"
+            className="rounded-lg bg-gradient-to-b from-[#f0cd7e] to-[#c49744] px-4 py-2 text-xs font-semibold text-[#080b10] transition-all hover:from-[#f7da95] hover:to-[#d2a552] whitespace-nowrap"
           >
             Enter World
           </button>
@@ -847,6 +870,34 @@ export const WorldPage: React.FC<WorldPageProps> = ({ summary, onNavigate, onPla
                   <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+              <span className="text-slate-400 shrink-0 mr-1">Jump to:</span>
+              {WORLD_REGION_PRESETS.map((preset) => {
+                const active =
+                  preset.resetFullWorld
+                    ? zoom <= 1.01 && selectedFloor === 0
+                    : selectedLandmarkId === preset.landmarkId &&
+                      selectedFloor === preset.floor &&
+                      zoom > 1.25;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`atlas-preset-${preset.id}`}
+                    onClick={() => handleSelectPreset(preset)}
+                    title={preset.subtitle}
+                    className={`rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'border-[#d4af6a] bg-[#1a2230] text-[#f0cd7e]'
+                        : 'border-slate-800 bg-[#090d14] text-slate-300 hover:border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div

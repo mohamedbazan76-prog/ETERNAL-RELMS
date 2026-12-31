@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../shared/gameData';
-import { computeSobelNormalAndRoughnessBytes } from './materialHeightGen';
+import {
+  computeHeightCacheKey,
+  computeSobelNormalAndRoughnessBytes,
+  getOrComputeHeightAoBytes,
+} from './materialHeightGen';
 
 export interface DamageWeatherUniformRef {
   value: THREE.Vector3; // x = blood/damage [0..1], y = battle grime/soot [0..1], z = wetness [0..1]
@@ -160,7 +164,11 @@ export interface ProceduralMaterialLibrary {
     isUnderground: boolean,
     enabled: boolean
   ) => void;
-  updateWaterUniforms: (elapsedSec: number) => void;
+  updateWaterUniforms: (
+    elapsedSec: number,
+    skyColor?: THREE.Color,
+    sunColor?: THREE.Color
+  ) => void;
   getQuality: () => GraphicsQuality;
   applyQualityMapToMaterial: (mat: THREE.MeshStandardMaterial) => void;
   applyQuality: (quality: GraphicsQuality) => void;
@@ -193,16 +201,33 @@ function configureTexture(
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.anisotropy = maxAniso;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
+const _generatedAoByNormal = new WeakMap<THREE.Texture, THREE.CanvasTexture>();
+
 /**
  * Synthesizes seamless periodic tangent-space normalMap + calibrated roughnessMap
- * from any procedural grayscale height canvas using a 3x3 Sobel gradient filter.
- * Note: Three.js CanvasTexture flips Y by default, so +dy_canvas corresponds to -dv.
+ * + crevice ambient occlusion aoMap (bound on UV channel 0 so every existing geometry
+ * gains contact/mortar depth with zero extra uv2 buffer allocation).
  */
+interface PendingAoSpec {
+  src: Uint8ClampedArray;
+  width: number;
+  height: number;
+  maxAniso: number;
+  repeatX: number;
+  repeatY: number;
+  cacheKey: string;
+}
+
+const _pendingAoByNormal = new WeakMap<THREE.Texture, PendingAoSpec>();
+
 function createNormalAndRoughnessFromHeight(
   heightCanvas: HTMLCanvasElement,
   normalStrength: number,
@@ -212,7 +237,7 @@ function createNormalAndRoughnessFromHeight(
   repeatX = 1,
   repeatY = 1,
   invertRoughness = false
-): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; aoMap: THREE.CanvasTexture | null } {
   const w = heightCanvas.width;
   const h = heightCanvas.height;
   const srcCtx = heightCanvas.getContext('2d')!;
@@ -222,8 +247,6 @@ function createNormalAndRoughnessFromHeight(
   const [rCan, rCtx] = makeCanvas(w, h);
   const nImg = nCtx.createImageData(w, h);
   const rImg = rCtx.createImageData(w, h);
-  const nd = nImg.data;
-  const rd = rImg.data;
 
   const { normalBytes, roughnessBytes } = computeSobelNormalAndRoughnessBytes(
     src,
@@ -234,16 +257,29 @@ function createNormalAndRoughnessFromHeight(
     roughnessRange,
     invertRoughness
   );
-  nd.set(normalBytes);
-  rd.set(roughnessBytes);
+
+  nImg.data.set(normalBytes);
+  rImg.data.set(roughnessBytes);
 
   nCtx.putImageData(nImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
 
-  return {
-    normalMap: configureTexture(new THREE.CanvasTexture(nCan), maxAniso, false, repeatX, repeatY),
-    roughnessMap: configureTexture(new THREE.CanvasTexture(rCan), maxAniso, false, repeatX, repeatY),
-  };
+  const normalMap = configureTexture(new THREE.CanvasTexture(nCan), maxAniso, false, repeatX, repeatY);
+  const roughnessMap = configureTexture(new THREE.CanvasTexture(rCan), maxAniso, false, repeatX, repeatY);
+
+  // Defer crevice AO map generation off the synchronous startup critical path.
+  // Staged worker inside createMaterialLibrary computes, caches, and attaches each aoMap cleanly.
+  _pendingAoByNormal.set(normalMap, {
+    src: new Uint8ClampedArray(src),
+    width: w,
+    height: h,
+    maxAniso,
+    repeatX,
+    repeatY,
+    cacheKey: computeHeightCacheKey(src, w, h, 0.72, 0.36),
+  });
+
+  return { normalMap, roughnessMap, aoMap: null };
 }
 
 function createCobbleTextures(maxAniso: number) {
@@ -1752,7 +1788,7 @@ export function createMaterialLibrary(
   renderer: THREE.WebGLRenderer,
   isSoftwareGl: boolean
 ): ProceduralMaterialLibrary {
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
   const textures: THREE.Texture[] = [];
   const materials: THREE.Material[] = [];
 
@@ -2067,23 +2103,26 @@ export function createMaterialLibrary(
   });
 
   // Avoid transmission > 0 because Three.js renders an entire second opaque scene pass per frame for transmission!
-  // Crisp reflective fantasy water using clearcoat + envMap reflections + procedural wave ripples at a fraction of GPU cost.
+  // Premium single-pass reflective fantasy water: clearcoat + dynamic sky/sun Fresnel + dual Voronoi caustics + wave normals.
   void isSoftwareGl;
   const waterUniforms = {
     uWaterTime: { value: 0 },
     uWaterDetail: { value: 1.0 },
+    uWaterSkyColor: { value: new THREE.Color(0x88b8e6) },
+    uWaterSunColor: { value: new THREE.Color(0xffe7bf) },
   };
   const water = new THREE.MeshPhysicalMaterial({
-    color: 0x1d5f78,
-    roughness: 0.15,
-    metalness: 0.18,
+    color: 0x165a75,
+    roughness: 0.12,
+    metalness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.38,
     transmission: 0,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.89,
   });
-  water.customProgramCacheKey = () => 'er_water_ripple_v4';
+  water.customProgramCacheKey = () => 'er_water_ripple_v5';
   water.onBeforeCompile = (shader) => {
     try {
       if (
@@ -2094,6 +2133,8 @@ export function createMaterialLibrary(
       }
       shader.uniforms.uWaterTime = waterUniforms.uWaterTime;
       shader.uniforms.uWaterDetail = waterUniforms.uWaterDetail;
+      shader.uniforms.uWaterSkyColor = waterUniforms.uWaterSkyColor;
+      shader.uniforms.uWaterSunColor = waterUniforms.uWaterSunColor;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -2110,10 +2151,11 @@ vec4 wPos0 = vec4( transformed, 1.0 );
   wPos0 = instanceMatrix * wPos0;
 #endif
 wPos0 = modelMatrix * wPos0;
-float waveAmp = uWaterDetail * 0.042;
-float wv1 = sin(dot(wPos0.xz, vec2(0.58, 0.42)) + uWaterTime * 1.35);
-float wv2 = sin(dot(wPos0.xz, vec2(-0.48, 0.72)) - uWaterTime * 1.15);
-transformed.y += (wv1 * 0.6 + wv2 * 0.4) * waveAmp;
+float waveAmp = uWaterDetail * 0.052;
+float wv1 = sin(dot(wPos0.xz, vec2(0.58, 0.42)) + uWaterTime * 1.4);
+float wv2 = sin(dot(wPos0.xz, vec2(-0.48, 0.72)) - uWaterTime * 1.18);
+float wv3 = cos(dot(wPos0.xz, vec2(0.22, -0.94)) + uWaterTime * 1.75);
+transformed.y += (wv1 * 0.5 + wv2 * 0.34 + wv3 * 0.16) * waveAmp;
 vWaterWorldPos = wPos0.xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -2122,6 +2164,8 @@ vWaterWorldPos = wPos0.xyz;`
         `#include <common>
 uniform float uWaterTime;
 uniform float uWaterDetail;
+uniform vec3 uWaterSkyColor;
+uniform vec3 uWaterSunColor;
 varying vec3 vWaterWorldPos;`
       )
       .replace(
@@ -2131,32 +2175,35 @@ if (uWaterDetail > 0.05) {
   float p1 = dot(vWaterWorldPos.xz, vec2(0.84, 0.54));
   float p2 = dot(vWaterWorldPos.xz, vec2(-0.52, 0.85));
   float p3 = dot(vWaterWorldPos.xz, vec2(0.28, -0.96));
-  float w1 = sin(p1 * 1.25 + uWaterTime * 1.4 + sin(p2 * 0.45 - uWaterTime * 0.7));
-  float w2 = sin(p2 * 1.65 - uWaterTime * 1.2 + cos(p3 * 0.55 + uWaterTime * 0.8));
-  float w3 = sin(p3 * 2.35 + uWaterTime * 1.9);
-  float swell = (w1 * 0.45 + w2 * 0.35 + w3 * 0.2);
-  float causticA = abs(sin(p1 * 2.8 + w2 * 1.1 + uWaterTime * 1.25));
-  float causticB = abs(cos(p2 * 3.1 - w1 * 1.1 - uWaterTime * 1.05));
-  float caustic = pow(clamp(1.0 - min(causticA, causticB), 0.0, 1.0), 3.0);
-  float band = smoothstep(0.26, 0.88, swell);
-  float glint = smoothstep(0.74, 0.98, swell) * (0.5 + 0.5 * sin(p1 * 4.4 - uWaterTime * 2.7));
-  float trough = smoothstep(-0.18, -0.86, swell);
-  float foam = smoothstep(0.66, 0.95, swell) * (0.55 + 0.45 * sin(p2 * 3.2 + uWaterTime * 1.8));
-  float fresnel = pow(clamp(1.0 - abs(normalize(cameraPosition - vWaterWorldPos).y), 0.0, 1.0), 2.4);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.24, 0.38), trough * 0.32 * uWaterDetail);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.64, 0.79), band * 0.22 * uWaterDetail);
-  diffuseColor.rgb += vec3(0.12, 0.34, 0.42) * caustic * 0.22 * uWaterDetail;
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.78, 0.92), fresnel * 0.22 * uWaterDetail);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.86, 0.88), foam * 0.19 * uWaterDetail);
-  diffuseColor.rgb += vec3(0.22, 0.34, 0.40) * glint * 0.38 * uWaterDetail;
+  float w1 = sin(p1 * 1.25 + uWaterTime * 1.42 + sin(p2 * 0.48 - uWaterTime * 0.72));
+  float w2 = sin(p2 * 1.68 - uWaterTime * 1.22 + cos(p3 * 0.58 + uWaterTime * 0.84));
+  float w3 = sin(p3 * 2.45 + uWaterTime * 1.95);
+  float swell = (w1 * 0.44 + w2 * 0.34 + w3 * 0.22);
+  // Dual-layer animated interference caustics
+  float ca1 = abs(sin(p1 * 2.75 + w2 * 1.15 + uWaterTime * 1.25));
+  float ca2 = abs(cos(p2 * 3.15 - w1 * 1.1 - uWaterTime * 1.08));
+  float ca3 = abs(sin((p1 + p3) * 2.1 - uWaterTime * 0.92));
+  float caustic = pow(clamp(1.0 - min(min(ca1, ca2), ca3 * 1.18), 0.0, 1.0), 3.4);
+  float band = smoothstep(0.24, 0.88, swell);
+  float glint = smoothstep(0.70, 0.98, swell) * pow(0.5 + 0.5 * sin(p1 * 4.8 - uWaterTime * 2.9 + p2 * 2.1), 2.0);
+  float trough = smoothstep(-0.16, -0.88, swell);
+  float foam = smoothstep(0.68, 0.96, swell) * (0.5 + 0.5 * sin(p2 * 3.4 + uWaterTime * 1.85));
+  vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+  float fresnel = pow(clamp(1.0 - abs(viewDirW.y), 0.0, 1.0), 3.0);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.17, 0.29), trough * 0.42 * uWaterDetail);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.58, 0.74), band * 0.28 * uWaterDetail);
+  diffuseColor.rgb += mix(vec3(0.12, 0.36, 0.44), uWaterSunColor * 0.36, 0.32) * caustic * 0.34 * uWaterDetail;
+  diffuseColor.rgb = mix(diffuseColor.rgb, uWaterSkyColor * 0.92, clamp(fresnel * 0.48, 0.0, 0.56) * uWaterDetail);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.92, 0.96), foam * 0.22 * uWaterDetail);
+  diffuseColor.rgb += uWaterSunColor * glint * 0.56 * uWaterDetail;
 }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
 if (uWaterDetail > 0.05) {
-  float roughRipple = sin(dot(vWaterWorldPos.xz, vec2(0.74, 0.62)) + uWaterTime * 1.3);
-  roughnessFactor = clamp(roughnessFactor + (0.025 + 0.035 * (0.5 + 0.5 * roughRipple)) * uWaterDetail, 0.06, 0.4);
+  float roughRipple = sin(dot(vWaterWorldPos.xz, vec2(0.74, 0.62)) + uWaterTime * 1.35);
+  roughnessFactor = clamp(roughnessFactor + (0.015 + 0.03 * (0.5 + 0.5 * roughRipple)) * uWaterDetail, 0.04, 0.32);
 }`
       )
       .replace(
@@ -2166,8 +2213,8 @@ if (uWaterDetail > 0.05) {
   float np1 = dot(vWaterWorldPos.xz, vec2(0.84, 0.54));
   float np2 = dot(vWaterWorldPos.xz, vec2(-0.52, 0.85));
   float np3 = dot(vWaterWorldPos.xz, vec2(0.32, 0.94));
-  float nx = cos(np1 * 1.45 + uWaterTime * 1.55) * 0.052 + cos(np3 * 2.8 - uWaterTime * 2.1) * 0.022;
-  float nz = sin(np2 * 1.75 - uWaterTime * 1.35) * 0.052 + sin(np1 * 2.4 + uWaterTime * 1.9) * 0.022;
+  float nx = cos(np1 * 1.48 + uWaterTime * 1.58) * 0.072 + cos(np3 * 3.1 - uWaterTime * 2.15) * 0.032;
+  float nz = sin(np2 * 1.78 - uWaterTime * 1.38) * 0.072 + sin(np1 * 2.55 + uWaterTime * 1.92) * 0.032;
   normal = normalize(normal + vec3(nx * uWaterDetail, 0.0, nz * uWaterDetail));
 }`
       );
@@ -2777,7 +2824,7 @@ vErMacroPos = erMPos.xyz;`
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-// Rotated multi-octave world-space breakup (kills flat repeated tile seams on mobile & desktop)
+// Rotated multi-octave world-space breakup + subtle depth micro-contrast (kills flat repeated tile seams on mobile & desktop)
 float erRx = vErMacroPos.x * 0.866 - vErMacroPos.z * 0.5;
 float erRz = vErMacroPos.x * 0.5 + vErMacroPos.z * 0.866;
 float erMac1 = sin(erRx * 0.11 + sin(erRz * 0.08) * 1.65) * cos(erRz * 0.12 - cos(erRx * 0.07) * 1.1);
@@ -2787,20 +2834,20 @@ float erCrack = smoothstep(0.68, 0.96, abs(sin(erRx * 0.62 + erRz * 0.44)));
 float erBlend = clamp((erMac1 * 0.48 + 0.5) * 0.52 + erMac2 * 0.28 + erMac3 * 0.20, 0.0, 1.0);
 vec3 erMacroTint = mix(vec3(${tintCool}), vec3(${tintWarm}), erBlend);
 diffuseColor.rgb *= mix(vec3(1.0), erMacroTint, ${strength.toFixed(3)});
-diffuseColor.rgb *= mix(0.84, 1.12, erMac2) * mix(1.0, 0.88, erCrack * 0.45);`
+diffuseColor.rgb *= mix(0.82, 1.14, erMac2) * mix(1.0, 0.84, erCrack * 0.48);`
         );
       if (shader.fragmentShader.includes('#include <roughnessmap_fragment>')) {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-float erWet = smoothstep(0.58, 0.92, sin(vErMacroPos.x * 0.18 + vErMacroPos.z * 0.22) * 0.5 + 0.5);
-roughnessFactor = clamp(roughnessFactor + mix(0.08, -0.18, erWet), 0.16, 0.98);`
+float erWet = smoothstep(0.56, 0.92, sin(vErMacroPos.x * 0.18 + vErMacroPos.z * 0.22) * 0.5 + 0.5);
+roughnessFactor = clamp(roughnessFactor + mix(0.08, -0.22, erWet), 0.14, 0.98);`
         );
       }
     };
     mat.customProgramCacheKey = function () {
       const base = prevCacheKey ? prevCacheKey.call(this) : '';
-      return base ? `${base}|${cacheKey}_v2` : `${cacheKey}_v2`;
+      return base ? `${base}|${cacheKey}_v3` : `${cacheKey}_v3`;
     };
   };
 
@@ -3015,14 +3062,81 @@ if (uOcclEnabled > 0.5) {
     magmaRockMat
   );
 
+  // Stage synthesized crevice Ambient Occlusion (AO) maps on UV channel 0 asynchronously
+  // so startup completes immediately while preserving identical full AO quality once attached.
+  const aoSeen = new Set<THREE.CanvasTexture>();
+  const aoTexCache = new Map<string, THREE.CanvasTexture>();
+  const pendingAoJobs: Array<{ mat: THREE.MeshStandardMaterial; normalMap: THREE.Texture; spec: PendingAoSpec }> = [];
+  for (const m of materials) {
+    if (!(m instanceof THREE.MeshStandardMaterial) || !m.normalMap || m.aoMap) continue;
+    const cached = _generatedAoByNormal.get(m.normalMap);
+    if (cached) {
+      m.aoMap = cached;
+      m.aoMapIntensity = m.metalness >= 0.6 ? 0.52 : 0.78;
+      if (!aoSeen.has(cached)) {
+        aoSeen.add(cached);
+        textures.push(cached);
+      }
+      continue;
+    }
+    const spec = _pendingAoByNormal.get(m.normalMap);
+    if (spec) {
+      pendingAoJobs.push({ mat: m, normalMap: m.normalMap, spec });
+    }
+  }
+
   for (const m of materials) {
     m.userData = { ...m.userData, sharedCached: true };
   }
 
-  // Remember original bump/normal/roughness maps so Low/Medium mobile presets stay fast while High renders full PBR relief
+  let aoTimerId = 0;
+  let libDisposed = false;
+  const attachAoToMaterial = (mat: THREE.MeshStandardMaterial, aoTex: THREE.CanvasTexture) => {
+    originalAoMaps.set(mat, aoTex);
+    if (currentQuality !== 'low' && !mat.aoMap) {
+      mat.aoMap = aoTex;
+      mat.aoMapIntensity = mat.metalness >= 0.6 ? 0.52 : 0.78;
+      mat.needsUpdate = true;
+    }
+  };
+  const processNextAoBatch = () => {
+    aoTimerId = 0;
+    if (libDisposed || pendingAoJobs.length === 0) return;
+    const batchSize = 2;
+    for (let i = 0; i < batchSize && pendingAoJobs.length > 0; i++) {
+      const job = pendingAoJobs.shift()!;
+      const { mat, normalMap, spec } = job;
+      let aoTex = _generatedAoByNormal.get(normalMap) ?? aoTexCache.get(`${spec.cacheKey}|${spec.repeatX}|${spec.repeatY}`);
+      if (!aoTex) {
+        const aoBytes = getOrComputeHeightAoBytes(spec.src, spec.width, spec.height, 0.72, 0.36);
+        const [aCan, aCtx] = makeCanvas(spec.width, spec.height);
+        const aImg = aCtx.createImageData(spec.width, spec.height);
+        aImg.data.set(aoBytes);
+        aCtx.putImageData(aImg, 0, 0);
+        aoTex = configureTexture(new THREE.CanvasTexture(aCan), spec.maxAniso, false, spec.repeatX, spec.repeatY);
+        aoTex.channel = 0;
+        _generatedAoByNormal.set(normalMap, aoTex);
+        aoTexCache.set(`${spec.cacheKey}|${spec.repeatX}|${spec.repeatY}`, aoTex);
+        if (!aoSeen.has(aoTex)) {
+          aoSeen.add(aoTex);
+          textures.push(aoTex);
+        }
+      }
+      attachAoToMaterial(mat, aoTex);
+    }
+    if (pendingAoJobs.length > 0 && !libDisposed && typeof window !== 'undefined') {
+      aoTimerId = window.setTimeout(processNextAoBatch, 16);
+    }
+  };
+  if (pendingAoJobs.length > 0 && typeof window !== 'undefined') {
+    aoTimerId = window.setTimeout(processNextAoBatch, 120);
+  }
+
+  // Remember original bump/normal/roughness/ao maps so emergency Low mode stays fast while Medium/High/Ultra render full PBR relief + AO
   const originalBumpMaps = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
   const originalNormalMaps = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
   const originalRoughMaps = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
+  const originalAoMaps = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
   const originalNormalScales = new Map<THREE.MeshStandardMaterial, THREE.Vector2>();
   const originalEnvIntensity = new Map<THREE.MeshStandardMaterial, number>();
   for (const m of materials) {
@@ -3033,6 +3147,7 @@ if (uOcclEnabled > 0.5) {
         originalNormalScales.set(m, m.normalScale.clone());
       }
       if (m.roughnessMap) originalRoughMaps.set(m, m.roughnessMap);
+      if (m.aoMap) originalAoMaps.set(m, m.aoMap);
       originalEnvIntensity.set(m, m.envMapIntensity);
     }
   }
@@ -3071,9 +3186,11 @@ if (uOcclEnabled > 0.5) {
     const useNormal = isHighPlus;
     const useBump = quality !== 'low';
     const useRough = quality !== 'low';
+    const useAo = quality !== 'low';
     const origNormal = originalNormalMaps.get(mat) ?? mat.userData?.origNormalMap ?? null;
     const origBump = originalBumpMaps.get(mat) ?? mat.userData?.origBumpMap ?? null;
     const origRough = originalRoughMaps.get(mat) ?? mat.userData?.origRoughMap ?? null;
+    const origAo = originalAoMaps.get(mat) ?? mat.userData?.origAoMap ?? null;
     const origScale: THREE.Vector2 | undefined =
       originalNormalScales.get(mat) ?? mat.userData?.origNormalScale;
     const baseEnv: number = originalEnvIntensity.get(mat) ?? mat.userData?.origEnvIntensity ?? 1.0;
@@ -3085,6 +3202,7 @@ if (uOcclEnabled > 0.5) {
         origNormalMap: mat.normalMap,
         origBumpMap: mat.bumpMap,
         origRoughMap: mat.roughnessMap,
+        origAoMap: mat.aoMap,
         origNormalScale: mat.normalScale.clone(),
         origEnvIntensity: mat.envMapIntensity,
       };
@@ -3094,6 +3212,7 @@ if (uOcclEnabled > 0.5) {
     // When tangent-space normalMap is active, omit duplicate bumpMap derivatives for cleaner lighting & higher FPS
     const targetBump = targetNormal ? null : useBump ? origBump : null;
     const targetRough = useRough ? origRough : null;
+    const targetAo = useAo ? origAo : null;
 
     let changed = false;
     if (mat.normalMap !== targetNormal) {
@@ -3108,16 +3227,20 @@ if (uOcclEnabled > 0.5) {
       mat.roughnessMap = targetRough;
       changed = true;
     }
+    if (mat.aoMap !== targetAo) {
+      mat.aoMap = targetAo;
+      changed = true;
+    }
     if (origScale && targetNormal) {
-      const mul = quality === 'ultra' ? 1.14 : 1.05;
+      const mul = quality === 'ultra' ? 1.18 : 1.06;
       mat.normalScale.set(origScale.x * mul, origScale.y * mul);
     }
     const targetEnv =
       quality === 'ultra'
-        ? baseEnv * (mat.metalness >= 0.6 ? 1.28 : 1.1)
+        ? baseEnv * (mat.metalness >= 0.6 ? 1.38 : 1.14)
         : quality === 'high'
-        ? baseEnv * (mat.metalness >= 0.6 ? 1.18 : 1.04)
-        : baseEnv * 0.9;
+        ? baseEnv * (mat.metalness >= 0.6 ? 1.24 : 1.08)
+        : baseEnv * 0.95;
     if (Math.abs(mat.envMapIntensity - targetEnv) > 0.01) {
       mat.envMapIntensity = targetEnv;
     }
@@ -3137,8 +3260,9 @@ if (uOcclEnabled > 0.5) {
 
   const applyQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
-    const aniso = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, maxAniso) : maxAniso;
-    const maxTexSize = quality === 'low' ? 128 : quality === 'medium' ? 256 : 512;
+    const aniso = quality === 'low' ? 1 : quality === 'medium' ? Math.min(8, maxAniso) : maxAniso;
+    const maxTexSize =
+      quality === 'low' ? 128 : quality === 'medium' ? 256 : quality === 'ultra' ? 1024 : 512;
     for (const m of materials) {
       if (m instanceof THREE.MeshStandardMaterial) {
         applyQualityToSingleMat(m, quality);
@@ -3260,14 +3384,27 @@ if (uOcclEnabled > 0.5) {
       occlusionUniforms.uOcclUnderground.value = isUnderground ? 1.0 : 0.0;
       occlusionUniforms.uOcclEnabled.value = enabled ? 1.0 : 0.0;
     },
-    updateWaterUniforms: (elapsedSec: number) => {
+    updateWaterUniforms: (
+      elapsedSec: number,
+      skyColor?: THREE.Color,
+      sunColor?: THREE.Color
+    ) => {
       waterUniforms.uWaterTime.value = elapsedSec;
+      if (skyColor) waterUniforms.uWaterSkyColor.value.copy(skyColor);
+      if (sunColor) waterUniforms.uWaterSunColor.value.copy(sunColor);
     },
     getQuality: () => currentQuality,
     applyQualityMapToMaterial,
     applyQuality,
     disableCustomShaders,
     dispose: () => {
+      libDisposed = true;
+      if (aoTimerId) {
+        clearTimeout(aoTimerId);
+        aoTimerId = 0;
+      }
+      pendingAoJobs.length = 0;
+      aoTexCache.clear();
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());
     },

@@ -22,23 +22,27 @@ export interface PortalNavProps {
   children: React.ReactNode;
 }
 
-const COMMUNITY_LINKS = [
-  { path: '/pvp', label: 'PvP Rules & Arena' },
-  { path: '/characters', label: 'Characters' },
-  { path: '/highscores', label: 'Highscores' },
-  { path: '/guilds', label: 'Guilds' },
-  { path: '/market', label: 'Market & Arena' },
+const WORLD_LINKS = [
+  { path: '/world', label: 'Interactive World Atlas' },
+  { path: '/locations/forgotten-cathedral', label: 'The Forgotten Cathedral' },
+  { path: '/locations/ironfist-camp', label: 'The Ironfist Giant Camp' },
+  { path: '/news', label: 'Realm Chronicles & News' },
 ];
 
-const LIBRARY_LINKS = [
-  { path: '/store', label: 'Premium Store' },
-  { path: '/world', label: 'World Atlas' },
-  { path: '/locations/forgotten-cathedral', label: 'Forgotten Cathedral' },
-  { path: '/locations/ironfist-camp', label: 'Ironfist Camp' },
-  { path: '/vocations', label: 'Playable Classes' },
+const RANKINGS_LINKS = [
+  { path: '/highscores', label: 'Highscores' },
+  { path: '/characters', label: 'Character Lookup' },
+  { path: '/guilds', label: 'Guilds Directory' },
+  { path: '/pvp', label: 'PvP Rules & Arena' },
+  { path: '/market', label: 'Market & Arena Hub' },
+];
+
+const CODEX_LINKS = [
   { path: '/creatures', label: 'Creatures Bestiary' },
-  { path: '/items', label: 'Items Database' },
+  { path: '/items', label: 'Items & Relics Database' },
   { path: '/quests', label: 'Quests Codex' },
+  { path: '/support', label: 'Support & Spellbook' },
+  { path: '/store', label: 'Premium Store' },
 ];
 
 export const PortalShell: React.FC<PortalNavProps> = ({
@@ -52,17 +56,19 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'community' | 'library' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'world' | 'rankings' | 'codex' | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const navRef = useRef<HTMLElement | null>(null);
 
-  const isCommunityActive = COMMUNITY_LINKS.some(
+  const isWorldActive =
+    WORLD_LINKS.some((l) => currentPath === l.path) ||
+    currentPath.startsWith('/locations/');
+  const isClassesActive =
+    currentPath === '/vocations' || currentPath.startsWith('/vocations/');
+  const isRankingsActive = RANKINGS_LINKS.some(
     (l) => currentPath === l.path || currentPath.startsWith(`${l.path}/`)
   );
-  const isLibraryActive =
-    LIBRARY_LINKS.some((l) => currentPath === l.path) ||
-    currentPath.startsWith('/vocations/') ||
-    currentPath.startsWith('/locations/');
+  const isCodexActive = CODEX_LINKS.some((l) => currentPath === l.path);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -102,72 +108,69 @@ export const PortalShell: React.FC<PortalNavProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#080b11] text-[#f3efe6]">
-      {/* Clean Three-Zone Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-[#c5a059]/20 bg-[#080b11]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 py-3 sm:px-6 lg:px-8">
-          {/* Zone 1: Single Clean Brand Wordmark */}
+    <div className="min-h-screen flex flex-col bg-[#070a0f] text-[#f4efe6]">
+      {/* Strict Three-Zone Top Bar */}
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#070a0f]/92 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 py-2.5 sm:px-6 lg:px-8">
+          {/* Zone 1: Clean Wordmark */}
           <button
             type="button"
             onClick={() => go('/')}
-            className="text-left font-display text-lg sm:text-xl font-bold tracking-wide text-[#f6d365] whitespace-nowrap shrink-0 transition-colors hover:text-[#ffe69c]"
+            className="text-left font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#f0cd7e] whitespace-nowrap shrink-0 transition-colors hover:text-[#ffe4a0]"
           >
             Eternal Realms
           </button>
 
-          {/* Zone 2: Concise Single-Line Navigation Links */}
+          {/* Zone 2: 5 Single-Line Navigation Links */}
           <nav
             ref={navRef}
             aria-label="Primary Navigation"
-            className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#cbbda4]"
+            className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#c5bca8]"
           >
             <button
               type="button"
               onClick={() => go('/')}
-              className={`relative py-1 whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                currentPath === '/' ? 'text-[#f6d365]' : ''
+              className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                currentPath === '/' ? 'text-[#f0cd7e]' : ''
               }`}
             >
-              Home
-            </button>
-            <button
-              type="button"
-              onClick={() => go('/news')}
-              className={`relative py-1 whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                currentPath === '/news' ? 'text-[#f6d365]' : ''
-              }`}
-            >
-              News
+              <span>Home</span>
+              {currentPath === '/' && (
+                <span aria-hidden="true" className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-[#d4af6a]" />
+              )}
             </button>
 
             <div
               className="relative"
-              onMouseEnter={() => setOpenMenu('library')}
-              onMouseLeave={() => setOpenMenu((m) => (m === 'library' ? null : m))}
+              onMouseEnter={() => setOpenMenu('world')}
+              onMouseLeave={() => setOpenMenu((m) => (m === 'world' ? null : m))}
             >
               <button
                 type="button"
-                aria-expanded={openMenu === 'library'}
+                aria-expanded={openMenu === 'world'}
                 aria-haspopup="menu"
-                onClick={() => setOpenMenu((m) => (m === 'library' ? null : 'library'))}
-                className={`flex items-center gap-1 py-1 whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                  isLibraryActive ? 'text-[#f6d365]' : ''
+                onClick={() => setOpenMenu((m) => (m === 'world' ? null : 'world'))}
+                className={`relative flex items-center gap-1 py-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                  isWorldActive ? 'text-[#f0cd7e]' : ''
                 }`}
               >
-                <span>Atlas</span>
-                <ChevronDown className="h-3.5 w-3.5" />
+                <span>World</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+                {isWorldActive && (
+                  <span aria-hidden="true" className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-[#d4af6a]" />
+                )}
               </button>
-              {openMenu === 'library' && (
-                <div role="menu" className="absolute left-0 top-full pt-2 w-52 z-50">
-                  <div className="rounded-xl border border-[#c5a059]/30 bg-[#0d121c] py-1.5 shadow-2xl">
-                    {LIBRARY_LINKS.map((item) => (
+              {openMenu === 'world' && (
+                <div role="menu" className="absolute left-0 top-full pt-2 w-56 z-50">
+                  <div className="rounded-lg border border-slate-800 bg-[#0d121a] py-1.5 shadow-2xl">
+                    {WORLD_LINKS.map((item) => (
                       <button
                         key={item.path}
                         role="menuitem"
                         type="button"
                         onClick={() => go(item.path)}
-                        className={`block w-full px-4 py-2 text-left text-xs font-medium transition-colors hover:bg-[#172030] hover:text-[#f6d365] ${
-                          currentPath === item.path ? 'text-[#f6d365] bg-[#141b28]' : 'text-[#d5cab6]'
+                        className={`block w-full px-4 py-2 text-left text-xs font-medium transition-colors hover:bg-[#151d2a] hover:text-[#f0cd7e] ${
+                          currentPath === item.path ? 'text-[#f0cd7e] bg-[#121924]' : 'text-[#d5cab6]'
                         }`}
                       >
                         {item.label}
@@ -178,35 +181,51 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={() => go('/vocations')}
+              className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                isClassesActive ? 'text-[#f0cd7e]' : ''
+              }`}
+            >
+              <span>Classes</span>
+              {isClassesActive && (
+                <span aria-hidden="true" className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-[#d4af6a]" />
+              )}
+            </button>
+
             <div
               className="relative"
-              onMouseEnter={() => setOpenMenu('community')}
-              onMouseLeave={() => setOpenMenu((m) => (m === 'community' ? null : m))}
+              onMouseEnter={() => setOpenMenu('rankings')}
+              onMouseLeave={() => setOpenMenu((m) => (m === 'rankings' ? null : m))}
             >
               <button
                 type="button"
-                aria-expanded={openMenu === 'community'}
+                aria-expanded={openMenu === 'rankings'}
                 aria-haspopup="menu"
-                onClick={() => setOpenMenu((m) => (m === 'community' ? null : 'community'))}
-                className={`flex items-center gap-1 py-1 whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                  isCommunityActive ? 'text-[#f6d365]' : ''
+                onClick={() => setOpenMenu((m) => (m === 'rankings' ? null : 'rankings'))}
+                className={`relative flex items-center gap-1 py-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                  isRankingsActive ? 'text-[#f0cd7e]' : ''
                 }`}
               >
-                <span>Community</span>
-                <ChevronDown className="h-3.5 w-3.5" />
+                <span>Rankings</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+                {isRankingsActive && (
+                  <span aria-hidden="true" className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-[#d4af6a]" />
+                )}
               </button>
-              {openMenu === 'community' && (
-                <div role="menu" className="absolute left-0 top-full pt-2 w-44 z-50">
-                  <div className="rounded-xl border border-[#c5a059]/30 bg-[#0d121c] py-1.5 shadow-2xl">
-                    {COMMUNITY_LINKS.map((item) => (
+              {openMenu === 'rankings' && (
+                <div role="menu" className="absolute left-0 top-full pt-2 w-48 z-50">
+                  <div className="rounded-lg border border-slate-800 bg-[#0d121a] py-1.5 shadow-2xl">
+                    {RANKINGS_LINKS.map((item) => (
                       <button
                         key={item.path}
                         role="menuitem"
                         type="button"
                         onClick={() => go(item.path)}
-                        className={`block w-full px-4 py-2 text-left text-xs font-medium transition-colors hover:bg-[#172030] hover:text-[#f6d365] ${
+                        className={`block w-full px-4 py-2 text-left text-xs font-medium transition-colors hover:bg-[#151d2a] hover:text-[#f0cd7e] ${
                           currentPath === item.path || currentPath.startsWith(`${item.path}/`)
-                            ? 'text-[#f6d365] bg-[#141b28]'
+                            ? 'text-[#f0cd7e] bg-[#121924]'
                             : 'text-[#d5cab6]'
                         }`}
                       >
@@ -218,26 +237,57 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => go('/support')}
-              className={`relative py-1 whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                currentPath === '/support' ? 'text-[#f6d365]' : ''
-              }`}
+            <div
+              className="relative"
+              onMouseEnter={() => setOpenMenu('codex')}
+              onMouseLeave={() => setOpenMenu((m) => (m === 'codex' ? null : m))}
             >
-              Support
-            </button>
+              <button
+                type="button"
+                aria-expanded={openMenu === 'codex'}
+                aria-haspopup="menu"
+                onClick={() => setOpenMenu((m) => (m === 'codex' ? null : 'codex'))}
+                className={`relative flex items-center gap-1 py-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                  isCodexActive ? 'text-[#f0cd7e]' : ''
+                }`}
+              >
+                <span>Codex</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+                {isCodexActive && (
+                  <span aria-hidden="true" className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-[#d4af6a]" />
+                )}
+              </button>
+              {openMenu === 'codex' && (
+                <div role="menu" className="absolute left-0 top-full pt-2 w-52 z-50">
+                  <div className="rounded-lg border border-slate-800 bg-[#0d121a] py-1.5 shadow-2xl">
+                    {CODEX_LINKS.map((item) => (
+                      <button
+                        key={item.path}
+                        role="menuitem"
+                        type="button"
+                        onClick={() => go(item.path)}
+                        className={`block w-full px-4 py-2 text-left text-xs font-medium transition-colors hover:bg-[#151d2a] hover:text-[#f0cd7e] ${
+                          currentPath === item.path ? 'text-[#f0cd7e] bg-[#121924]' : 'text-[#d5cab6]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </nav>
 
-          {/* Zone 3: Quick Codex Finder, Account Link & Single Primary CTA */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Quick Search, Account Link & Primary Play Action */}
+          <div className="flex items-center gap-4 shrink-0">
             <button
               type="button"
               data-testid="nav-codex-search-btn"
               onClick={() => setSearchOpen(true)}
               aria-label="Search Realm Codex (shortcut /)"
-              title="Search Creatures, Items, Quests & Locations (/)"
-              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-slate-800 bg-[#0e131b] text-[#b7afa0] transition-colors hover:border-[#c5a059]/50 hover:text-[#f6d365]"
+              title="Search Realm Codex (/)"
+              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-[#b7afa0] transition-colors hover:bg-[#121924] hover:text-[#f0cd7e]"
             >
               <Search className="h-4 w-4" />
             </button>
@@ -247,8 +297,8 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                 type="button"
                 data-testid="nav-admin-btn"
                 onClick={() => go('/admin')}
-                className={`hidden md:inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  currentPath === '/admin' ? 'text-[#f6d365]' : 'text-[#cbbda4] hover:text-[#f6d365]'
+                className={`hidden md:inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  currentPath === '/admin' ? 'text-[#f0cd7e]' : 'text-[#cbbda4] hover:text-[#f0cd7e]'
                 }`}
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
@@ -261,13 +311,13 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                 type="button"
                 data-testid="nav-account-btn"
                 onClick={() => go('/account')}
-                className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                   currentPath === '/account'
-                    ? 'text-[#f6d365]'
-                    : 'text-[#e5dcc9] hover:text-[#f6d365]'
+                    ? 'text-[#f0cd7e]'
+                    : 'text-[#e5dcc9] hover:text-[#f0cd7e]'
                 }`}
               >
-                <UserIcon className="h-3.5 w-3.5 text-[#c5a059]" />
+                <UserIcon className="h-3.5 w-3.5 text-[#d4af6a]" />
                 <span className="max-w-[120px] truncate">{account.username}</span>
               </button>
             ) : (
@@ -276,18 +326,18 @@ export const PortalShell: React.FC<PortalNavProps> = ({
                   type="button"
                   data-testid="nav-login-btn"
                   onClick={() => go('/login')}
-                  className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                    currentPath === '/login' ? 'text-[#f6d365]' : 'text-[#d5cab6]'
+                  className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                    currentPath === '/login' ? 'text-[#f0cd7e]' : 'text-[#d5cab6]'
                   }`}
                 >
-                  Login
+                  Sign In
                 </button>
                 <button
                   type="button"
                   data-testid="nav-register-btn"
                   onClick={() => go('/register')}
-                  className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#f6d365] ${
-                    currentPath === '/register' ? 'text-[#f6d365]' : 'text-[#c5a059]'
+                  className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#f0cd7e] ${
+                    currentPath === '/register' ? 'text-[#f0cd7e]' : 'text-[#d4af6a]'
                   }`}
                 >
                   Register
@@ -299,7 +349,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               type="button"
               data-testid="nav-play-btn"
               onClick={onPlayNow}
-              className="min-h-[40px] rounded-lg bg-gradient-to-b from-[#f0cf7b] to-[#be9243] px-5 py-2 font-display text-xs sm:text-sm font-bold text-[#080b10] shadow-md transition-transform duration-150 hover:from-[#f9df95] hover:to-[#cfa14e] active:scale-[0.98] whitespace-nowrap shrink-0"
+              className="min-h-[40px] rounded-lg bg-gradient-to-b from-[#f0cd7e] to-[#c49744] px-5 py-2 text-xs sm:text-sm font-semibold text-[#080b10] shadow-sm transition-all duration-150 hover:from-[#f7da95] hover:to-[#d2a552] active:scale-[0.98] whitespace-nowrap shrink-0"
             >
               Play Now
             </button>
@@ -309,7 +359,7 @@ export const PortalShell: React.FC<PortalNavProps> = ({
               aria-label="Toggle navigation menu"
               aria-expanded={mobileOpen}
               onClick={() => setMobileOpen((v) => !v)}
-              className="lg:hidden flex h-10 w-10 items-center justify-center rounded-lg border border-slate-800 bg-[#0e131b] text-[#e5dcc9]"
+              className="lg:hidden flex h-10 w-10 items-center justify-center rounded-lg border border-slate-800 bg-[#0d121a] text-[#e5dcc9]"
             >
               {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -398,11 +448,11 @@ export const PortalShell: React.FC<PortalNavProps> = ({
       <main className="flex-1">{children}</main>
 
       {/* Quiet Editorial Portal Footer */}
-      <footer className="border-t border-slate-800/80 bg-[#06090e] text-xs text-slate-400">
+      <footer className="border-t border-slate-800/80 bg-[#05080d] text-xs text-slate-400">
         <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-8">
             <div className="col-span-2 sm:col-span-1 space-y-3">
-              <div className="font-display text-base font-bold text-[#f6d365]">Eternal Realms</div>
+              <div className="font-display text-xl font-bold tracking-tight text-[#f0cd7e]">Eternal Realms</div>
               <p className="text-slate-400 leading-relaxed">
                 Persistent dark fantasy 3D MMORPG spanning {worldName} Citadel, Darkwood Forest, The Ironfist Giant Camp, Egypt &amp; North Desert, The Forgotten Cathedral, and six vertical cavern depths.
               </p>

@@ -1635,6 +1635,7 @@ export class CombatVfxSystem {
     slot.mesh.scale.set(scale * 0.65, scale * 0.65, 1);
     const mat = slot.mesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(colorHex);
+    if (this.quality !== 'low') mat.color.multiplyScalar(1.28);
     mat.opacity = 0.88;
     slot.mesh.visible = true;
   }
@@ -1671,6 +1672,7 @@ export class CombatVfxSystem {
     slot.mesh.scale.set(startScale, startScale, 1);
     const mat = slot.mesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(colorHex);
+    if (this.quality !== 'low') mat.color.multiplyScalar(1.32);
     mat.opacity = opacity;
     slot.mesh.visible = true;
   }
@@ -1722,6 +1724,9 @@ export class CombatVfxSystem {
     }
     const mat = slot.mesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(colorHex);
+    if (this.quality !== 'low' && mode !== 'spike') {
+      mat.color.multiplyScalar(mode === 'pillar' ? 1.48 : 1.38);
+    }
     mat.opacity = opacity;
     slot.mesh.visible = true;
   }
@@ -1757,6 +1762,7 @@ export class CombatVfxSystem {
     if (!slot) return;
 
     _tmpColor.setHex(colorHex);
+    if (this.quality !== 'low') _tmpColor.multiplyScalar(bucket === 'ember' ? 1.38 : 1.28);
     slot.active = true;
     slot.x = x;
     slot.y = y;
@@ -2301,7 +2307,11 @@ export class CombatVfxSystem {
       slot.mesh.lookAt(slot.to);
     }
     slot.mesh.scale.setScalar(fx.spellId ? 1.08 : 0.9);
-    (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+    const projMat = slot.mesh.material as THREE.MeshBasicMaterial;
+    projMat.color.setHex(colorHex);
+    if (this.quality !== 'low') {
+      projMat.color.multiplyScalar(fx.spellId || fx.element !== 'physical' ? 1.52 : 1.15);
+    }
     slot.mesh.visible = true;
 
     // Attach dynamic point light to magic/spell projectiles
@@ -2414,6 +2424,7 @@ export class CombatVfxSystem {
     slot.mesh.scale.setScalar(slot.baseScale * 0.55);
     const mat = slot.mesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(look.primaryColor);
+    if (this.quality !== 'low') mat.color.multiplyScalar(1.42);
     mat.opacity = slot.baseOpacity;
     slot.mesh.visible = true;
   }
@@ -2438,6 +2449,7 @@ export class CombatVfxSystem {
     slot.mesh.scale.set(1 + Math.random() * 0.4, 1.0, 1 + Math.random() * 0.4);
     const mat = slot.mesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(colorHex);
+    if (this.quality !== 'low') mat.color.multiplyScalar(1.85);
     mat.opacity = slot.baseOpacity;
     slot.mesh.visible = true;
   }

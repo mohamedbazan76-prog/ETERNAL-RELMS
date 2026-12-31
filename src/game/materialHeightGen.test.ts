@@ -61,3 +61,86 @@ test('computeSobelNormalAndRoughnessBytes produces accurate periodic Sobel norma
     }
   }
 });
+
+test('computeHeightAmbientOcclusionBytes darkens recessed cavities while keeping flat/raised surfaces bright', async () => {
+  const { computeHeightAmbientOcclusionBytes } = await import('./materialHeightGen');
+  const w = 16;
+  const h = 16;
+  const src = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      // Deep mortar seam at x=8, raised flat stone everywhere else
+      const val = x === 8 ? 20 : 210;
+      src[idx] = val;
+      src[idx + 1] = val;
+      src[idx + 2] = val;
+      src[idx + 3] = 255;
+    }
+  }
+
+  const ao = computeHeightAmbientOcclusionBytes(src, w, h, 0.85, 0.35);
+  const seamIdx = (8 * w + 8) * 4;
+  const faceIdx = (8 * w + 2) * 4;
+  assert.ok(ao[seamIdx] < 160, `Expected deep seam AO < 160, got ${ao[seamIdx]}`);
+  assert.ok(ao[faceIdx] > 235, `Expected raised flat face AO > 235, got ${ao[faceIdx]}`);
+  assert.equal(ao[seamIdx + 3], 255);
+  assert.equal(ao[faceIdx + 3], 255);
+});
+
+test('getOrComputeHeightAoBytes caches identical height inputs, differentiates params, and clears cleanly', async () => {
+  const {
+    clearAoByteCache,
+    computeHeightAmbientOcclusionBytes,
+    computeHeightCacheKey,
+    getAoByteCacheStats,
+    getOrComputeHeightAoBytes,
+  } = await import('./materialHeightGen');
+
+  clearAoByteCache();
+  assert.deepEqual(getAoByteCacheStats(), { size: 0, hits: 0, misses: 0 });
+
+  const w = 16;
+  const h = 16;
+  const src = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const val = x === 6 || y === 6 ? 28 : 205;
+      src[idx] = val;
+      src[idx + 1] = val;
+      src[idx + 2] = val;
+      src[idx + 3] = 255;
+    }
+  }
+
+  const keyA = computeHeightCacheKey(src, w, h, 0.72, 0.36);
+  const keyB = computeHeightCacheKey(src, w, h, 0.72, 0.36);
+  const keyDifferentStrength = computeHeightCacheKey(src, w, h, 0.9, 0.36);
+  assert.equal(keyA, keyB);
+  assert.notEqual(keyA, keyDifferentStrength);
+
+  const first = getOrComputeHeightAoBytes(src, w, h, 0.72, 0.36);
+  const direct = computeHeightAmbientOcclusionBytes(src, w, h, 0.72, 0.36);
+  assert.deepEqual(first, direct);
+  assert.deepEqual(getAoByteCacheStats(), { size: 1, hits: 0, misses: 1 });
+
+  const second = getOrComputeHeightAoBytes(src, w, h, 0.72, 0.36);
+  assert.equal(second, first, 'Expected cache hit to return the reused AO byte buffer');
+  assert.deepEqual(getAoByteCacheStats(), { size: 1, hits: 1, misses: 1 });
+
+  const third = getOrComputeHeightAoBytes(src, w, h, 0.9, 0.36);
+  assert.notEqual(third, first);
+  assert.deepEqual(getAoByteCacheStats(), { size: 2, hits: 1, misses: 2 });
+
+  // Bounded eviction check: exceeding max cache entries (64) keeps size bounded
+  for (let i = 0; i < 70; i++) {
+    const tmp = new Uint8ClampedArray(w * h * 4);
+    tmp.fill(100 + (i % 120));
+    getOrComputeHeightAoBytes(tmp, w, h, 0.72, 0.36);
+  }
+  assert.ok(getAoByteCacheStats().size <= 64, `Expected cache size <= 64, got ${getAoByteCacheStats().size}`);
+
+  clearAoByteCache();
+  assert.deepEqual(getAoByteCacheStats(), { size: 0, hits: 0, misses: 0 });
+});
